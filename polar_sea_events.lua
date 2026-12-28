@@ -172,6 +172,11 @@ local Config = {
     AutoDodgeTerrorshark = true,
     AutoDodgeTerrorsharkFull = false,
     AutoDodgeSeaBeast = true,
+    KillEscortsBeforeTerror = true,
+    AutoRetreatTerror = true,
+    RetreatStartPct = 0.25,
+    RetreatResumePct = 0.70,
+    RetreatSkyHeight = 360,
     WeaponType = "Melee",
     HoverHeight = 32,
     EventRange = 1200,
@@ -311,6 +316,8 @@ local State = {
         LastSkillAt = 0,
         LastBusoAt = 0,
         LockedModel = nil,
+        Retreating = false,
+        TerrorNearbyAt = 0,
         LastStatus = "Idle",
     },
     ActiveIslandTask = false,
@@ -4430,6 +4437,8 @@ function Combat.StopDodgeWatchers()
     d.HeightBoost = 0
     d.SideDist = 0
     d.OriginPos = nil
+    d.Retreating = false
+    d.TerrorNearbyAt = 0
     d.LastStatus = "Idle"
 end
 
@@ -4616,6 +4625,40 @@ function Combat.FindAllTargets(maxRange)
         end
     end
 
+    -- If Terrorshark is present, track proximity and clear nearby Sharks/Piranhas/FishCrew first
+    local terrorPositions = {}
+    local nearestTerrorDist = math.huge
+    for _, t in ipairs(targets) do
+        if t.category == "Terrorshark" and t.pos then
+            table.insert(terrorPositions, t.pos)
+            if t.dist < nearestTerrorDist then
+                nearestTerrorDist = t.dist
+            end
+        end
+    end
+    if nearestTerrorDist <= 600 then
+        State.CombatDodge.TerrorNearbyAt = os.clock()
+    end
+    if Config.KillEscortsBeforeTerror and #terrorPositions > 0 then
+        for _, t in ipairs(targets) do
+            if t.category == "Shark" or t.category == "FishCrew" then
+                local nearEscort = false
+                for _, tp in ipairs(terrorPositions) do
+                    if (t.pos - tp).Magnitude <= 480 then
+                        nearEscort = true
+                        break
+                    end
+                end
+                if not nearEscort and nearestTerrorDist <= 600 and t.dist <= 420 then
+                    nearEscort = true
+                end
+                if nearEscort and t.priority > 1.8 then
+                    t.priority = 1.8
+                end
+            end
+        end
+    end
+
     local locked = State.CombatDodge.LockedModel
     table.sort(targets, function(a, b)
         if a.priority ~= b.priority then
@@ -4663,10 +4706,50 @@ function Combat.AttackTarget(info)
         or ((info.category == "Terrorshark") and (waterY - 8) or waterY)
     local targetY = math.max(info.pos.Y, minTargetY)
     local now = os.clock()
+    local d = State.CombatDodge
+    local hpPct = (hum and hum.MaxHealth > 0) and (hum.Health / hum.MaxHealth) or 1
+    local terrorContext = (info.category == "Terrorshark") or ((now - (d.TerrorNearbyAt or 0)) <= 6)
+
+    -- Safe sky retreat & HP recovery (applies to BOTH Full and Balanced Terrorshark dodge modes)
+    if Config.AutoRetreatTerror and hum and hum.MaxHealth > 0 then
+        local startPct = Config.RetreatStartPct or 0.25
+        local resumePct = Config.RetreatResumePct or 0.70
+        if not d.Retreating and terrorContext and hpPct <= startPct then
+            d.Retreating = true
+        elseif d.Retreating and hpPct >= resumePct then
+            d.Retreating = false
+        end
+    else
+        d.Retreating = false
+    end
+
+    if d.Retreating then
+        local skyY = math.max(waterY, info.pos.Y) + (Config.RetreatSkyHeight or 360)
+        local away = Vector3.new(hrp.Position.X - info.pos.X, 0, hrp.Position.Z - info.pos.Z)
+        local awayDir = (away.Magnitude > 1) and away.Unit or Vector3.new(1, 0, 0)
+        local retreatPos = Vector3.new(info.pos.X + awayDir.X * 85, skyY, info.pos.Z + awayDir.Z * 85)
+        local retreatCF = CFrame.new(retreatPos)
+        d.LastStatus = string.format("Recuperando (%d%%/%d%%)", math.floor(hpPct * 100 + 0.5), math.floor((Config.RetreatResumePct or 0.70) * 100 + 0.5))
+        if (hrp.Position - retreatPos).Magnitude > 95 then
+            Util.SafeMoveTo(retreatCF)
+        else
+            if Polar.Combat then
+                Polar.Combat.TargetHoverCFrame = retreatCF
+                if type(Polar.Combat.AcquireHover) == "function" then
+                    pcall(Polar.Combat.AcquireHover, Polar.Combat, hrp, { owner = "sea_events", preventFallState = true })
+                end
+            end
+            pcall(function()
+                hrp.CFrame = retreatCF
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                hrp.AssemblyAngularVelocity = Vector3.zero
+            end)
+        end
+        return
+    end
 
     -- Multi-threat dodge fusion (Terrorshark telegraphs + ALL nearby SeaBeasts in Rumbling Waters!)
     local sbThreat = Combat.EvaluateSeaBeastThreat(hrp.Position)
-    local d = State.CombatDodge
     d.LockedModel = info.model
     local dodging = false
     local dodgeH, dodgeSide, dodgeOrbit, dodgeOrigin, dodgeReason = 0, 0, false, info.pos, "OK"
@@ -8876,6 +8959,8 @@ task.spawn(function()
             elseif State.ActiveCombat then
                 State.ActiveCombat = false
                 State.CombatDodge.LockedModel = nil
+                State.CombatDodge.Retreating = false
+                State.CombatDodge.TerrorNearbyAt = 0
                 Util.CancelMovement()
                 if Config.ReturnToBoat or Config.AutoReboard then
                     local ownBoat = Boat.FindOwnBoat()
@@ -9505,6 +9590,8 @@ local function BuildUI()
         ["Usar Skills (Barcos)"] = "UseSkills",
         ["Auto Dodge Terror"] = "AutoDodgeTerrorshark",
         ["Auto Dodge SB"] = "AutoDodgeSeaBeast",
+        ["Escort Antes Terror"] = "KillEscortsBeforeTerror",
+        ["Curar <25% HP"] = "AutoRetreatTerror",
         ["Volver al Barco"] = "ReturnToBoat",
         ["Auto Torreta"] = "AutoTurretCannon",
         ["Broadside Volley"] = "AutoBroadsideVolley",
@@ -9514,7 +9601,7 @@ local function BuildUI()
     SecFarm:AddDropdown({
         Name = "Opciones Combate",
         Multi = true,
-        Options = { "Usar Skills (Barcos)", "Auto Dodge Terror", "Auto Dodge SB", "Volver al Barco", "Auto Torreta", "Broadside Volley" },
+        Options = { "Usar Skills (Barcos)", "Auto Dodge Terror", "Auto Dodge SB", "Escort Antes Terror", "Curar <25% HP", "Volver al Barco", "Auto Torreta", "Broadside Volley" },
         Default = combatOptDef,
         Callback = function(sel)
             for lbl, cfgK in pairs(combatOptMap) do Config[cfgK] = sel[lbl] == true end
