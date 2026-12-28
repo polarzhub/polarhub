@@ -1741,8 +1741,9 @@ function Hazards.Nav.GetBoatProfile(boat, root, tel)
     end
 
     if not cached then
-        local width, height, length = 26, 26, 68
+        local modelW, modelH, modelL = 26, 26, 68
         local centerFwd = 0
+        local frontOff, backOff = nil, nil
         local gotSize = false
 
         -- 1. Live Sim modelSize / BoatModelSize attribute (exact)
@@ -1752,22 +1753,23 @@ function Hazards.Nav.GetBoatProfile(boat, root, tel)
             if typeof(attrSz) == "Vector3" then modelSize = attrSz end
         end
         if modelSize then
-            width = math.clamp(modelSize.X, 12, 130)
-            height = math.clamp(modelSize.Y, 14, 260)
-            length = math.clamp(modelSize.Z, 24, 380)
+            modelW = math.clamp(modelSize.X, 12, 180)
+            modelH = math.clamp(modelSize.Y, 14, 300)
+            modelL = math.clamp(modelSize.Z, 24, 420)
             gotSize = true
         end
 
-        -- 2. Center offset (critical on PirateGrandBrigade: Z=-91.5 -> bow is 246st ahead of helm!)
+        -- 2. Center, Front, and Back offsets (exact formula from Sim.Collision.footprint!)
         local cOff = (rawParams and typeof(rawParams.centerOffset) == "Vector3") and rawParams.centerOffset or nil
         if not cOff then
             local attrOff = boat:GetAttribute("BoatCenterOffset")
             if typeof(attrOff) == "Vector3" then cOff = attrOff end
         end
         if cOff then
-            -- In Roblox local boat space, forward LookVector is -Z
-            centerFwd = math.clamp(-cOff.Z, -length * 0.45, length * 0.55)
+            centerFwd = -cOff.Z
         end
+        frontOff = (rawParams and typeof(rawParams.frontOffset) == "Vector3") and rawParams.frontOffset or boat:GetAttribute("FrontOffset")
+        backOff = (rawParams and typeof(rawParams.backOffset) == "Vector3") and rawParams.backOffset or boat:GetAttribute("BackOffset")
 
         -- 3. BoundingBox fallback aligned against helm RightVector / LookVector
         if not gotSize then
@@ -1775,31 +1777,55 @@ function Hazards.Nav.GetBoatProfile(boat, root, tel)
             if okBB and typeof(bbCF) == "CFrame" and typeof(bbSz) == "Vector3" then
                 local rDot = math.abs(bbCF.RightVector:Dot(root.CFrame.RightVector))
                 if rDot >= 0.7 then
-                    width = math.clamp(bbSz.X, 12, 130)
-                    length = math.clamp(bbSz.Z, 24, 380)
+                    modelW = math.clamp(bbSz.X, 12, 180)
+                    modelL = math.clamp(bbSz.Z, 24, 420)
                 else
-                    width = math.clamp(bbSz.Z, 12, 130)
-                    length = math.clamp(bbSz.X, 24, 380)
+                    modelW = math.clamp(bbSz.Z, 12, 180)
+                    modelL = math.clamp(bbSz.X, 24, 420)
                 end
-                height = math.clamp(bbSz.Y, 14, 260)
+                modelH = math.clamp(bbSz.Y, 14, 300)
                 gotSize = true
             end
+        end
+
+        -- Exact Sim.Collision.footprint hull dimensions!
+        -- Verified from ReplicatedStorage.Modules.Boats.Sim.Collision:
+        --   Beast Hunter: modelSize.X=87.02 * (1 - 0.55) = 39.16st real hull width (NOT 87st sail yards!)
+        --   PirateGrandBrigade: 98.48 * (1 - 0.40) = 59.09st real hull width!
+        local width, length = modelW, modelL
+        local bowOffset, sternOffset = modelL * 0.5, modelL * 0.5
+        if typeof(frontOff) == "Vector3" and typeof(backOff) == "Vector3" then
+            local fX = math.clamp(1 - frontOff.X, 0.20, 1.2)
+            local bX = math.clamp(1 - backOff.X, 0.20, 1.2)
+            local fZ = math.clamp(1 - frontOff.Z, 0.20, 1.3)
+            local bZ = math.clamp(1 - backOff.Z * 0.75, 0.20, 1.3)
+            width = math.clamp(modelW * math.min(fX, bX), 12, 130)
+            local fwdLen = (modelL * 0.5) * fZ
+            local backLen = (modelL * 0.5) * bZ
+            length = math.clamp(fwdLen + backLen, 24, 380)
+            -- Offset from helm to bow / stern along LookVector
+            bowOffset = math.clamp(centerFwd + fwdLen, 20, length * 1.15)
+            sternOffset = math.clamp(backLen - centerFwd, 18, length * 1.15)
+        else
+            centerFwd = math.clamp(centerFwd, -modelL * 0.45, modelL * 0.55)
+            bowOffset = math.clamp(centerFwd + modelL * 0.5, modelL * 0.3, modelL * 0.95)
+            sternOffset = math.clamp(modelL * 0.5 - centerFwd, 18, modelL * 0.85)
         end
 
         local heavy = (rawParams and rawParams.heavyDisplacement ~= nil) or NAV_HEAVY_NAMES[boat.Name] == true
         local fixedTR = (rawParams and tonumber(rawParams.turnRadius) and tonumber(rawParams.turnRadius) > 0) and tonumber(rawParams.turnRadius)
             or NAV_TURN_RADIUS_OVERRIDES[boat.Name]
-        local baseTR = fixedTR or math.max(length * 0.7, 36)
+        local baseTR = fixedTR or math.max(modelL * 0.7, 36)
         local effTR = heavy and (baseTR / 0.72) or baseTR
-        local bowOffset = math.clamp(centerFwd + length * 0.5, length * 0.3, length * 0.95)
-        local sternOffset = math.clamp(length * 0.5 - centerFwd, 18, length * 0.85)
 
         cached = {
             width = width,
             halfWidth = width * 0.5,
-            height = height,
-            sweepHeight = math.clamp(height * 0.32, 22, 34),
+            modelWidth = modelW,
+            height = modelH,
+            sweepHeight = math.clamp(modelH * 0.28, 18, 28),
             length = length,
+            modelLength = modelL,
             halfLength = length * 0.5,
             centerFwd = centerFwd,
             bowOffset = bowOffset,
@@ -1926,7 +1952,7 @@ end
 -- instead of relying on 1D straight rays or circular SeaMap.toShore gradients.
 function Hazards.Nav.BuildHarborPath(pos, lx, lz, profile, snap, seaLevel, rayParams)
     local sm = snap.seaMap
-    local cellSize = math.clamp(math.floor(profile.width * 0.85), 65, 90)
+    local cellSize = math.clamp(math.floor(profile.width * 1.4), 55, 85)
     local maxCells = 24 -- covers +/- ~1800..2160 studs around the boat
     local maxExpand = 650
     local wantDanger = (Config.HeadingMode == "Auto Danger Zone")
@@ -2920,8 +2946,10 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         }
     end
 
+    -- In harbors/piers, keep hull margin tight so we thread smoothly between dock piers!
+    local effMargin = exitingHarbor and math.min(extraMargin, 8) or extraMargin
     -- Quick center probe first to detect if straight path is blocked (guides wall-tangent bias)
-    local centerEv = Hazards.Nav.EvaluateArc(0, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, profile.width + extraMargin * 2, extraMargin, seaLevel, currentLift, 0)
+    local centerEv = Hazards.Nav.EvaluateArc(0, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, profile.width + effMargin * 2, effMargin, seaLevel, currentLift, 0)
     local openBiasSide = 0
     if centerEv.freeRatio < 0.85 then
         local probeY = seaLevel + 10 + math.max(currentLift * 0.85, 0)
@@ -2939,12 +2967,12 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         end
     end
 
-    -- Pass 1: comfortable hull width (beam + 2 * NavMargin)
+    -- Pass 1: real Sim.Collision.footprint hull width + effMargin*2
     local best = centerEv
-    local prefWidth = profile.width + extraMargin * 2
+    local prefWidth = profile.width + effMargin * 2
     for _, cand in ipairs(NAV_STEER_CANDIDATES) do
         if cand ~= 0 then
-            local ev = Hazards.Nav.EvaluateArc(cand, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, prefWidth, extraMargin, seaLevel, currentLift, openBiasSide)
+            local ev = Hazards.Nav.EvaluateArc(cand, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, prefWidth, effMargin, seaLevel, currentLift, openBiasSide)
             if ev.score > best.score then
                 best = ev
             end
@@ -3019,12 +3047,12 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
             nav.ReverseUntil = canBack and (now + 0.55) or 0
             if not canBack then
                 nav.LastSteer = nav.ReverseSteer
-                nav.LastThrottle = 0.25
+                nav.LastThrottle = 0.55
                 nav.LastMode = "Pivot"
                 nav.LastFreeDist = best.freeDist
                 nav.StatusText = "Pivote salida"
                 return {
-                    throttle = 0.25,
+                    throttle = 0.55,
                     steer = nav.ReverseSteer,
                     flightBoost = false,
                     suppressBoost = true,
