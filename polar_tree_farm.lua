@@ -831,7 +831,7 @@ function TreeFarm.FindBestCluster(targets, radius)
 
     for i = 1, #targets do
         local a = targets[i]
-        local ax, az = a.aimPos.X, a.aimPos.Z
+        local ax, ay, az = a.aimPos.X, a.aimPos.Y, a.aimPos.Z
         local group = { a }
         local zoneCount = 1
         local sumSize = a.sizeBonus or 0
@@ -840,11 +840,11 @@ function TreeFarm.FindBestCluster(targets, radius)
         for j = 1, #targets do
             if i ~= j then
                 local b = targets[j]
-                local dx, dz = ax - b.aimPos.X, az - b.aimPos.Z
-                local d2 = dx * dx + dz * dz
-                if d2 <= (zoneR * zoneR) then
+                local dx, dy, dz = ax - b.aimPos.X, ay - b.aimPos.Y, az - b.aimPos.Z
+                local d2_3d = dx * dx + dy * dy + dz * dz
+                if d2_3d <= (zoneR * zoneR) then
                     zoneCount = zoneCount + 1
-                    if d2 <= (radius * radius) then
+                    if d2_3d <= (radius * radius) then
                         table.insert(group, b)
                         local sb = b.sizeBonus or 0
                         sumSize = sumSize + sb
