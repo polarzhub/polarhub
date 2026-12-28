@@ -2051,8 +2051,14 @@ end
 -- Lazy loader for Polar 3D Tactical Maritime Map & Spatial Index (polar_sea_map3d.lua)
 function Hazards.Nav.GetMap3D()
     local existing = getgenv().PolarSeaMap3D or (Polar and Polar.SeaMap3D)
-    if existing and type(existing.Render) == "function" then
+    if existing and type(existing.Render) == "function" and existing.State and existing.State.Alive == true then
         return existing
+    end
+    -- Purge stale/cleaned-up zombie Map3D reference before loading fresh instance
+    if existing then
+        if type(existing.Cleanup) == "function" then pcall(existing.Cleanup) end
+        getgenv().PolarSeaMap3D = nil
+        if Polar then Polar.SeaMap3D = nil end
     end
     if State.Nav._map3dLoading then return nil end
     State.Nav._map3dLoading = true
@@ -8841,6 +8847,9 @@ getgenv()._PolarSeaEventsCleanup = function()
     if type(getgenv()._PolarSeaMap3DCleanup) == "function" then
         pcall(getgenv()._PolarSeaMap3DCleanup)
     end
+    getgenv().PolarSeaMap3D = nil
+    getgenv()._PolarSeaMap3DCleanup = nil
+    if Polar then Polar.SeaMap3D = nil end
     for _, conn in ipairs(State.Connections) do
         pcall(function() conn:Disconnect() end)
     end

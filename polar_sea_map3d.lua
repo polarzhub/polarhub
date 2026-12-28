@@ -337,6 +337,7 @@ local State = {
     Connections = {},
     RockConns = {},
     Alive = true,
+    RenderConn = nil,
     LastRenderAt = 0,
 }
 
@@ -4563,11 +4564,32 @@ function Map3D.Render()
     end
 end
 
+local function ensureRenderLoop()
+    if State.RenderConn and State.RenderConn.Connected then return end
+    State.RenderConn = RunService.RenderStepped:Connect(function()
+        if not State.Alive or not State.Open then return end
+        local nav = State.Nav
+        local cfg = Map3D.GetSyncedConfig()
+        if cfg.camScan then
+            local char = LocalPlayer and LocalPlayer.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            pcall(Map3D.ScanCameraViewport, nav and nav.boat, (nav and nav.pos) or (hrp and hrp.Position))
+        end
+        pcall(Map3D.Render)
+        pcall(Map3D.UpdateRouteVisuals, false)
+    end)
+    table.insert(State.Connections, State.RenderConn)
+end
+
 -- ==============================================================================
 -- PUBLIC CONTROLS & LIFECYCLE
 -- ==============================================================================
 function Map3D.SetOpen(open)
     State.Open = (open == true)
+    if State.Open then
+        State.Alive = true
+        ensureRenderLoop()
+    end
     local gui = buildUI()
     if gui and State.Window then State.Window.Visible = State.Open end
     if State.Open then State.LastRenderAt = 0; pcall(Map3D.Render) end
@@ -4581,6 +4603,7 @@ function Map3D.ClearCache()
 end
 function Map3D.Cleanup()
     State.Alive = false; State.Open = false; State.PreviewPlanning = false
+    if State.RenderConn then pcall(function() State.RenderConn:Disconnect() end); State.RenderConn = nil end
     for _, c in ipairs(State.Connections) do pcall(function() c:Disconnect() end) end
     for _, c in ipairs(State.RockConns) do pcall(function() c:Disconnect() end) end
     for _, c in ipairs(State.MapConns) do pcall(function() c:Disconnect() end) end
@@ -4606,20 +4629,13 @@ function Map3D.Cleanup()
     table.clear(State.OtherBoatClones); table.clear(State.CreatureClones)
     table.clear(State.Pools); table.clear(State.Dynamic); table.clear(State.WaveTiles)
     State.RealRockCount, State.RealWorldCount, State.SdfCount, State.OtherPlayerShown = 0, 0, 0, 0
+    if getgenv().PolarSeaMap3D == Map3D then getgenv().PolarSeaMap3D = nil end
+    if getgenv()._PolarSeaMap3DCleanup == Map3D.Cleanup then getgenv()._PolarSeaMap3DCleanup = nil end
+    local p = getgenv().Polar
+    if p and p.SeaMap3D == Map3D then p.SeaMap3D = nil end
 end
 
-table.insert(State.Connections, RunService.RenderStepped:Connect(function()
-    if not State.Alive or not State.Open then return end
-    local nav = State.Nav
-    local cfg = Map3D.GetSyncedConfig()
-    if cfg.camScan then
-        local char = LocalPlayer and LocalPlayer.Character
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        pcall(Map3D.ScanCameraViewport, nav and nav.boat, (nav and nav.pos) or (hrp and hrp.Position))
-    end
-    pcall(Map3D.Render)
-    pcall(Map3D.UpdateRouteVisuals, false)
-end))
+ensureRenderLoop()
 
 getgenv().PolarSeaMap3D = Map3D
 getgenv()._PolarSeaMap3DCleanup = Map3D.Cleanup
