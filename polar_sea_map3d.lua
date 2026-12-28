@@ -2416,12 +2416,12 @@ local function dangerRouteColor(wx, wz, isGap, isRev)
             else lvl = 0 end
         end
     end
-    if lvl >= 6 then return Color3.fromRGB(255, 42, 102)      -- Extreme (Lv6): Rojo-magenta neon
-    elseif lvl == 5 then return Color3.fromRGB(255, 56, 192) -- Lv5: Magenta vibrante
-    elseif lvl == 4 then return Color3.fromRGB(255, 140, 38) -- Lv4: Naranja intenso
-    elseif lvl == 3 then return Color3.fromRGB(255, 228, 56) -- Lv3: Amarillo oro
-    elseif lvl == 2 then return Color3.fromRGB(148, 104, 255) -- Lv2: Violeta electrico
-    else return Color3.fromRGB(212, 84, 255)                 -- Lv0-1 (agua segura/azul): Morado neon brillante!
+    if lvl >= 6 then return Color3.fromRGB(255, 18, 72)      -- Extreme (Lv6): Rojo carmesi vivo
+    elseif lvl == 5 then return Color3.fromRGB(235, 16, 168) -- Lv5: Magenta intenso
+    elseif lvl == 4 then return Color3.fromRGB(255, 110, 0)  -- Lv4: Naranja vivo
+    elseif lvl == 3 then return Color3.fromRGB(255, 204, 0)  -- Lv3: Amarillo oro intenso
+    elseif lvl == 2 then return Color3.fromRGB(124, 52, 255) -- Lv2: Violeta profundo
+    else return Color3.fromRGB(168, 28, 255)                 -- Lv0-1 (agua segura/azul): Morado intenso de alto contraste!
     end
 end
 
@@ -2487,8 +2487,8 @@ local function initPools(worldModel)
     mk("hazards", POOL_LIMITS.hazards, function(i) return makeCyl(worldModel, "Haz_" .. i, Color3.fromRGB(190, 82, 255), 0.35, Enum.Material.Neon) end)
     mk("beacons", POOL_LIMITS.beacons, function(i) return makeCyl(worldModel, "Beacon_" .. i, Color3.fromRGB(255, 68, 88), 0.36, Enum.Material.Neon) end)
     mk("playerBeacons", POOL_LIMITS.playerBeacons, function(i) return makeCyl(worldModel, "PlayerPin_" .. i, Color3.fromRGB(64, 255, 198), 0.25, Enum.Material.Neon) end)
-    mk("routeSegs", POOL_LIMITS.routeSegs, function(i) return makeCyl(worldModel, "RouteSeg_" .. i, Color3.fromRGB(212, 84, 255), 0.0, Enum.Material.Neon) end)
-    mk("routeGlow", POOL_LIMITS.routeGlow, function(i) return makePart(worldModel, "RouteGlow_" .. i, Color3.fromRGB(168, 48, 255), 0.62, Enum.Material.Neon) end)
+    mk("routeSegs", POOL_LIMITS.routeSegs, function(i) return makeCyl(worldModel, "RouteSeg_" .. i, Color3.fromRGB(168, 28, 255), 0.0, Enum.Material.Neon) end)
+    mk("routeGlow", POOL_LIMITS.routeGlow, function(i) return makePart(worldModel, "RouteGlow_" .. i, Color3.fromRGB(92, 10, 180), 0.42, Enum.Material.SmoothPlastic) end)
     mk("routeChevrons", POOL_LIMITS.routeChevrons, function(i)
         local p = Instance.new("WedgePart")
         p.Name = "RouteChev_" .. i
@@ -2999,11 +2999,11 @@ function Map3D.UpdateRouteVisuals(force)
                 local sw = getSeaWaves()
                 local serverNow = workspace:GetServerTimeNow()
                 local wavesOn = State.Layers.waves
-                local coreDia = onBoat and 7.8 or 4.2
-                local glowW = onBoat and 26.0 or 12.5
-                local glowH = onBoat and 1.1 or 0.7
-                local chevSz = onBoat and Vector3.new(17, 2.2, 20) or Vector3.new(8.5, 1.2, 10)
-                local chevLift = onBoat and 3.6 or 2.2
+                local coreDia = onBoat and 9.6 or 6.2
+                local glowW = onBoat and 32.0 or 18.0
+                local glowH = onBoat and 1.4 or 0.9
+                local chevSz = onBoat and Vector3.new(22, 3.6, 26) or Vector3.new(13, 2.2, 16)
+                local chevLift = onBoat and 4.4 or 3.0
 
                 local ys = table.create(#pts)
                 for i = 1, #pts do
@@ -3019,16 +3019,16 @@ function Map3D.UpdateRouteVisuals(force)
                     local ax = (i == 2) and ox or a.x
                     local az = (i == 2) and oz or a.z
                     local ay, by = ys[i - 1], ys[i]
-                    local segCol = cols[i - 1] or Color3.fromRGB(212, 84, 255)
-                    local coreCol = segCol:Lerp(Color3.new(1, 1, 1), 0.22)
+                    local segCol = cols[i - 1] or Color3.fromRGB(168, 28, 255)
+                    local haloCol = segCol:Lerp(Color3.new(0, 0, 0), 0.42)
                     rSegIdx = rSegIdx + 1
                     local coreP = pools.routeSegs[rSegIdx]
-                    coreP.Color = coreCol
+                    coreP.Color = segCol
                     setCylBeam(coreP, ax - ox, ay, az - oz, b.x - ox, by, b.z - oz, coreDia, coreDia * 0.55)
                     local glowP = pools.routeGlow[rSegIdx]
                     if glowP then
-                        glowP.Color = segCol
-                        setRibbonBeam(glowP, ax - ox, ay - 2.2, az - oz, b.x - ox, by - 2.2, b.z - oz, glowW, glowH, glowW * 0.35)
+                        glowP.Color = haloCol
+                        setRibbonBeam(glowP, ax - ox, ay - 2.6, az - oz, b.x - ox, by - 2.6, b.z - oz, glowW, glowH, glowW * 0.35)
                     end
                 end
 
@@ -3060,9 +3060,9 @@ function Map3D.UpdateRouteVisuals(force)
                         if (tx * tx + tz * tz) > 0.25 then
                             rChIdx = rChIdx + 1
                             local chev = pools.routeChevrons[rChIdx]
-                            local col = cols[segIdx - 1] or Color3.fromRGB(212, 84, 255)
+                            local col = cols[segIdx - 1] or Color3.fromRGB(168, 28, 255)
                             chev.Size = chevSz
-                            chev.Color = isGap and Color3.fromRGB(0, 255, 240) or col:Lerp(Color3.new(1, 1, 1), 0.48)
+                            chev.Color = isGap and Color3.fromRGB(0, 255, 240) or col:Lerp(Color3.new(1, 1, 1), 0.72)
                             chev.CFrame = CFrame.lookAt(Vector3.new(px, py, pz), Vector3.new(px + tx, py + ty, pz + tz))
                         end
                     end
