@@ -1719,8 +1719,11 @@ function Hazards.Nav.GetBoatProfile(boat, root, tel)
     local rawParams = nil
     local bc = Boat.GetBoatController()
     if bc and type(bc.getSailing) == "function" then
-        local ok, _, p = pcall(bc.getSailing)
-        if ok and type(p) == "table" then rawParams = p end
+        local driven = Boat.GetDrivenBoat()
+        if driven == boat then
+            local ok, _, p = pcall(bc.getSailing)
+            if ok and type(p) == "table" then rawParams = p end
+        end
     end
 
     if not cached then
@@ -2218,16 +2221,17 @@ function Hazards.Nav.MeasureGapWidth(midPos, dirX, dirZ, maxProbe, rayParams, sn
     return nil, false, false
 end
 
-function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, profile, snap, rayParams, boxWidth, extraMargin, seaLevel, currentLift)
+function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, profile, snap, rayParams, boxWidth, extraMargin, seaLevel, currentLift, openBiasSide)
     local lookahead = profile.lookahead
     local segs = (lookahead >= 650) and 5 or 4
     local segLen = lookahead / segs
     local turnR = math.max(profile.turnRadius, 36)
     local kappa = (steerCmd * 0.92) / turnR
     local dTheta = math.clamp(kappa * segLen, -0.58, 0.58)
+    local halfCos, halfSin = math.cos(dTheta * 0.5), math.sin(dTheta * 0.5)
     local cosT, sinT = math.cos(dTheta), math.sin(dTheta)
 
-    -- Anchor hull sweep using bowOffset so giant ships (PirateGrandBrigade) never underestimate bow reach!
+    -- Anchor hull sweep using bowOffset so giant ships (PirateGrandBrigade) never underestimate bow reach
     local bowShift = math.max(profile.centerFwd or 0, 0) * 0.55
     local cx = startPos.X + lx * bowShift
     local cz = startPos.Z + lz * bowShift
@@ -2237,16 +2241,18 @@ function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, p
     local freeDist = lookahead
     local hazCost = 0
     local hitInfo = nil
-    local minGap = nil
 
     for i = 1, segs do
+        -- Midpoint-heading integration (2x more accurate circular arc than Euler)
         local rx, rz = -fz, fx
+        local mx = fx * halfCos + rx * halfSin
+        local mz = fz * halfCos + rz * halfSin
         local nfx = fx * cosT + rx * sinT
         local nfz = fz * cosT + rz * sinT
         local mag = math.sqrt(nfx * nfx + nfz * nfz)
         if mag > 0.001 then nfx, nfz = nfx / mag, nfz / mag end
-        local nx = cx + nfx * segLen
-        local nz = cz + nfz * segLen
+        local nx = cx + mx * segLen
+        local nz = cz + mz * segLen
 
         if Config.NavAvoidRocks then
             local o3 = Vector3.new(cx, sweepY, cz)
@@ -2255,30 +2261,18 @@ function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, p
             if hit then
                 freeDist = traveled + hit.dist
                 hitInfo = hit
-                hazCost = hazCost + 6.0 * (1 - freeDist / lookahead) + 1.5
+                hazCost = hazCost + 6.5 * (1 - freeDist / lookahead) + 1.8
                 break
             end
         end
 
-        local sCost, hardBlock = Hazards.Nav.ScorePointSoftCost(nx, nz, snap, profile, extraMargin, snap.toShore)
+        -- Check shoreline/OBB/hazards on every segment, with toShore only on key checkpoints for speed
+        local checkShore = (i == 1 or i == 2 or i == segs)
+        local sCost, hardBlock = Hazards.Nav.ScorePointSoftCost(nx, nz, snap, profile, extraMargin, checkShore and snap.toShore or nil)
         hazCost = hazCost + sCost
         if hardBlock then
             freeDist = traveled + segLen * 0.45
             break
-        end
-
-        -- Check hybrid gap width (3D rays + exact SeaFormations OBBs) between rock walls
-        if i <= 2 and Config.NavAvoidRocks and minGap == nil then
-            local mid = Vector3.new((cx + nx) * 0.5, sweepY, (cz + nz) * 0.5)
-            local gapW, hitL, hitR = Hazards.Nav.MeasureGapWidth(mid, nfx, nfz, profile.width * 2.2 + 85, rayParams, snap)
-            if gapW and hitL and hitR then
-                minGap = gapW
-                if gapW < (profile.width + math.max(extraMargin, 8)) then
-                    freeDist = traveled + segLen * 0.35
-                    hazCost = hazCost + 6.0
-                    break
-                end
-            end
         end
 
         cx, cz = nx, nz
@@ -2292,16 +2286,22 @@ function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, p
     local align = (fx * targetX + fz * targetZ) * 0.65 + (avgX * targetX + avgZ * targetZ) * 0.35
 
     local freeRatio = math.clamp(freeDist / lookahead, 0, 1)
-    local smoothPenalty = math.abs(steerCmd - State.Nav.LastSteer) * 0.28
-    local cruiseBonus = (Config.CruiseSmoothSteer and math.abs(steerCmd) <= 0.28 and freeRatio > 0.95 and hazCost < 0.05) and 0.35 or 0
+    -- Critical DWA fix: blocked arcs cannot coast on high target alignment into a wall!
+    local alignWeight = (freeRatio >= 0.92) and 2.15 or (2.15 * freeRatio * freeRatio)
+    local smoothPenalty = math.abs(steerCmd - State.Nav.LastSteer) * ((freeRatio >= 0.90) and 0.28 or 0.08)
+    local cruiseBonus = (Config.CruiseSmoothSteer and math.abs(steerCmd) <= 0.28 and freeRatio > 0.96 and hazCost < 0.05) and 0.35 or 0
     local commitBonus = 0
     if os.clock() < State.Nav.CommitUntil and State.Nav.CommitSide ~= 0 then
         if (steerCmd * State.Nav.CommitSide) > 0.1 then
-            commitBonus = 0.26
+            commitBonus = 0.28
         end
     end
+    local escapeBonus = 0
+    if openBiasSide and openBiasSide ~= 0 and (steerCmd * openBiasSide) > 0.1 then
+        escapeBonus = 0.55 * math.abs(steerCmd)
+    end
 
-    local score = (freeRatio * 3.9) + (align * 2.15) - (hazCost * 0.62) - smoothPenalty + cruiseBonus + commitBonus
+    local score = (freeRatio * 4.6) + (align * alignWeight) - (hazCost * 0.72) - smoothPenalty + cruiseBonus + commitBonus + escapeBonus
     return {
         steer = steerCmd,
         score = score,
@@ -2310,7 +2310,7 @@ function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, p
         hazCost = hazCost,
         align = align,
         hit = hitInfo,
-        gap = minGap,
+        gap = nil,
     }
 end
 
@@ -2600,13 +2600,34 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         }
     end
 
+    -- Quick center probe first to detect if straight path is blocked (guides wall-tangent bias)
+    local centerEv = Hazards.Nav.EvaluateArc(0, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, profile.width + extraMargin * 2, extraMargin, seaLevel, currentLift, 0)
+    local openBiasSide = 0
+    if centerEv.freeRatio < 0.85 then
+        local probeY = seaLevel + 10 + math.max(currentLift * 0.85, 0)
+        local rL = workspace:Raycast(Vector3.new(pos.X, probeY, pos.Z), Vector3.new(lz * 260, 0, -lx * 260), rayParams)
+        local rR = workspace:Raycast(Vector3.new(pos.X, probeY, pos.Z), Vector3.new(-lz * 260, 0, lx * 260), rayParams)
+        local dL = rL and rL.Distance or 260
+        local dR = rR and rR.Distance or 260
+        if math.abs(dL - dR) > 15 then
+            openBiasSide = (dR > dL) and 1 or -1
+        elseif snap.toShore and snap.toShore < 260 then
+            local sideDot = snap.shoreOutX * (-lz) + snap.shoreOutZ * lx
+            openBiasSide = (sideDot >= 0) and 1 or -1
+        else
+            openBiasSide = (nav.CommitSide ~= 0) and nav.CommitSide or 1
+        end
+    end
+
     -- Pass 1: comfortable hull width (beam + 2 * NavMargin)
-    local best = nil
+    local best = centerEv
     local prefWidth = profile.width + extraMargin * 2
     for _, cand in ipairs(NAV_STEER_CANDIDATES) do
-        local ev = Hazards.Nav.EvaluateArc(cand, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, prefWidth, extraMargin, seaLevel, currentLift)
-        if not best or ev.score > best.score then
-            best = ev
+        if cand ~= 0 then
+            local ev = Hazards.Nav.EvaluateArc(cand, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, prefWidth, extraMargin, seaLevel, currentLift, openBiasSide)
+            if ev.score > best.score then
+                best = ev
+            end
         end
     end
 
@@ -2617,7 +2638,7 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         local tightBest = nil
         local tightWidth = profile.width + 6
         for _, cand in ipairs(NAV_STEER_CANDIDATES) do
-            local ev = Hazards.Nav.EvaluateArc(cand, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, tightWidth, 4, seaLevel, currentLift)
+            local ev = Hazards.Nav.EvaluateArc(cand, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, tightWidth, 4, seaLevel, currentLift, openBiasSide)
             if not tightBest or ev.score > tightBest.score then
                 tightBest = ev
             end
@@ -2625,6 +2646,19 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         if tightBest and tightBest.freeDist > best.freeDist + 14 then
             best = tightBest
             tightMode = true
+        end
+    end
+
+    -- Measure hybrid gap width ONLY on the winning arc (saves ~60 raycasts/tick!)
+    if Config.NavAvoidRocks and best.freeDist > 40 then
+        local probeDist = math.clamp(best.freeDist * 0.45, 50, 260)
+        local dAng = math.clamp((best.steer * 0.92 / math.max(profile.turnRadius, 36)) * probeDist, -0.9, 0.9)
+        local dx = lx * math.cos(dAng) + (-lz) * math.sin(dAng)
+        local dz = lz * math.cos(dAng) + lx * math.sin(dAng)
+        local mid = Vector3.new(pos.X + dx * probeDist, seaLevel + 10 + math.max(currentLift * 0.85, 0), pos.Z + dz * probeDist)
+        local gapW, hitL, hitR = Hazards.Nav.MeasureGapWidth(mid, dx, dz, profile.width * 2.2 + 85, rayParams, snap)
+        if gapW and hitL and hitR then
+            best.gap = gapW
         end
     end
 
@@ -2686,7 +2720,7 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
     end
 
     local suppressBoost = flight.suppressBoost or (math.abs(steer) >= 0.56) or (best.freeDist < profile.stopDist + profile.length * 0.7)
-    local openStraight = (best.freeRatio >= 0.95 and math.abs(steer) <= 0.28 and best.hazCost < 0.1 and not exitingHarbor)
+    local openStraight = (not flight.suppressBoost and centerEv.freeRatio >= 0.95 and centerEv.hazCost < 0.1 and best.freeRatio >= 0.95 and math.abs(steer) <= 0.28 and best.hazCost < 0.1 and not exitingHarbor)
 
     local status = "Libre"
     if snap.fallsZone ~= "Safe" then
@@ -2695,8 +2729,10 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         status = "Canal estrecho"
     elseif exitingHarbor then
         status = "Saliendo costa"
-    elseif math.abs(steer) >= 0.35 and (best.hazCost > 0.2 or best.freeRatio < 0.95) then
-        status = (steer > 0) and "Esquiva Der" or "Esquiva Izq"
+    elseif flight.suppressBoost and centerEv.freeRatio < 0.95 then
+        status = (steer >= 0) and "Rodeando muro (Der)" or "Rodeando muro (Izq)"
+    elseif centerEv.freeRatio < 0.90 or (math.abs(steer) >= 0.35 and (best.hazCost > 0.2 or best.freeRatio < 0.95)) then
+        status = (steer >= 0) and "Esquiva Der" or "Esquiva Izq"
     elseif openStraight and Config.CruiseSmoothSteer then
         status = "Cruise OK"
     end
