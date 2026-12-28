@@ -1628,14 +1628,33 @@ local function PickBestSubmarineDestination(targetPos)
  return pickName, bestCost
 end
 
+local function GetExactNpcCFrame(npcName, fallbackPos, requireSubmerged)
+ local function checkContainer(folder)
+  if not folder then return nil end
+  local npc = folder:FindFirstChild(npcName)
+  if npc then
+   local ok, cf = pcall(function() return npc:GetPivot() end)
+   if ok and typeof(cf) == "CFrame" then
+    local sub = IsSea3SubmergedPos(cf.Position)
+    if requireSubmerged == nil or sub == requireSubmerged then
+     return cf
+    end
+   end
+  end
+  return nil
+ end
+ return checkContainer(workspace:FindFirstChild("NPCs"))
+  or checkContainer(ReplicatedStorage:FindFirstChild("NPCs"))
+  or CFrame.new(fallbackPos)
+end
+
 local function ExitSubmergedViaSubmarine(targetPos)
  if not Net then return false end
  local cChar = LocalPlayer.Character
  local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
  if not cHrp or not IsSea3SubmergedPos(cHrp.Position) then return false end
 
- local sw2CF = (Polar.World and Polar.World.FindNPC and Polar.World:FindNPC("Submarine Worker2"))
-  or CFrame.new(11427.9, -2156.4, 9726.2)
+ local sw2CF = GetExactNpcCFrame("Submarine Worker2", Vector3.new(11427.92, -2156.36, 9726.24), true)
  if (cHrp.Position - sw2CF.Position).Magnitude > 14 then
   MoveDirectly(sw2CF * CFrame.new(0, 2, 3))
  end
@@ -1716,8 +1735,7 @@ local function EnterSubmergedViaTiki()
  end
  if not killedTikiBoss then return false end
 
- local swCF = (Polar.World and Polar.World.FindNPC and Polar.World:FindNPC("Submarine Worker"))
-  or CFrame.new(-16269.4, 24.0, 1371.7)
+ local swCF = GetExactNpcCFrame("Submarine Worker", Vector3.new(-16269.40, 24.00, 1371.70), false)
  if (cHrp.Position - swCF.Position).Magnitude > 2200 then
   if Polar.Travel and type(Polar.Travel.RunSurfaceShortcuts) == "function" then
    Polar.Travel.RunSurfaceShortcuts(cHrp, swCF.Position, { allowSubmarine = false })
@@ -2990,6 +3008,11 @@ function Polar.Detection:FindNPC(npcName)
  if not npcName or npcName == "" then return nil end
 
  local lowerTarget = string.lower(npcName)
+ local function hasSameTrailingDigit(candName)
+  local dTarget = string.match(npcName, "(%d+)%s*$") or ""
+  local dCand = string.match(candName, "(%d+)%s*$") or ""
+  return dTarget == dCand
+ end
 
  -- 1. Busqueda en vivo en workspace.NPCs (siempre prioridad sobre cache para detectar streaming actual)
  local npcsFolder = workspace:FindFirstChild("NPCs")
@@ -3005,7 +3028,7 @@ function Polar.Detection:FindNPC(npcName)
    end
   end
   for _, npc in ipairs(npcsFolder:GetChildren()) do
-   if self:FuzzyMatch(npc.Name, npcName) then
+   if hasSameTrailingDigit(npc.Name) and self:FuzzyMatch(npc.Name, npcName) then
     local cf = ExtractNPCCFrame(npc)
     if cf then
      Polar.Data.NPCCache[npcName] = cf
@@ -3026,10 +3049,16 @@ function Polar.Detection:FindNPC(npcName)
 
  -- 3. Cache previo valido (solo si no esta en vivo en workspace.NPCs ni en GuideModule)
  if getgenv().PolarNPCCache and getgenv().PolarNPCCache[npcName] then
-  return getgenv().PolarNPCCache[npcName]
+  if lowerTarget ~= "submarine worker" or not IsSea3SubmergedPos(getgenv().PolarNPCCache[npcName].Position) then
+   return getgenv().PolarNPCCache[npcName]
+  end
+  getgenv().PolarNPCCache[npcName] = nil
  end
  if Polar.Data.NPCCache and Polar.Data.NPCCache[npcName] then
-  return Polar.Data.NPCCache[npcName]
+  if lowerTarget ~= "submarine worker" or not IsSea3SubmergedPos(Polar.Data.NPCCache[npcName].Position) then
+   return Polar.Data.NPCCache[npcName]
+  end
+  Polar.Data.NPCCache[npcName] = nil
  end
 
  -- 4. Busqueda en ReplicatedStorage.NPCs (Modelos con Pivot sin necesitar Streaming cercano)
@@ -3046,7 +3075,7 @@ function Polar.Detection:FindNPC(npcName)
    end
   end
   for _, npc in ipairs(repNPCs:GetChildren()) do
-   if self:FuzzyMatch(npc.Name, npcName) then
+   if hasSameTrailingDigit(npc.Name) and self:FuzzyMatch(npc.Name, npcName) then
     local cf = ExtractNPCCFrame(npc)
     if cf then
      Polar.Data.NPCCache[npcName] = cf
