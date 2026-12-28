@@ -29,6 +29,7 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Teams = game:GetService("Teams")
 local Workspace = game:GetService("Workspace")
 local Lighting = game:GetService("Lighting")
 
@@ -49,7 +50,7 @@ getgenv()._PolarLeviathanSession = mySession
 -- ==============================================================================
 local Leviathan = {
     Unlocked = false, -- Flip to true when unlocking the Leviathan UI/features
-    Version = "2.0.0-scan478",
+    Version = "2.1.0-scan478",
     _seaEvents = nil,
 }
 
@@ -108,13 +109,33 @@ local DATA = {
         C = 8.0,
         V = 10.5,
     },
-    -- Verified live Character cooldown attribute mapping
-    SKILL_ATTR_MAP = {
-        Melee = { Z = "MeleeZCooldown", X = "MeleeXCooldown", C = "MeleeCooldown" },
-        Sword = { Z = "SwordZCooldown", X = "SwordXCooldown" },
-        Gun = { Z = "GunZCooldown", X = "GunXCooldown" },
-        ["Blox Fruit"] = { Z = "FruitZCooldown", X = "FruitXCooldown", C = "FruitCCooldown", V = "FruitVCooldown" },
-        ["Demon Fruit"] = { Z = "FruitZCooldown", X = "FruitXCooldown", C = "FruitCCooldown", V = "FruitVCooldown" },
+    -- Verified live Character move cooldown END timestamps (Update 31, UTC epoch = workspace:GetServerTimeNow())
+    -- Client-side companions "{Attr}ClientEnd" match tick().
+    -- NOTE: "MeleeZCooldown", "MeleeCCooldown", etc. are CDR stat modifiers (0), NOT active move cooldowns!
+    SKILL_COOLDOWN_ATTR_MAP = {
+        Melee = { Z = "ZMeleeCooldown", X = "XMeleeCooldown", C = "CMeleeCooldown", V = "VMeleeCooldown" },
+        Sword = { Z = "ZSwordCooldown", X = "XSwordCooldown", C = "CSwordCooldown", V = "VSwordCooldown" },
+        Gun = { Z = "ZGunCooldown", X = "XGunCooldown", C = "CGunCooldown", V = "VGunCooldown" },
+        ["Blox Fruit"] = { Z = "ZBloxFruitCooldown", X = "XBloxFruitCooldown", C = "CBloxFruitCooldown", F = "FBloxFruitCooldown" },
+        ["Demon Fruit"] = { Z = "ZBloxFruitCooldown", X = "XBloxFruitCooldown", C = "CBloxFruitCooldown", F = "FBloxFruitCooldown" },
+    },
+
+    -- Verified community/server requirement hint for Frozen Watcher (exact integer is enforced server-side)
+    MIN_ALLIES_FOR_GATE = 5,
+    BOSSBAR_VIEW_RANGE = 3500, -- BossBar:130 getViewRange for workspace.SeaBeasts
+    IMMUNE_PULSE_SEC = 1.05,   -- ImmuneF TweenInfo(0.5, Quad, In, 0, true) = 1.0s total
+
+    GEAR_STATS = {
+        ["Leviathan Crown"] = { SeaMaterialDropRate = 0.40, SeaDamage = 0.35, HealthRegen = 0.25, MeleeDamage = 0.12, DodgeBoost = 1 },
+        ["Leviathan Shield"] = { SeaDamageReduction = 0.90, SeaResist = 0.30, MeleeResist = 0.15, SwordResist = 0.15, GunResist = 0.15, Health = 1000 },
+        ["LeviathanBallista"] = { Size = 3, Type = "Harpoon", Damage = 1.45, Reload = 1.35, Price = 1400 },
+    },
+
+    SHOP_PRICES = {
+        BeastHunterBeli = 5000,
+        SanguineArtBeli = 5000000,
+        SanguineArtFragments = 5000,
+        SpyBribeFragments = 1500,
     },
 
     SPY_CLUES = {
@@ -161,6 +182,7 @@ local DATA = {
         },
         LegendaryScroll = {
             name = "Legendary Scroll",
+            progressionRequirement = { ["Rare Scroll"] = 10 },
             ingredients = {
                 ["Leviathan Scale"] = 5,
                 ["Mutant Tooth"] = 1,
@@ -170,6 +192,7 @@ local DATA = {
         },
         MythicalScroll = {
             name = "Mythical Scroll",
+            progressionRequirement = { ["Legendary Scroll"] = 10 },
             ingredients = {
                 ["Leviathan Scale"] = 15,
                 ["Leviathan Heart"] = 1,
@@ -257,14 +280,16 @@ local Config = {
     MaxSkillRange = 135,
     MaxM1Range = 95,
     UseAllSkillsExceptFruitV = true,
+    IncludeFruitF = false, -- Keep F off by default so flight/dash moves don't drop you into water
     UseM1Fallback = false, -- Verified: Assets.Models.Leviathan has 0 M1HitRegistry tags
     SkillWeaponOrder = { "Melee", "Sword", "Blox Fruit", "Gun" },
     AutoHarpoonHeart = false,
     AutoTowHeart = false,
     HeartDestination = "Tiki Outpost", -- "Tiki Outpost" | "Hydra Island"
     AutoIgniteHydraLanterns = false,
-    EventRange = 2200,
-    BoatSearchRange = 2400,
+    EventRange = 3500, -- Matches BossBar:130 getViewRange for workspace.SeaBeasts
+    BoatSearchRange = 2600,
+    MinAlliesForGate = 5,
 }
 
 local State = {
@@ -272,6 +297,10 @@ local State = {
     Status = "Locked (Coming Soon)",
     SpyClue = -1,
     SpyText = "Sin consultar",
+    SpyLastCheckedAt = 0,
+    BribeCount = 0,
+    LastHuntCompletedAt = 0, -- Local observation only (actual Leviathan cooldown is server-side)
+    HuntCooldownNoted = false,
     GateResult = "Sin consultar",
     LastSegmentHit = nil,
     LastBossHit = nil,
@@ -478,39 +507,162 @@ Leviathan.Environment = Environment
 -- ==============================================================================
 local SpyGate = {}
 
+function SpyGate.GetFragments()
+    local data = LocalPlayer and LocalPlayer:FindFirstChild("Data")
+    local frags = data and data:FindFirstChild("Fragments")
+    return frags and tonumber(frags.Value) or nil
+end
+
+function SpyGate.GetCooldownStatus()
+    -- Honest boundary: Blox Fruits exposes NO post-Leviathan cooldown timer on the client.
+    -- We report locally observed completion time + InfoLeviathan("1") == -1 as hints.
+    local elapsed = (State.LastHuntCompletedAt > 0) and math.max(0, os.time() - State.LastHuntCompletedAt) or nil
+    return {
+        serverSideOnly = true,
+        spyClue = State.SpyClue,
+        spyUnknown = (State.SpyClue == -1),
+        lastHuntCompletedAt = State.LastHuntCompletedAt,
+        secondsSinceLastHunt = elapsed,
+        bribeCount = State.BribeCount,
+        fragments = SpyGate.GetFragments(),
+    }
+end
+
+function SpyGate.ShouldBribe()
+    if State.SpyClue >= 5 then
+        return false, "already_active"
+    end
+    local frags = SpyGate.GetFragments()
+    if frags ~= nil and frags < DATA.SPY_BRIBE_FRAGMENTS then
+        return false, "no_fragments"
+    end
+    return true, "ok"
+end
+
 function SpyGate.CheckSpy()
     if not isUnlocked() then return false, "locked" end
     local ok, code = invokeCommF("InfoLeviathan", "1")
     if not ok then return false, "remote_error" end
     local n = tonumber(code) or -1
     State.SpyClue = n
+    State.SpyLastCheckedAt = os.time()
     State.SpyText = DATA.SPY_CLUES[n] or ("Codigo: " .. tostring(code))
     return true, n, State.SpyText
 end
 
 function SpyGate.BribeSpy()
     if not isUnlocked() then return false, "locked" end
+    local can, reason = SpyGate.ShouldBribe()
+    if not can then return false, reason, State.SpyText end
     local ok, code = invokeCommF("InfoLeviathan", "2")
     if not ok then return false, "remote_error" end
     if code == 0 then
         State.SpyText = "Fragmentos insuficientes (1500)."
         return false, "no_fragments", State.SpyText
     end
+    State.BribeCount = (State.BribeCount or 0) + 1
     local n = tonumber(code) or -1
     State.SpyClue = n
+    State.SpyLastCheckedAt = os.time()
     State.SpyText = DATA.SPY_CLUES[n] or ("Codigo: " .. tostring(code))
     return true, n, State.SpyText
 end
 
+-- ==============================================================================
+-- 2B. ALLIANCE / CREW READINESS (AllianceUtil + Allies.useRoster + Allies.Card)
+-- ==============================================================================
+local Crew = {}
+
+function Crew.GetAllianceStatus(minRequired)
+    local req = tonumber(minRequired) or Config.MinAlliesForGate or DATA.MIN_ALLIES_FOR_GATE
+    local marinesTeam = Teams:FindFirstChild("Marines")
+    local piratesTeam = Teams:FindFirstChild("Pirates")
+    local myTeam = LocalPlayer and LocalPlayer.Team or nil
+    local isMarine = (marinesTeam ~= nil and myTeam == marinesTeam)
+
+    local allies, pending, incoming, invitable = {}, {}, {}, {}
+    local myName = LocalPlayer and LocalPlayer.Name or ""
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then
+            local mutualAlly = (p:HasTag("Ally" .. myName) and LocalPlayer:HasTag("Ally" .. p.Name))
+            local marineAlly = (isMarine and p.Team == marinesTeam)
+            if mutualAlly or marineAlly then
+                table.insert(allies, p.Name)
+            elseif LocalPlayer:HasTag("Requested" .. p.Name) then
+                table.insert(incoming, p.Name)
+            elseif p:HasTag("Requested" .. myName) then
+                table.insert(pending, p.Name)
+            elseif piratesTeam == nil or p.Team == piratesTeam then
+                table.insert(invitable, p.Name)
+            end
+        end
+    end
+
+    local totalWithSelf = 1 + #allies
+    return {
+        team = myTeam and myTeam.Name or "None",
+        allies = allies,
+        allyCount = #allies,
+        totalWithSelf = totalWithSelf,
+        minRequired = req,
+        ready = (totalWithSelf >= req),
+        missing = math.max(0, req - totalWithSelf),
+        incomingRequests = incoming,
+        pendingInvites = pending,
+        invitablePlayers = invitable,
+        serverPlayers = #Players:GetPlayers(),
+    }
+end
+
+function Crew.InvitePlayer(playerName)
+    if not isUnlocked() then return false, "locked" end
+    if type(playerName) ~= "string" or playerName == "" then return false, "bad_name" end
+    local ok, res = invokeCommF("InviteAlly", playerName)
+    return ok and res == true, ok and res or "remote_error"
+end
+
+function Crew.AcceptAllRequests()
+    if not isUnlocked() then return false, "locked" end
+    local st = Crew.GetAllianceStatus()
+    local accepted = 0
+    for _, name in ipairs(st.incomingRequests) do
+        local ok, res = invokeCommF("AcceptAlly", name)
+        if ok and res == true then
+            accepted = accepted + 1
+        end
+    end
+    return accepted > 0, accepted
+end
+
+function Crew.InviteAllPirates()
+    if not isUnlocked() then return false, "locked" end
+    local st = Crew.GetAllianceStatus()
+    if st.team ~= "Pirates" then return false, "not_pirate" end
+    local sent = 0
+    for _, name in ipairs(st.invitablePlayers) do
+        local ok, res = invokeCommF("InviteAlly", name)
+        if ok and res == true then
+            sent = sent + 1
+        end
+    end
+    return sent > 0, sent
+end
+
+Leviathan.Crew = Crew
+
 function SpyGate.OpenGate()
     if not isUnlocked() then return false, "locked" end
+    local crewInfo = Crew.GetAllianceStatus()
+    if not crewInfo.ready then
+        State.GateResult = string.format("Aliados insuficientes en cliente (%d/%d, faltan %d); probando servidor...", crewInfo.totalWithSelf, crewInfo.minRequired, crewInfo.missing)
+    end
     local ok, r1, r2 = invokeCommF("OpenLeviathanGate")
     if not ok then return false, "remote_error" end
     if r1 then
         State.GateResult = "Puerta abierta."
         return true, r1, State.GateResult
     end
-    local msg = DATA.GATE_ERRORS[r2] or "Necesitas mas aliados en la tripulacion (5+)."
+    local msg = DATA.GATE_ERRORS[r2] or string.format("Necesitas mas aliados (%d/%d en cliente).", crewInfo.totalWithSelf, crewInfo.minRequired)
     State.GateResult = msg
     return false, r2, msg
 end
@@ -724,7 +876,7 @@ local Targets = {}
 
 function Targets.MarkImmune(model, duration)
     if not model or typeof(model) ~= "Instance" then return end
-    State.ImmuneUntil[model] = os.clock() + (tonumber(duration) or 2.8)
+    State.ImmuneUntil[model] = os.clock() + (tonumber(duration) or DATA.IMMUNE_PULSE_SEC)
 end
 
 function Targets.IsImmune(model)
@@ -897,7 +1049,7 @@ function Dodge.HandleEffect(effName, data)
     local now = os.clock()
     if effName == "Leviathan.ImmuneF" then
         if typeof(data.Model) == "Instance" then
-            Targets.MarkImmune(data.Model, 2.8)
+            Targets.MarkImmune(data.Model, DATA.IMMUNE_PULSE_SEC)
         end
     elseif effName == "Leviathan.FreezeBlast" then
         local id = data.ID
@@ -1138,6 +1290,11 @@ function Heart.GetState()
         return "none", nil
     end
     if fh:GetAttribute("DroppedOff") then
+        if State.HeartStage ~= "dropped_off" then
+            State.LastHuntCompletedAt = os.time()
+            State.HuntCooldownNoted = true
+            notify("Leviathan", "Frozen Heart entregado! Cooldown server-side iniciado (no expuesto en cliente).", 5)
+        end
         State.HeartStage = "dropped_off"
         return "dropped_off", fh
     end
@@ -1415,6 +1572,13 @@ function Heart.StepGrabAndTow()
         return false, "no_beast_hunter"
     end
 
+    -- Detect frozen ship state (BridgeInstruments driveMode == "Frozen")
+    local bMode = boat:GetAttribute("DriveMode") or boat:GetAttribute("Mode")
+    if bMode == "Frozen" or boat:GetAttribute("Frozen") == true then
+        State.Status = "Beast Hunter congelado!"
+        return false, "boat_frozen"
+    end
+
     if stage == "ready_to_harpoon" then
         if not Config.AutoHarpoonHeart then
             return false, "harpoon_disabled"
@@ -1545,7 +1709,16 @@ function Craft.CheckIngredients(recipeKey)
             missing[itemName] = need - have
         end
     end
-    return next(missing) == nil, missing
+    local progMissing = {}
+    if recipe.progressionRequirement and type(pData.CraftProgress) == "table" then
+        for reqName, needCount in pairs(recipe.progressionRequirement) do
+            local haveCount = tonumber(pData.CraftProgress[reqName]) or 0
+            if haveCount < needCount then
+                progMissing[reqName] = needCount - haveCount
+            end
+        end
+    end
+    return (next(missing) == nil and next(progMissing) == nil), missing, progMissing
 end
 
 function Craft.CraftRecipe(recipeKey, amount, extra)
@@ -1586,8 +1759,13 @@ function CombatStep.IsSkillAllowed(tool, key)
     local cat = CombatStep.GetToolCategory(tool)
     if not cat then return false end
     local up = string.upper(tostring(key or ""))
-    if cat == "Blox Fruit" and up == "V" then
-        return false -- Strict user rule: NEVER cast Fruit V on Leviathan
+    if cat == "Blox Fruit" then
+        if up == "V" then
+            return false -- Strict user rule: NEVER cast Fruit V on Leviathan
+        end
+        if up == "F" and Config.IncludeFruitF then
+            return true
+        end
     end
     local allowedKeys = DATA.SKILL_KEYS_BY_TYPE[cat]
     for _, k in ipairs(allowedKeys) do
@@ -1604,13 +1782,21 @@ function CombatStep.IsSkillReady(tool, key, char)
     if (State.SkillCooldownUntil[cdKey] or 0) > now then
         return false
     end
-    -- Check live Character cooldown attribute (Update 31) when present
+    -- Check REAL Update 31 live cooldown end timestamps on Character:
+    -- "{Key}{Cat}Cooldown" matches workspace:GetServerTimeNow(); "{Key}{Cat}CooldownClientEnd" matches tick().
     local cat = CombatStep.GetToolCategory(tool)
-    local attrMap = cat and DATA.SKILL_ATTR_MAP[cat]
+    local attrMap = cat and DATA.SKILL_COOLDOWN_ATTR_MAP[cat]
     local attrName = attrMap and attrMap[up]
     if char and attrName then
-        local attrVal = tonumber(char:GetAttribute(attrName)) or 0
-        if attrVal > 0 then return false end
+        local serverNow = 0
+        local okSt, st = pcall(function() return Workspace:GetServerTimeNow() end)
+        if okSt and type(st) == "number" then serverNow = st end
+        local allCd = tonumber(char:GetAttribute("AllCooldown")) or 0
+        if allCd > serverNow then return false end
+        local cdEnd = tonumber(char:GetAttribute(attrName)) or 0
+        if cdEnd > serverNow then return false end
+        local clientEnd = tonumber(char:GetAttribute(attrName .. "ClientEnd")) or 0
+        if clientEnd > tick() then return false end
     end
     -- Fallback check against legacy PlayerGui.Main.Skills (when present)
     local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
@@ -1666,6 +1852,9 @@ function CombatStep.CastNextAvailableSkill(char, target)
         local wIdx = ((State.SkillCursor or 0) + wOff - 1) % #tools + 1
         local entry = tools[wIdx]
         local keys = DATA.SKILL_KEYS_BY_TYPE[entry.cat]
+        if entry.cat == "Blox Fruit" and Config.IncludeFruitF then
+            keys = { "Z", "X", "C", "F" }
+        end
         for _, key in ipairs(keys) do
             if CombatStep.IsSkillReady(entry.tool, key, char) then
                 if entry.tool.Parent ~= char and hum then
@@ -1681,7 +1870,11 @@ function CombatStep.CastNextAvailableSkill(char, target)
                 end
                 State.SkillCursor = wIdx
                 State.LastSkillCastAt = now
-                State.SkillCooldownUntil[entry.tool.Name .. ":" .. key] = now + (DATA.SKILL_FALLBACK_CD[key] or 6.0)
+                local attrMap = DATA.SKILL_COOLDOWN_ATTR_MAP[entry.cat]
+                local attrName = attrMap and attrMap[key]
+                local hasRealCdAttr = (attrName ~= nil and tonumber(char:GetAttribute(attrName)) ~= nil and tonumber(char:GetAttribute(attrName)) > 0)
+                local localGuard = hasRealCdAttr and 0.45 or (DATA.SKILL_FALLBACK_CD[key] or 6.0)
+                State.SkillCooldownUntil[entry.tool.Name .. ":" .. key] = now + localGuard
                 local hold = DATA.SKILL_HOLD_SEC[key] or 0.16
                 pcall(Polar.Combat.CastKey, Polar.Combat, key, hold, target.part or target.aimPart, {
                     preservePitch = true,
@@ -1714,7 +1907,10 @@ function CombatStep.StepOnce()
         end
     end
 
-    State.Frozen = char:FindFirstChild("IceBlock") ~= nil
+    -- IceBlock.Server keeps the ObjectValue parented for 5s AFTER unfreezing; check Value + Transparency!
+    local iceObj = char:FindFirstChild("IceBlock")
+    local icePart = (iceObj and iceObj:IsA("ObjectValue")) and iceObj.Value or nil
+    State.Frozen = (icePart ~= nil and icePart:IsA("BasePart") and icePart.Transparency < 0.95)
     if State.Frozen then
         State.Status = "Congelado (IceBlock)"
         return false, "frozen"
@@ -1935,12 +2131,16 @@ function Leviathan.GetBlueprintSummary()
     return {
         unlocked = Leviathan.Unlocked,
         version = Leviathan.Version,
-        subsystems = { "Environment", "SpyGate", "Navigation", "Targets", "Dodge", "Heart", "Craft", "Combat" },
+        subsystems = { "Environment", "SpyGate", "Crew", "Navigation", "Targets", "Dodge", "Heart", "Craft", "Combat" },
         destinations = { "Tiki Outpost", "Hydra Island" },
         hitboxCount = #DATA.HITBOX_PARTS,
         recipeCount = 5,
         animCount = 15,
+        eventRange = Config.EventRange,
+        minAlliesForGate = Config.MinAlliesForGate,
+        immunePulseSec = DATA.IMMUNE_PULSE_SEC,
         m1HitRegistryTagged = false,
+        realCooldownAttrsVerified = true,
         fruitVExcluded = true,
     }
 end
