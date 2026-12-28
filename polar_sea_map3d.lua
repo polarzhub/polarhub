@@ -48,8 +48,8 @@ local HIDE_CF = CFrame.new(0, -15000, 0)
 
 -- Pool budgets (zero per-frame Instance.new churn)
 local POOL_LIMITS = {
-    rocks = 85,
-    camBlocks = 85,
+    rocks = 95,
+    camBlocks = 120,
     shoreTiles = 72,
     isles = 16,
     hazards = 24,
@@ -584,6 +584,7 @@ function Map3D.PlanRoute(startPos, goalDirX, goalDirZ, profile, snap, extraMargi
 
     local startK = gKey(0, 0)
     local goalK = gKey(bestGoalIx, bestGoalIz)
+    local _, startBlocked = evalGridCell(sx, sz, profile, snap, extraMargin, includeCam)
     local gScore = { [startK] = 0 }
     local fScore = { [startK] = math.sqrt(bestGoalIx * bestGoalIx + bestGoalIz * bestGoalIz) * step }
     local cameFrom = {}
@@ -645,8 +646,10 @@ function Map3D.PlanRoute(startPos, goalDirX, goalDirZ, profile, snap, extraMargi
                         pen, blk = evalGridCell(wx, wz, profile, snap, extraMargin, includeCam)
                         costCache[nk] = { pen, blk }
                     end
-                    if not blk then
-                        local tentativeG = curG + nb[3] * step + pen * step * 0.72
+                    local allowStep = (not blk) or (startBlocked and math.abs(nx) <= 4 and math.abs(nz) <= 4)
+                    if allowStep then
+                        local escPen = blk and 22 or 0
+                        local tentativeG = curG + nb[3] * step + (pen + escPen) * step * 0.72
                         if tentativeG < (gScore[nk] or math.huge) then
                             cameFrom[nk] = curK
                             cellX[nk] = nx
@@ -788,7 +791,7 @@ local function initPools(worldModel)
         return makePart(worldModel, "Rock_" .. i, Color3.fromRGB(205, 118, 62), 0.15, Enum.Material.Slate)
     end)
     buildPool("camBlocks", POOL_LIMITS.camBlocks, function(i)
-        return makePart(worldModel, "CamObs_" .. i, Color3.fromRGB(56, 232, 180), 0.35, Enum.Material.Neon)
+        return makePart(worldModel, "CamObs_" .. i, Color3.fromRGB(52, 218, 178), 0.18, Enum.Material.SmoothPlastic)
     end)
     buildPool("shoreTiles", POOL_LIMITS.shoreTiles, function(i)
         return makePart(worldModel, "Shore_" .. i, Color3.fromRGB(36, 138, 112), 0.55, Enum.Material.SmoothPlastic)
@@ -892,8 +895,8 @@ local function buildUI()
     local win = Instance.new("Frame")
     win.Name = "Map3DWindow"
     win.AnchorPoint = Vector2.new(1, 0.5)
-    win.Position = UDim2.new(1, -18, 0.5, 0)
-    win.Size = UDim2.new(0, 440, 0, 390)
+    win.Position = UDim2.new(1, -10, 0.5, 0)
+    win.Size = UDim2.new(0, 420, 0, 368)
     win.BackgroundColor3 = Color3.fromRGB(14, 16, 24)
     win.BackgroundTransparency = 0.06
     win.BorderSizePixel = 0
@@ -1031,7 +1034,7 @@ local function buildUI()
         { id = "route", lbl = "Ruta A*" },
         { id = "events", lbl = "Eventos" },
     }
-    local btnW = math.floor((424 - 16) / #layerDefs)
+    local btnW = math.floor((404 - 16) / #layerDefs)
     for idx, def in ipairs(layerDefs) do
         local b = Instance.new("TextButton")
         b.Position = UDim2.new(0, (idx - 1) * (btnW + 4), 0, 0)
@@ -1064,12 +1067,16 @@ local function buildUI()
     hud.TextXAlignment = Enum.TextXAlignment.Left
     hud.TextYAlignment = Enum.TextYAlignment.Center
     hud.TextWrapped = true
-    hud.TextColor3 = Color3.fromRGB(210, 232, 255)
+    hud.TextColor3 = Color3.fromRGB(235, 245, 255)
     hud.Text = "  Esperando datos del barco / camara..."
     hud.Parent = win
     local hudC = Instance.new("UICorner")
     hudC.CornerRadius = UDim.new(0, 6)
     hudC.Parent = hud
+    local hudPad = Instance.new("UIPadding")
+    hudPad.PaddingLeft = UDim.new(0, 6)
+    hudPad.PaddingRight = UDim.new(0, 6)
+    hudPad.Parent = hud
 
     -- Orbit drag & scroll zoom inside ViewportFrame
     table.insert(State.Connections, vp.InputBegan:Connect(function(inp)
@@ -1334,7 +1341,12 @@ function Map3D.Render()
                 camIdx = camIdx + 1
                 local p = pools.camBlocks[camIdx]
                 p.Size = Vector3.new(c.sx, c.sy, c.sz)
-                p.Color = (c.source == "screen") and Color3.fromRGB(48, 240, 185) or Color3.fromRGB(80, 200, 255)
+                local hShade = math.clamp((c.sy or 40) / 160, 0, 1)
+                if c.source == "screen" then
+                    p.Color = Color3.fromRGB(math.floor(42 + hShade * 55), math.floor(195 + hShade * 48), math.floor(172 + hShade * 40))
+                else
+                    p.Color = Color3.fromRGB(math.floor(68 + hShade * 45), math.floor(160 + hShade * 55), math.floor(225 + hShade * 25))
+                end
                 p.CFrame = CFrame.new(dx, (c.y - oy), dz) * (c.cf - c.cf.Position)
                 local edgeD = math.max(d - (c.r or 26), 0)
                 if edgeD < closestD then
@@ -1356,10 +1368,11 @@ function Map3D.Render()
                 local t = tiles[i]
                 shIdx = shIdx + 1
                 local p = pools.shoreTiles[shIdx]
-                p.Color = t.land and Color3.fromRGB(46, 145, 95) or Color3.fromRGB(28, 92, 130)
-                p.Transparency = t.land and 0.35 or 0.72
-                p.Size = Vector3.new(124, t.h, 124)
-                p.CFrame = CFrame.new(t.x - ox, t.h * 0.5 - 3, t.z - oz)
+                p.Color = t.land and Color3.fromRGB(36, 98, 72) or Color3.fromRGB(20, 72, 108)
+                p.Transparency = t.land and 0.68 or 0.78
+                local th = t.land and math.clamp(t.h * 0.25, 4, 18) or 2
+                p.Size = Vector3.new(124, th, 124)
+                p.CFrame = CFrame.new(t.x - ox, th * 0.5 - 3, t.z - oz)
             end
         end
         if activeSnap.isles then
@@ -1534,7 +1547,7 @@ function Map3D.Render()
             if okL and type(lv) == "number" then danger = lv end
         end
         State.Labels.hud.Text = string.format(
-            " Vel: %.0f st/s | Estado: %s | Danger Lv%d\n Cam: %d objs | A*: %.1fms (%s) | Prox: %s | ETA %s",
+            "Vel: %.0f st/s | %s | Danger Lv%d\nCam: %d | A*: %.1fms (%s) | Prox: %s | ETA %s",
             speed, planStatus, danger,
             State.CamCellCount, State.RouteComputeMs,
             fmtMeters(State.RouteDist),
