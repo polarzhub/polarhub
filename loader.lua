@@ -33,7 +33,7 @@ end)
 local function GetLatestBaseURL()
     local defaultURL = "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/"
     local s, res = pcall(function()
-        return game:HttpGet("https://api.github.com/repos/polarzhub/polarhub/commits/main")
+        return game:HttpGet("https://api.github.com/repos/polarzhub/polarhub/commits/main?t=" .. tostring(os.time()))
     end)
     if s and res then
         local data = nil
