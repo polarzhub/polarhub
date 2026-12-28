@@ -50,7 +50,7 @@ getgenv()._PolarLeviathanSession = mySession
 -- ==============================================================================
 local Leviathan = {
     Unlocked = false, -- Flip to true when unlocking the Leviathan UI/features
-    Version = "2.1.0-scan478",
+    Version = "2.2.0-scan478",
     _seaEvents = nil,
 }
 
@@ -147,6 +147,12 @@ local DATA = {
         [5] = "Leviathan activo en el mar.",
     },
     SPY_BRIBE_FRAGMENTS = 1500,
+    -- Cooldown after encountering Frozen Dimension / Leviathan:
+    -- Spy returns -1 ("I don't know anything yet.") until ~20 Sea 3 events are DEFEATED.
+    -- Exact cooldown counter is server-side; client tracks delta on replicated Data.SeaEventsCleared.
+    SPY_COOLDOWN_SEA_EVENTS = 20,
+    SPY_COOLDOWN_TRIGGER_MSG = "I don't know anything yet.",
+    TIKI_DOOR_SEA_EVENTS = 50, -- Verified in ClientComponents.TikiIslandDoor:16
 
     GATE_ERRORS = {
         [-3] = "Ya hay una tripulacion peleando contra el Leviathan.",
@@ -290,7 +296,17 @@ local Config = {
     EventRange = 3500, -- Matches BossBar:130 getViewRange for workspace.SeaBeasts
     BoatSearchRange = 2600,
     MinAlliesForGate = 5,
+    CooldownTargetEvents = 20, -- Defeated sea events needed to clear post-Leviathan Spy cooldown
 }
+
+-- Persist cooldown baseline across hot-reloads per UserId (read-only init while locked)
+local _cdCacheAll = getgenv()._PolarLeviathanCooldownCache
+if type(_cdCacheAll) ~= "table" then
+    _cdCacheAll = {}
+    getgenv()._PolarLeviathanCooldownCache = _cdCacheAll
+end
+local _myUid = LocalPlayer and LocalPlayer.UserId or 0
+local _savedCd = _cdCacheAll[_myUid] or {}
 
 local State = {
     Active = false,
@@ -299,7 +315,11 @@ local State = {
     SpyText = "Sin consultar",
     SpyLastCheckedAt = 0,
     BribeCount = 0,
-    LastHuntCompletedAt = 0, -- Local observation only (actual Leviathan cooldown is server-side)
+    OnSpyCooldown = _savedCd.onSpyCooldown == true,
+    CooldownBaselineCleared = tonumber(_savedCd.baselineCleared),
+    CooldownTriggerReason = tostring(_savedCd.triggerReason or "none"),
+    CooldownStartedAt = tonumber(_savedCd.startedAt) or 0,
+    LastHuntCompletedAt = tonumber(_savedCd.lastHuntCompletedAt) or 0,
     HuntCooldownNoted = false,
     GateResult = "Sin consultar",
     LastSegmentHit = nil,
@@ -513,22 +533,98 @@ function SpyGate.GetFragments()
     return frags and tonumber(frags.Value) or nil
 end
 
+function SpyGate.GetSeaEventsCleared()
+    local data = LocalPlayer and LocalPlayer:FindFirstChild("Data")
+    local sec = data and data:FindFirstChild("SeaEventsCleared")
+    return sec and tonumber(sec.Value) or nil
+end
+
+local function persistCooldownCache()
+    _cdCacheAll[_myUid] = {
+        onSpyCooldown = State.OnSpyCooldown,
+        baselineCleared = State.CooldownBaselineCleared,
+        triggerReason = State.CooldownTriggerReason,
+        startedAt = State.CooldownStartedAt,
+        lastHuntCompletedAt = State.LastHuntCompletedAt,
+    }
+end
+
+function SpyGate.MarkCooldownStarted(reason, forceReset)
+    if State.OnSpyCooldown and not forceReset then
+        return false, "already_tracking"
+    end
+    local cur = SpyGate.GetSeaEventsCleared()
+    State.OnSpyCooldown = true
+    State.CooldownBaselineCleared = cur
+    State.CooldownTriggerReason = tostring(reason or "unknown")
+    State.CooldownStartedAt = os.time()
+    State.HuntCooldownNoted = true
+    persistCooldownCache()
+    return true, cur
+end
+
+function SpyGate.ClearCooldown()
+    State.OnSpyCooldown = false
+    State.CooldownBaselineCleared = nil
+    State.CooldownTriggerReason = "none"
+    State.CooldownStartedAt = 0
+    State.HuntCooldownNoted = false
+    persistCooldownCache()
+end
+
+function SpyGate.OnSeaEventsClearedChanged(newValue)
+    if not State.OnSpyCooldown then return end
+    local cur = tonumber(newValue) or SpyGate.GetSeaEventsCleared()
+    if cur == nil or State.CooldownBaselineCleared == nil then return end
+    local done = math.max(0, cur - State.CooldownBaselineCleared)
+    local target = tonumber(Config.CooldownTargetEvents) or DATA.SPY_COOLDOWN_SEA_EVENTS
+    if done >= target then
+        notify("Leviathan", string.format("Ya completaste %d/%d eventos marinos desde el cooldown; vuelve a consultar al Spy.", done, target), 5)
+    end
+end
+
 function SpyGate.GetCooldownStatus()
-    -- Honest boundary: Blox Fruits exposes NO post-Leviathan cooldown timer on the client.
-    -- We report locally observed completion time + InfoLeviathan("1") == -1 as hints.
-    local elapsed = (State.LastHuntCompletedAt > 0) and math.max(0, os.time() - State.LastHuntCompletedAt) or nil
+    -- Server-client boundary (PlaceVersion 478):
+    --   - Exposed & replicated: LocalPlayer.Data.SeaEventsCleared (lifetime total) + InfoLeviathan("1") == -1.
+    --   - Server-side only: separate post-Leviathan cooldown counter (wiki/server rule: ~20 defeated Sea 3 events).
+    local totalCleared = SpyGate.GetSeaEventsCleared()
+    local target = tonumber(Config.CooldownTargetEvents) or DATA.SPY_COOLDOWN_SEA_EVENTS
+    local doneSince = 0
+    if State.OnSpyCooldown and totalCleared ~= nil and State.CooldownBaselineCleared ~= nil then
+        doneSince = math.max(0, totalCleared - State.CooldownBaselineCleared)
+    end
+    local remaining = State.OnSpyCooldown and math.max(0, target - doneSince) or 0
+    local readyToRecheck = State.OnSpyCooldown and (doneSince >= target)
+    local nowT = os.time()
     return {
-        serverSideOnly = true,
+        onCooldown = State.OnSpyCooldown,
+        serverCounterExposed = false,
+        seaEventsClearedTotal = totalCleared,
+        baselineCleared = State.CooldownBaselineCleared,
+        eventsClearedSinceCooldown = doneSince,
+        targetEvents = target,
+        eventsRemaining = remaining,
+        readyToRecheckSpy = readyToRecheck,
+        tikiShipwrightDoorUnlocked = (totalCleared ~= nil and totalCleared >= DATA.TIKI_DOOR_SEA_EVENTS) or false,
+        triggerReason = State.CooldownTriggerReason,
+        cooldownStartedAt = State.CooldownStartedAt,
+        secondsSinceStart = (State.CooldownStartedAt > 0) and math.max(0, nowT - State.CooldownStartedAt) or nil,
+        lastHuntCompletedAt = State.LastHuntCompletedAt,
+        secondsSinceLastHunt = (State.LastHuntCompletedAt > 0) and math.max(0, nowT - State.LastHuntCompletedAt) or nil,
         spyClue = State.SpyClue,
         spyUnknown = (State.SpyClue == -1),
-        lastHuntCompletedAt = State.LastHuntCompletedAt,
-        secondsSinceLastHunt = elapsed,
         bribeCount = State.BribeCount,
         fragments = SpyGate.GetFragments(),
     }
 end
 
 function SpyGate.ShouldBribe()
+    if State.OnSpyCooldown or (State.SpyLastCheckedAt > 0 and State.SpyClue == -1) then
+        return false, "spy_cooldown" -- DialoguesList.Spy hides Bribe when key == -1
+    end
+    if State.SpyLastCheckedAt == 0 then
+        return false, "check_spy_first"
+    end
     if State.SpyClue >= 5 then
         return false, "already_active"
     end
@@ -547,7 +643,12 @@ function SpyGate.CheckSpy()
     State.SpyClue = n
     State.SpyLastCheckedAt = os.time()
     State.SpyText = DATA.SPY_CLUES[n] or ("Codigo: " .. tostring(code))
-    return true, n, State.SpyText
+    if n == -1 then
+        SpyGate.MarkCooldownStarted("spy_minus_1", false)
+    elseif n >= 1 then
+        SpyGate.ClearCooldown()
+    end
+    return true, n, State.SpyText, SpyGate.GetCooldownStatus()
 end
 
 function SpyGate.BribeSpy()
@@ -1292,8 +1393,8 @@ function Heart.GetState()
     if fh:GetAttribute("DroppedOff") then
         if State.HeartStage ~= "dropped_off" then
             State.LastHuntCompletedAt = os.time()
-            State.HuntCooldownNoted = true
-            notify("Leviathan", "Frozen Heart entregado! Cooldown server-side iniciado (no expuesto en cliente).", 5)
+            SpyGate.MarkCooldownStarted("heart_dropoff", true)
+            notify("Leviathan", "Frozen Heart entregado! Tracking de cooldown (~20 eventos marinos) reiniciado.", 5)
         end
         State.HeartStage = "dropped_off"
         return "dropped_off", fh
@@ -2069,13 +2170,24 @@ function Leviathan.Start()
     end
 
     -- Remotes.Leviathan cinematic/appear signal
+    -- Encountering Leviathan/Frozen Dimension resets the server's Spy sea-event counter.
     local levRemote = remotes and remotes:FindFirstChild("Leviathan")
     if levRemote and levRemote:IsA("RemoteEvent") then
         table.insert(State.Connections, levRemote.OnClientEvent:Connect(function(evName)
             if evName == "Appear" then
                 State.LastAppearAt = os.clock()
-                notify("Leviathan", "Ha aparecido el Leviathan!", 5)
+                SpyGate.MarkCooldownStarted("leviathan_appear", true)
+                notify("Leviathan", "Ha aparecido el Leviathan! Baseline de cooldown guardado.", 5)
             end
+        end))
+    end
+
+    -- Track real server-replicated Data.SeaEventsCleared delta while on Spy cooldown
+    local dataFolder = LocalPlayer and LocalPlayer:FindFirstChild("Data")
+    local secVal = dataFolder and dataFolder:FindFirstChild("SeaEventsCleared")
+    if secVal and secVal:IsA("IntValue") then
+        table.insert(State.Connections, secVal.Changed:Connect(function(newVal)
+            SpyGate.OnSeaEventsClearedChanged(newVal)
         end))
     end
 
@@ -2141,6 +2253,8 @@ function Leviathan.GetBlueprintSummary()
         immunePulseSec = DATA.IMMUNE_PULSE_SEC,
         m1HitRegistryTagged = false,
         realCooldownAttrsVerified = true,
+        seaEventsClearedTracked = true,
+        spyCooldownTargetEvents = Config.CooldownTargetEvents,
         fruitVExcluded = true,
     }
 end
