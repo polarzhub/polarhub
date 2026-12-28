@@ -3847,14 +3847,18 @@ function Combat.StartDodgeWatchers()
     if d.WorldOriginConn then return end
     local wo = workspace:FindFirstChild("_WorldOrigin")
     if not wo then return end
-    d.WorldOriginConn = wo.ChildAdded:Connect(function(child)
+    -- DescendantAdded catches Terrorshark VFX even inside nested subfolders (_WorldOrigin.Effects, etc.)
+    d.WorldOriginConn = wo.DescendantAdded:Connect(function(desc)
         if not Config.AutoHuntEvents or not Config.AutoDodgeTerrorshark then return end
-        local spec = TERROR_FX_DODGE[child.Name]
+        local spec = TERROR_FX_DODGE[desc.Name]
         if not spec then return end
         local _, hrp = Util.GetCharacter()
         if not hrp then return end
-        local fxPos = Util.GetModelPivotPos(child)
-        if fxPos and (fxPos - hrp.Position).Magnitude <= 190 then
+        local fxPos = Util.GetModelPivotPos(desc)
+        if not fxPos and desc:IsA("BasePart") then
+            fxPos = desc.Position
+        end
+        if fxPos and (fxPos - hrp.Position).Magnitude <= 210 then
             triggerDodge(spec.reason, spec.h, spec.s, spec.dur, fxPos)
         end
     end)
@@ -4019,7 +4023,13 @@ function Combat.FindAllTargets(maxRange)
             if mob:IsA("Model") then
                 local name = mob.Name
                 if Config.HuntTerrorshark and string.find(name, "Terrorshark", 1, true) then
-                    consider(Combat.GetEnemyInfo(mob, "Terrorshark"), 2)
+                    local info = Combat.GetEnemyInfo(mob, "Terrorshark")
+                    if info then
+                        -- Engage dodge watchers immediately on detection (before AttackTarget's first tick!)
+                        Combat.StartDodgeWatchers()
+                        Combat.WatchTerrorsharkAnimator(mob)
+                        consider(info, 2)
+                    end
                 elseif Config.HuntSharksPiranhas and (string.find(name, "Piranha", 1, true) or (string.find(name, "Shark", 1, true) and not string.find(name, "Terrorshark", 1, true))) then
                     consider(Combat.GetEnemyInfo(mob, "Shark"), 3)
                 elseif Config.HuntFishCrew and string.find(name, "Fish Crew", 1, true) then
@@ -4083,11 +4093,18 @@ function Combat.AttackTarget(info)
     local dodgeH, dodgeSide, dodgeOrbit, dodgeOrigin, dodgeReason = 0, 0, false, info.pos, "OK"
 
     if now < d.ActiveUntil then
+        if d.PrevActiveUntil ~= d.ActiveUntil then
+            d.PrevActiveUntil = d.ActiveUntil
+            d.DodgeStartedAt = now
+        end
         dodging = true
         dodgeH = d.HeightBoost
         dodgeSide = d.SideDist
         dodgeOrigin = d.OriginPos or info.pos
         dodgeReason = d.Reason
+    else
+        d.PrevActiveUntil = 0
+        d.DodgeStartedAt = 0
     end
     if sbThreat and (not dodging or sbThreat.h >= dodgeH) then
         dodging = true
@@ -4096,6 +4113,18 @@ function Combat.AttackTarget(info)
         dodgeOrbit = sbThreat.orbit == true
         dodgeOrigin = sbThreat.pos
         dodgeReason = sbThreat.reason
+    end
+
+    -- Short velocity lead keeps hover glued over fast-moving Terrorsharks instead of lagging into SafeMoveTo!
+    local leadPos = info.pos
+    if info.category == "Terrorshark" and info.part and info.part:IsA("BasePart") then
+        local v = info.part.AssemblyLinearVelocity
+        local hv = Vector3.new(v.X, 0, v.Z)
+        if hv.Magnitude > 6 then
+            local lead = hv * 0.08
+            if lead.Magnitude > 28 then lead = lead.Unit * 28 end
+            leadPos = Vector3.new(info.pos.X + lead.X, info.pos.Y, info.pos.Z + lead.Z)
+        end
     end
 
     -- Compute hover/dodge target position (linked directly to Polar.Combat:MaintainHover & Polar.Teleport!)
@@ -4112,19 +4141,20 @@ function Combat.AttackTarget(info)
             local perp = Vector3.new(-latDir.Z * d.SideSign, 0, latDir.X * d.SideSign)
             latDir = (perp * 0.78 + latDir * 0.22).Unit
         end
-        desiredPos = Vector3.new(info.pos.X + latDir.X * dodgeSide, baseY, info.pos.Z + latDir.Z * dodgeSide)
+        desiredPos = Vector3.new(leadPos.X + latDir.X * dodgeSide, baseY, leadPos.Z + latDir.Z * dodgeSide)
         d.LastStatus = "Dodge: " .. tostring(dodgeReason)
     else
-        -- Safe M1 sweet spot: closer for SeaBeasts so Melee M1 connects 100% via M1HitRegistry/ModelHitbox!
-        local safeH = (info.category == "SeaBeast") and math.min(Config.HoverHeight, 24) or Config.HoverHeight
-        desiredPos = Vector3.new(info.pos.X, targetY + safeH, info.pos.Z)
+        -- Safe M1 sweet spot: Terrorshark >=34st above Head clears upward lunge while staying inside 72st Melee range!
+        local safeH = (info.category == "SeaBeast") and math.min(Config.HoverHeight, 24)
+            or ((info.category == "Terrorshark") and math.max(Config.HoverHeight, 34) or Config.HoverHeight)
+        desiredPos = Vector3.new(leadPos.X, targetY + safeH, leadPos.Z)
         d.LastStatus = "Atacando: " .. tostring(info.name)
     end
 
     local desiredCF = CFrame.lookAt(desiredPos, info.pos)
     if Polar.Combat and type(Polar.Combat.MaintainHover) == "function" then
         local dist = (hrp.Position - desiredPos).Magnitude
-        if dist > 48 then
+        if dist > 95 then
             Util.SafeMoveTo(desiredCF)
         elseif not dodging and info.part and math.abs(desiredPos.X - info.part.Position.X) < 1 and math.abs(desiredPos.Z - info.part.Position.Z) < 1 then
             pcall(Polar.Combat.MaintainHover, Polar.Combat, info.part, math.max(desiredPos.Y - info.part.Position.Y, 16))
@@ -4142,13 +4172,18 @@ function Combat.AttackTarget(info)
     Util.EquipWeaponByType(Config.WeaponType)
 
     -- Direct link to Polar's main combat engine (NO duplicated hit protocol!)
+    -- Only swing M1 when genuinely in range, and allow safe post-impact swings during lower dodges (never during Vortex!)
     if Polar.Combat and info.part then
+        local atkRange = (info.category == "SeaBeast") and 115 or 72
+        local actualDist = (hrp.Position - info.part.Position).Magnitude
+        local dodgeAge = now - (d.DodgeStartedAt or now)
+        local safeToSwing = (not dodging) or (dodgeH < 95 and dodgeAge >= 0.45)
         pcall(function()
             Polar.Combat:SetAimTarget(info.part)
-            if not dodging then
+            if safeToSwing and actualDist <= atkRange then
                 Polar.Combat:ExecuteAttack(info.model, info.part, {
                     includeSeaBeasts = true,
-                    range = (info.category == "SeaBeast") and 115 or 75,
+                    range = atkRange,
                     maxAoE = 10,
                 })
             end
@@ -8085,38 +8120,12 @@ task.spawn(function()
                 return
             end
 
-            -- B. Sea Event Combat
-            if Config.AutoHuntEvents then
-                local targets = Combat.FindAllTargets(Config.EventRange)
-                local target = targets[1]
-                if target then
-                    if State.ActiveRepair then
-                        Support.StopRepair(true)
-                    end
-                    if not State.ActiveCombat then
-                        State.ActiveCombat = true
-                        State.SailThrottle = 0
-                        State.SailSteer = 0
-                        Boat.SetBoost(false)
-                        if Boat.GetDrivenBoat() then
-                            Boat.Dismount()
-                        end
-                    end
-                    Combat.AttackTarget(target)
-                    return
-                elseif State.ActiveCombat then
-                    State.ActiveCombat = false
-                    Util.CancelMovement()
-                    if Config.ReturnToBoat or Config.AutoReboard then
-                        local ownBoat = Boat.FindOwnBoat()
-                        if ownBoat then
-                            Boat.SitOnHelm(ownBoat)
-                        end
-                    end
-                end
-            elseif State.ActiveCombat then
-                State.ActiveCombat = false
-                Util.CancelMovement()
+            -- B. Sea Event Combat now runs on its own fast dedicated loop (#2.2 at 0.04s!)
+            if State.ActiveCombat then
+                State.SailThrottle = 0
+                State.SailSteer = 0
+                Boat.SetBoost(false)
+                return
             end
 
             -- B2. Shipwright Repair now runs on its own dedicated loop (#2.5); just pause sail while active
@@ -8196,6 +8205,61 @@ task.spawn(function()
             warn("[Polar SeaEvents] Loop warning: " .. tostring(err))
         end
         task.wait(0.15)
+    end
+end)
+
+-- 2.2 Dedicated Fast Combat & Dodge loop (0.04s / 25 Hz reaction while fighting or dodging!)
+task.spawn(function()
+    while Util.IsAlive() do
+        local waitSec = 0.18
+        local ok, err = pcall(function()
+            if not Config.AutoHuntEvents or State.ActiveIslandTask then
+                if State.ActiveCombat then
+                    State.ActiveCombat = false
+                    Util.CancelMovement()
+                end
+                return
+            end
+            local _, hrp = Util.GetCharacter()
+            if not hrp then
+                State.ActiveCombat = false
+                return
+            end
+            Combat.StartDodgeWatchers()
+            local targets = Combat.FindAllTargets(Config.EventRange)
+            local target = targets[1]
+            if target then
+                waitSec = 0.04
+                if State.ActiveRepair then
+                    Support.StopRepair(true)
+                end
+                if not State.ActiveCombat then
+                    State.ActiveCombat = true
+                    State.SailThrottle = 0
+                    State.SailSteer = 0
+                    Boat.SetBoost(false)
+                    if Boat.GetDrivenBoat() then
+                        Boat.Dismount()
+                    end
+                end
+                Combat.AttackTarget(target)
+            elseif State.ActiveCombat then
+                State.ActiveCombat = false
+                Util.CancelMovement()
+                if Config.ReturnToBoat or Config.AutoReboard then
+                    local ownBoat = Boat.FindOwnBoat()
+                    if ownBoat then
+                        Boat.SitOnHelm(ownBoat)
+                    end
+                end
+            elseif os.clock() < (State.CombatDodge.ActiveUntil or 0) then
+                waitSec = 0.04
+            end
+        end)
+        if not ok then
+            warn("[Polar SeaEvents] Combat loop warning: " .. tostring(err))
+        end
+        task.wait(waitSec)
     end
 end)
 
