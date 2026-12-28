@@ -160,6 +160,8 @@ local Config = {
     HuntKingGravelhead = true,
     HuntLeviathan = false,
     UseSkills = true,
+    AutoDodgeTerrorshark = true,
+    AutoDodgeSeaBeast = true,
     WeaponType = "Melee",
     HoverHeight = 32,
     EventRange = 1200,
@@ -286,6 +288,20 @@ local State = {
     PatrolAngle = 0,
     WaterPad = nil,
     ActiveCombat = false,
+    CombatDodge = {
+        ActiveUntil = 0,
+        Reason = "Ninguno",
+        HeightBoost = 0,
+        SideDist = 0,
+        SideSign = 1,
+        OriginPos = nil,
+        WorldOriginConn = nil,
+        WatchedAnims = setmetatable({}, { __mode = "k" }),
+        SkillIdx = 0,
+        LastSkillAt = 0,
+        LastBusoAt = 0,
+        LastStatus = "Idle",
+    },
     ActiveIslandTask = false,
     ActiveRepair = false,
     ManualRepair = false,
@@ -3208,6 +3224,9 @@ end
 
 function Combat.GetEnemyInfo(model, category)
     if not model or not model.Parent then return nil end
+    -- Skip dead/sinking SeaBeasts (Update 31 SeaBeastPose attribute)
+    if category == "SeaBeast" and model:GetAttribute("Act") == "Death" then return nil end
+
     local hum = model:FindFirstChildOfClass("Humanoid")
     local hp = 0
     if hum then
@@ -3227,8 +3246,12 @@ function Combat.GetEnemyInfo(model, category)
     local part = nil
     if category == "Ship" then
         part = model:FindFirstChild("Engine") or model.PrimaryPart or model:FindFirstChild("VehicleSeat") or model:FindFirstChildWhichIsA("BasePart", true)
-    else
-        part = model:FindFirstChild("Head") or model:FindFirstChild("UpperTorso") or model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+    elseif Polar.Combat and type(Polar.Combat.GetValidHitPart) == "function" then
+        -- Link directly to Polar.Combat hitbox resolver (supports Head, UpperTorso & SeaBeast ModelHitbox)
+        part = Polar.Combat:GetValidHitPart(model)
+    end
+    if not part then
+        part = model:FindFirstChild("Head") or model:FindFirstChild("ModelHitbox", true) or model:FindFirstChild("UpperTorso") or model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
     end
     if not part then return nil end
 
@@ -3240,6 +3263,145 @@ function Combat.GetEnemyInfo(model, category)
         name = model.Name,
         hp = hp,
     }
+end
+
+-- Exact real-time Terrorshark (ChainShark) telegraph watcher:
+--   1) workspace._WorldOrigin.ChildAdded (ChargeModel, SharkSlam, SpinSlash, Vortex ChargeUp/Splash, BiteModel)
+--   2) Animator.AnimationPlayed (ChainSharkNPC_Cleave 14977820392, Bite/Spin 14977821433)
+local TERROR_FX_DODGE = {
+    ChargeModel = { reason = "Terror Charge", h = 82, s = 55, dur = 1.35 },
+    ChargeUp = { reason = "Terror Vortex!", h = 108, s = 75, dur = 2.15 },
+    SpinSlash4 = { reason = "Terror Vortex!", h = 108, s = 75, dur = 1.95 },
+    SpinSlash5 = { reason = "Terror Vortex!", h = 108, s = 75, dur = 1.95 },
+    ExplosionStartImpact = { reason = "Terror Vortex!", h = 108, s = 75, dur = 1.65 },
+    GroundExplosionSplashStart = { reason = "Terror Vortex!", h = 108, s = 75, dur = 1.65 },
+    SharkSlam = { reason = "Terror Cleave", h = 72, s = 38, dur = 1.05 },
+    SpinSlash = { reason = "Terror Spin", h = 68, s = 44, dur = 0.95 },
+    SpinSlash3 = { reason = "Terror Spin", h = 68, s = 44, dur = 0.95 },
+    BiteModel = { reason = "Terror Bite", h = 50, s = 32, dur = 0.65 },
+}
+
+local function triggerDodge(reason, heightBoost, sideDist, duration, originPos)
+    local d = State.CombatDodge
+    local now = os.clock()
+    local endAt = now + duration
+    -- Only overwrite if higher threat or current dodge expired
+    if now >= d.ActiveUntil or heightBoost >= (d.HeightBoost or 0) - 4 then
+        d.ActiveUntil = math.max(d.ActiveUntil, endAt)
+        d.Reason = reason
+        d.HeightBoost = math.max(heightBoost, (now < d.ActiveUntil) and d.HeightBoost or 0)
+        d.SideDist = sideDist
+        d.SideSign = (math.floor(now * 2) % 2 == 0) and 1 or -1
+        d.OriginPos = originPos
+    end
+end
+
+function Combat.StartDodgeWatchers()
+    local d = State.CombatDodge
+    if d.WorldOriginConn then return end
+    local wo = workspace:FindFirstChild("_WorldOrigin")
+    if not wo then return end
+    d.WorldOriginConn = wo.ChildAdded:Connect(function(child)
+        if not Config.AutoHuntEvents or not Config.AutoDodgeTerrorshark then return end
+        local spec = TERROR_FX_DODGE[child.Name]
+        if not spec then return end
+        local _, hrp = Util.GetCharacter()
+        if not hrp then return end
+        local fxPos = Util.GetModelPivotPos(child)
+        if fxPos and (fxPos - hrp.Position).Magnitude <= 190 then
+            triggerDodge(spec.reason, spec.h, spec.s, spec.dur, fxPos)
+        end
+    end)
+end
+
+function Combat.StopDodgeWatchers()
+    local d = State.CombatDodge
+    if d.WorldOriginConn then
+        pcall(function() d.WorldOriginConn:Disconnect() end)
+        d.WorldOriginConn = nil
+    end
+    for anim, conn in pairs(d.WatchedAnims) do
+        pcall(function() conn:Disconnect() end)
+        d.WatchedAnims[anim] = nil
+    end
+    d.ActiveUntil = 0
+    d.Reason = "Ninguno"
+    d.HeightBoost = 0
+    d.SideDist = 0
+    d.OriginPos = nil
+    d.LastStatus = "Idle"
+end
+
+function Combat.WatchTerrorsharkAnimator(model)
+    if not Config.AutoDodgeTerrorshark or not model then return end
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    local anim = hum and hum:FindFirstChildOfClass("Animator")
+    if not anim or State.CombatDodge.WatchedAnims[anim] then return end
+    State.CombatDodge.WatchedAnims[anim] = anim.AnimationPlayed:Connect(function(track)
+        if not Config.AutoHuntEvents or not Config.AutoDodgeTerrorshark then return end
+        local id = track.Animation and tostring(track.Animation.AnimationId or "") or ""
+        local name = track.Name and string.lower(track.Name) or ""
+        local pos = Util.GetModelPivotPos(model)
+        if string.find(id, "14977820392", 1, true) or string.find(name, "cleave", 1, true) then
+            triggerDodge("Terror Cleave", 72, 38, 1.05, pos)
+        elseif string.find(id, "14977821433", 1, true) or string.find(name, "bite", 1, true) or string.find(name, "spin", 1, true) then
+            triggerDodge("Terror Bite/Spin", 64, 38, 0.90, pos)
+        elseif string.find(name, "vortex", 1, true) then
+            triggerDodge("Terror Vortex!", 108, 75, 2.00, pos)
+        elseif string.find(name, "charge", 1, true) then
+            triggerDodge("Terror Charge", 82, 55, 1.35, pos)
+        end
+    end)
+end
+
+-- Exact SeaBeast / Rumbling Waters threat scanner using SeaBeastPose attributes (Act, ActAt, ActAim)
+function Combat.EvaluateSeaBeastThreat(myPos)
+    if not Config.AutoDodgeSeaBeast then return nil end
+    local sbf = workspace:FindFirstChild("SeaBeasts")
+    if not sbf then return nil end
+    local now = workspace:GetServerTimeNow()
+    local bestThreat = nil
+    for _, sb in ipairs(sbf:GetChildren()) do
+        if sb:IsA("Model") then
+            local act = sb:GetAttribute("Act")
+            if act == "Beam" or act == "Roar" or act == "Volley" or act == "Coil" or act == "Strike" or act == "Toss" then
+                local pos = Util.GetModelPivotPos(sb)
+                if pos and (pos - myPos).Magnitude <= 520 then
+                    local at = tonumber(sb:GetAttribute("ActAt")) or now
+                    local elapsed = math.max(now - at, 0)
+                    local h, s, dur, orbit = 92, 55, 1.1, false
+                    if act == "Beam" then
+                        h, s, dur = 114, 88, math.clamp(2.85 - elapsed, 0.35, 2.9)
+                    elseif act == "Roar" then
+                        h, s, dur = 108, 72, math.clamp(3.45 - elapsed, 0.35, 3.5)
+                    elseif act == "Volley" then
+                        h, s, dur, orbit = 86, 72, math.clamp(3.65 - elapsed, 0.35, 3.7), true
+                    elseif act == "Coil" or act == "Strike" or act == "Toss" then
+                        h, s, dur = 94, 50, math.clamp(1.05 - elapsed, 0.35, 1.1)
+                    end
+                    if not bestThreat or h > bestThreat.h then
+                        bestThreat = { reason = "SB " .. tostring(act), h = h, s = s, dur = dur, pos = pos, orbit = orbit, model = sb }
+                    end
+                end
+            end
+        end
+    end
+    return bestThreat
+end
+
+local function isSeaSkillReady(tool, key)
+    if not tool then return false end
+    local pgui = LocalPlayer:FindFirstChild("PlayerGui")
+    local main = pgui and pgui:FindFirstChild("Main")
+    local skills = main and main:FindFirstChild("Skills")
+    if not skills then return true end
+    local folder = skills:FindFirstChild(tool.Name)
+    if not folder then return true end
+    local kFrame = folder:FindFirstChild(key)
+    if not kFrame then return false end
+    local cd = kFrame:FindFirstChild("Cooldown")
+    if cd and cd.Visible and cd.Size.X.Scale > 0.05 then return false end
+    return true
 end
 
 function Combat.FindAllTargets(maxRange)
@@ -3337,6 +3499,12 @@ function Combat.FindAllTargets(maxRange)
         if a.priority ~= b.priority then
             return a.priority < b.priority
         end
+        -- Rumbling Waters smart kill order: finish lowest-HP SeaBeast first to drop incoming beams!
+        if a.category == "SeaBeast" and b.category == "SeaBeast" and a.hp > 0 and b.hp > 0 then
+            if math.abs(a.hp - b.hp) > 5000 then
+                return a.hp < b.hp
+            end
+        end
         return a.dist < b.dist
     end)
 
@@ -3344,43 +3512,121 @@ function Combat.FindAllTargets(maxRange)
 end
 
 function Combat.AttackTarget(info)
-    local _, hrp = Util.GetCharacter()
-    if not hrp or not info or not info.pos then return end
+    local char, hrp = Util.GetCharacter()
+    if not char or not hrp or not info or not info.pos then return end
+
+    Combat.StartDodgeWatchers()
+    if info.category == "Terrorshark" then
+        Combat.WatchTerrorsharkAnimator(info.model)
+    end
+
+    -- Ensure Buso Haki is active automatically (linked to PolarAutoBusoEnabled)
+    if getgenv().PolarAutoBusoEnabled ~= false and not char:FindFirstChild("HasBuso") and (os.clock() - State.CombatDodge.LastBusoAt) >= 4 then
+        State.CombatDodge.LastBusoAt = os.clock()
+        pcall(Util.InvokeCommF, "Buso")
+    end
 
     local waterY = Util.GetWaterHeight(info.pos.X, info.pos.Z)
     local targetY = math.max(info.pos.Y, waterY)
-    local hoverPos = Vector3.new(info.pos.X, targetY + Config.HoverHeight, info.pos.Z)
-    local hoverCF = CFrame.lookAt(hoverPos, info.pos)
+    local now = os.clock()
 
-    -- Hover safely using PolarCombat if available
-    if Polar.Combat and type(Polar.Combat.MaintainHover) == "function" and info.part then
-        pcall(function()
-            local dist = (hrp.Position - hoverPos).Magnitude
-            if dist > 45 then
-                Util.SafeMoveTo(hoverCF)
-            else
-                Polar.Combat:MaintainHover(info.part, math.max(Config.HoverHeight, (targetY - info.part.Position.Y) + Config.HoverHeight))
-            end
-        end)
+    -- Multi-threat dodge fusion (Terrorshark telegraphs + ALL nearby SeaBeasts in Rumbling Waters!)
+    local sbThreat = Combat.EvaluateSeaBeastThreat(hrp.Position)
+    local d = State.CombatDodge
+    local dodging = false
+    local dodgeH, dodgeSide, dodgeOrbit, dodgeOrigin, dodgeReason = 0, 0, false, info.pos, "OK"
+
+    if now < d.ActiveUntil then
+        dodging = true
+        dodgeH = d.HeightBoost
+        dodgeSide = d.SideDist
+        dodgeOrigin = d.OriginPos or info.pos
+        dodgeReason = d.Reason
+    end
+    if sbThreat and (not dodging or sbThreat.h >= dodgeH) then
+        dodging = true
+        dodgeH = sbThreat.h
+        dodgeSide = sbThreat.s
+        dodgeOrbit = sbThreat.orbit == true
+        dodgeOrigin = sbThreat.pos
+        dodgeReason = sbThreat.reason
+    end
+
+    -- Compute hover/dodge target position (linked directly to Polar.Combat:MaintainHover & Polar.Teleport!)
+    local desiredPos
+    if dodging then
+        local baseY = math.max(waterY, targetY) + dodgeH
+        local away = Vector3.new(hrp.Position.X - dodgeOrigin.X, 0, hrp.Position.Z - dodgeOrigin.Z)
+        local latDir = (away.Magnitude > 1) and away.Unit or Vector3.new(1, 0, 0)
+        if dodgeOrbit then
+            local ang = now * 2.4
+            latDir = Vector3.new(math.cos(ang), 0, math.sin(ang))
+        elseif dodgeSide > 0 then
+            -- Perpendicular + slight radial escape
+            local perp = Vector3.new(-latDir.Z * d.SideSign, 0, latDir.X * d.SideSign)
+            latDir = (perp * 0.78 + latDir * 0.22).Unit
+        end
+        desiredPos = Vector3.new(info.pos.X + latDir.X * dodgeSide, baseY, info.pos.Z + latDir.Z * dodgeSide)
+        d.LastStatus = "Dodge: " .. tostring(dodgeReason)
     else
-        Util.SafeMoveTo(hoverCF)
+        -- Safe M1 sweet spot: closer for SeaBeasts so Melee M1 connects 100% via M1HitRegistry/ModelHitbox!
+        local safeH = (info.category == "SeaBeast") and math.min(Config.HoverHeight, 24) or Config.HoverHeight
+        desiredPos = Vector3.new(info.pos.X, targetY + safeH, info.pos.Z)
+        d.LastStatus = "Atacando: " .. tostring(info.name)
+    end
+
+    local desiredCF = CFrame.lookAt(desiredPos, info.pos)
+    if Polar.Combat and type(Polar.Combat.MaintainHover) == "function" then
+        local dist = (hrp.Position - desiredPos).Magnitude
+        if dist > 48 then
+            Util.SafeMoveTo(desiredCF)
+        elseif not dodging and info.part and math.abs(desiredPos.X - info.part.Position.X) < 1 and math.abs(desiredPos.Z - info.part.Position.Z) < 1 then
+            pcall(Polar.Combat.MaintainHover, Polar.Combat, info.part, math.max(desiredPos.Y - info.part.Position.Y, 16))
+        else
+            pcall(function()
+                hrp.CFrame = desiredCF
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                hrp.AssemblyAngularVelocity = Vector3.zero
+            end)
+        end
+    else
+        Util.SafeMoveTo(desiredCF)
     end
 
     Util.EquipWeaponByType(Config.WeaponType)
 
+    -- Direct link to Polar's main combat engine (NO duplicated hit protocol!)
     if Polar.Combat and info.part then
         pcall(function()
             Polar.Combat:SetAimTarget(info.part)
-            Polar.Combat:ExecuteAttack(info.model, info.part)
+            if not dodging then
+                Polar.Combat:ExecuteAttack(info.model, info.part, {
+                    includeSeaBeasts = true,
+                    range = (info.category == "SeaBeast") and 115 or 75,
+                    maxAoE = 10,
+                })
+            end
         end)
     end
 
+    -- Smart cooldown-aware skill burst (fires ranged skills even while dodging Beams/Vortices!)
     if Config.UseSkills and Polar.Combat and type(Polar.Combat.CastKey) == "function" and info.part then
-        local keys = { "Z", "X", "C", "V" }
-        local pick = keys[(math.floor(os.clock() * 2) % #keys) + 1]
-        pcall(function()
-            Polar.Combat:CastKey(pick, 0.15, info.part)
-        end)
+        if (now - (d.LastSkillAt or 0)) >= 0.35 then
+            local tool = char:FindFirstChildOfClass("Tool")
+            local keys = { "Z", "X", "C", "V" }
+            for offset = 1, #keys do
+                local idx = ((d.SkillIdx or 0) + offset - 1) % #keys + 1
+                local key = keys[idx]
+                if not tool or isSeaSkillReady(tool, key) then
+                    d.SkillIdx = idx
+                    d.LastSkillAt = now
+                    pcall(function()
+                        Polar.Combat:CastKey(key, 0.12, info.part)
+                    end)
+                    break
+                end
+            end
+        end
     end
 end
 
@@ -7225,6 +7471,10 @@ local function FullStopAll()
 
     State.ActiveCombat = false
     State.ActiveIslandTask = false
+    Combat.StopDodgeWatchers()
+    if Polar.Combat and type(Polar.Combat.ReleaseHover) == "function" then
+        pcall(Polar.Combat.ReleaseHover, Polar.Combat)
+    end
     Intel.StopAll()
     Support.RestorePerfectClickAssist()
     Support.RestoreRepairM1UpHook()
@@ -7949,6 +8199,8 @@ local function BuildUI()
     })
     local combatOptMap = {
         ["Usar Skills"] = "UseSkills",
+        ["Auto Dodge Terror"] = "AutoDodgeTerrorshark",
+        ["Auto Dodge SB"] = "AutoDodgeSeaBeast",
         ["Volver al Barco"] = "ReturnToBoat",
         ["Auto Torreta"] = "AutoTurretCannon",
         ["Broadside Volley"] = "AutoBroadsideVolley",
@@ -7958,7 +8210,7 @@ local function BuildUI()
     SecFarm:AddDropdown({
         Name = "Opciones Combate",
         Multi = true,
-        Options = { "Usar Skills", "Volver al Barco", "Auto Torreta", "Broadside Volley" },
+        Options = { "Usar Skills", "Auto Dodge Terror", "Auto Dodge SB", "Volver al Barco", "Auto Torreta", "Broadside Volley" },
         Default = combatOptDef,
         Callback = function(sel)
             for lbl, cfgK in pairs(combatOptMap) do Config[cfgK] = sel[lbl] == true end

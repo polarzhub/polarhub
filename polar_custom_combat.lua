@@ -67,20 +67,22 @@ pcall(function()
     end
 end)
 
--- Whitelist Limbs (Blox Fruits CombatUtil u124 Table)
+-- Whitelist Limbs (Blox Fruits CombatUtil u124 Table + ModelHitbox for SeaBeasts/M1HitRegistry)
 local VALID_LIMBS = {
-    "Head", "UpperTorso", "RightUpperArm", "LeftUpperArm",
+    "Head", "UpperTorso", "ModelHitbox", "RightUpperArm", "LeftUpperArm",
     "RightLowerArm", "LeftLowerArm", "RightHand", "LeftHand",
     "LowerTorso", "RightUpperLeg", "LeftUpperLeg"
 }
 
--- Resolve valid hit part strictly matching u124
+-- Resolve valid hit part strictly matching u124 (plus ModelHitbox for SeaBeasts/M1HitRegistry)
 function PolarCombat:GetValidHitPart(mob)
     if not mob or not mob.Parent then return nil end
     local head = mob:FindFirstChild("Head")
     if head and head:IsA("BasePart") then return head end
     local upperTorso = mob:FindFirstChild("UpperTorso")
     if upperTorso and upperTorso:IsA("BasePart") then return upperTorso end
+    local modelHb = mob:FindFirstChild("ModelHitbox", true)
+    if modelHb and modelHb:IsA("BasePart") then return modelHb end
     for _, limbName in ipairs(VALID_LIMBS) do
         local limb = mob:FindFirstChild(limbName)
         if limb and limb:IsA("BasePart") then return limb end
@@ -207,7 +209,7 @@ end
 -- ==============================================================================
 -- PURE UNCONSTRAINED ATTACK DISPATCH (ZERO COMBATCONTROLLER RELIANCE)
 -- ==============================================================================
-function PolarCombat:ExecuteAttack(targetMob, targetHitPart)
+function PolarCombat:ExecuteAttack(targetMob, targetHitPart, opts)
     if not targetMob or not targetMob.Parent then return false end
     local char = LocalPlayer.Character
     if not char then return false end
@@ -233,31 +235,34 @@ function PolarCombat:ExecuteAttack(targetMob, targetHitPart)
     -- 4. Advance attack combo
     self.Combo = ((self.Combo or 1) % 4) + 1
     local combo = self.Combo
-    local cd = math.max(self.FastAttackDelay or 0.10, 0.12)
+    local cd = math.max((opts and opts.delay) or self.FastAttackDelay or 0.10, 0.12)
 
-    -- 5. Collect all clustered enemies for AoE damage
+    -- 5. Collect all clustered enemies (and optional SeaBeasts / M1HitRegistry) for AoE damage
     local cluster = { {targetMob, hitPart} }
-    local enemies = workspace:FindFirstChild("Enemies")
-    if enemies then
-        local maxAoE = 6
-        local isBuddha = hrp:FindFirstChild("Buddha") or hrp:FindFirstChild("Buddha2")
-        if isBuddha then maxAoE = 10 end
+    local maxAoE = (opts and opts.maxAoE) or 6
+    local aoeRange = (opts and opts.range) or 55
+    local isBuddha = hrp:FindFirstChild("Buddha") or hrp:FindFirstChild("Buddha2")
+    if isBuddha then maxAoE = math.max(maxAoE, 10) end
 
-        for _, otherMob in ipairs(enemies:GetChildren()) do
+    local function addFolder(folder, checkHp)
+        if not folder then return end
+        for _, otherMob in ipairs(folder:GetChildren()) do
             if otherMob ~= targetMob and otherMob:IsA("Model") and #cluster < maxAoE then
                 local oHum = otherMob:FindFirstChildOfClass("Humanoid")
-                local oRoot = otherMob:FindFirstChild("HumanoidRootPart")
-                if oHum and oHum.Health > 0 and oRoot then
-                    local d = (oRoot.Position - hrp.Position).Magnitude
-                    if d <= 55 then
-                        local oPart = self:GetValidHitPart(otherMob)
-                        if oPart then
-                            table.insert(cluster, {otherMob, oPart})
-                        end
+                local alive = (not checkHp) or (oHum and oHum.Health > 0) or (not oHum and (tonumber(otherMob:GetAttribute("Health")) or 0) > 0)
+                if alive then
+                    local oPart = self:GetValidHitPart(otherMob)
+                    if oPart and (oPart.Position - hrp.Position).Magnitude <= aoeRange then
+                        table.insert(cluster, {otherMob, oPart})
                     end
                 end
             end
         end
+    end
+
+    addFolder(workspace:FindFirstChild("Enemies"), true)
+    if opts and opts.includeSeaBeasts then
+        addFolder(workspace:FindFirstChild("SeaBeasts"), false)
     end
 
     -- 6. Dispatch Hits to Server through CombatUtil/Global session token v3 (never raw RegisterHit without v3)
