@@ -375,6 +375,9 @@ local State = {
         LastMode = "Idle",
         ProgressPos = nil,
         ProgressAt = 0,
+        HarborExitDirX = nil,
+        HarborExitDirZ = nil,
+        HarborExitAt = 0,
         FpBuffer = {},
     },
     SpyStatusText = "Sin consultar",
@@ -1645,6 +1648,9 @@ function Hazards.Nav.Reset()
     nav.LastMode = "Idle"
     nav.ProgressPos = nil
     nav.ProgressAt = 0
+    nav.HarborExitDirX = nil
+    nav.HarborExitDirZ = nil
+    nav.HarborExitAt = 0
 end
 
 function Hazards.Nav.GetRaycastParams(boat)
@@ -1865,25 +1871,34 @@ function Hazards.Nav.SweepSegment(origin, delta, boxWidth, boxHeight, rayParams)
     local dist = delta.Magnitude
     if dist < 1 then return nil end
     local dir = delta / dist
-    local startPos = origin + dir * 2
-    local castDist = math.max(dist - 2, 1)
-    local castVec = dir * castDist
+    local boxSz = Vector3.new(math.max(boxWidth, 4), math.max(boxHeight, 8), 2)
 
-    local ok, hit = pcall(function()
-        local cf = CFrame.lookAt(startPos, startPos + dir)
-        return workspace:Blockcast(cf, Vector3.new(math.max(boxWidth, 4), math.max(boxHeight, 8), 2), castVec, rayParams)
-    end)
-    if ok then
+    -- Chunk into <=900st steps to stay strictly under Roblox's 1024-stud Blockcast limit
+    local traveled = 2
+    local chunkOk = true
+    while traveled < dist do
+        local stepLen = math.min(dist - traveled, 900)
+        local startPos = origin + dir * traveled
+        local castVec = dir * stepLen
+        local ok, hit = pcall(function()
+            local cf = CFrame.lookAt(startPos, startPos + dir)
+            return workspace:Blockcast(cf, boxSz, castVec, rayParams)
+        end)
+        if not ok then
+            chunkOk = false
+            break
+        end
         if hit then
             return {
-                dist = (hit.Distance or 0) + 2,
+                dist = traveled + (hit.Distance or 0),
                 pos = hit.Position,
                 normal = hit.Normal,
                 inst = hit.Instance,
             }
         end
-        return nil
+        traveled = traveled + stepLen
     end
+    if chunkOk then return nil end
 
     -- Fallback: 5 parallel hull-width rays (-0.48, -0.24, 0, +0.24, +0.48)
     local cf = CFrame.lookAt(origin, origin + dir)
@@ -1896,6 +1911,70 @@ function Hazards.Nav.SweepSegment(origin, delta, boxWidth, boxHeight, rayParams)
         end
     end
     return best
+end
+
+-- Real 3D bay/harbor exit finder: respects the boat's current bow exit channel instead of
+-- blindly following SeaMap.toShore's circular gradient across the island to another dock!
+function Hazards.Nav.PickHarborExit(pos, lx, lz, profile, snap, seaLevel, rayParams)
+    local nav = State.Nav
+    local sm = snap.seaMap
+    local curTS = snap.toShore or -500
+    local probeY = seaLevel + 9
+    local scanW = math.clamp(profile.width + 8, 22, 108)
+    local maxScan = 1600
+    local now = os.clock()
+
+    local function measureDir(dx, dz)
+        local o = Vector3.new(pos.X + dx * 18, probeY, pos.Z + dz * 18)
+        local vec = Vector3.new(dx * maxScan, 0, dz * maxScan)
+        local rHit = workspace:Raycast(o, vec, rayParams)
+        local rayClr = rHit and (rHit.Distance + 18) or (maxScan + 18)
+        local bHit = Hazards.Nav.SweepSegment(o, vec, scanW, math.min(profile.sweepHeight, 26), rayParams)
+        local boxClr = bHit and (bHit.dist + 18) or (maxScan + 18)
+        local endTS = curTS
+        if sm and type(sm.toShore) == "function" then
+            local checkD = math.min(math.max(boxClr, rayClr * 0.8), maxScan)
+            local okTS, ts = pcall(sm.toShore, pos.X + dx * checkD, pos.Z + dz * checkD)
+            if okTS and type(ts) == "number" and ts == ts then endTS = ts end
+        end
+        return boxClr, rayClr, endTS
+    end
+
+    -- 1. Keep latched bay exit if still clearly open (prevents flip-flopping between docks!)
+    if nav.HarborExitDirX and nav.HarborExitDirZ and (now - nav.HarborExitAt) < 12 then
+        local bClr, rClr = measureDir(nav.HarborExitDirX, nav.HarborExitDirZ)
+        if bClr >= 550 or rClr >= 1050 then
+            return nav.HarborExitDirX, nav.HarborExitDirZ
+        end
+    end
+
+    -- 2. Scan 12 directions relative to bow: prefer staying straight out the current bay!
+    local bestScore, bestDX, bestDZ = -math.huge, lx, lz
+    for ang = -150, 180, 30 do
+        local rad = math.rad(ang)
+        local ca, sa = math.cos(rad), math.sin(rad)
+        local dx = lx * ca + (-lz) * sa
+        local dz = lz * ca + lx * sa
+        local bClr, rClr, endTS = measureDir(dx, dz)
+        local tsGain = math.clamp(endTS - curTS, -500, 1500)
+        local bowAlign = ca -- +1 straight ahead off bow, -1 straight behind
+        local forwardBayBonus = 0
+        if math.abs(ang) <= 45 and (bClr >= 900 or (rClr >= 1200 and tsGain > 200)) then
+            forwardBayBonus = 1800
+        elseif math.abs(ang) <= 60 and bClr >= 550 and tsGain > 150 then
+            forwardBayBonus = 650
+        end
+        local score = bClr * 1.15 + rClr * 0.45 + tsGain * 0.45 + bowAlign * 420 + forwardBayBonus
+        if score > bestScore then
+            bestScore = score
+            bestDX, bestDZ = dx, dz
+        end
+    end
+
+    nav.HarborExitDirX = bestDX
+    nav.HarborExitDirZ = bestDZ
+    nav.HarborExitAt = now
+    return bestDX, bestDZ
 end
 
 function Hazards.Nav.SnapshotObstacles(boat, pos, lookahead, profile)
@@ -2512,14 +2591,19 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
 
     -- SeaFalls rim override
     if snap.fallsZone ~= "Safe" then
+        nav.HarborExitDirX = nil
+        nav.HarborExitDirZ = nil
         targetX = targetX * 0.12 + snap.fallsInX * 2.4
         targetZ = targetZ * 0.12 + snap.fallsInZ * 2.4
-    -- Harbor-exit gradient (critical for escaping Tiki Outpost cleanly!)
-    elseif Config.NavAvoidIsles and snap.toShore and snap.toShore < 180 and (snap.shoreOutX ~= 0 or snap.shoreOutZ ~= 0) then
-        local blend = math.clamp((180 - snap.toShore) / 260, 0.35, 1.0)
-        targetX = targetX * (1 - blend * 0.72) + snap.shoreOutX * (blend * 1.35)
-        targetZ = targetZ * (1 - blend * 0.72) + snap.shoreOutZ * (blend * 1.35)
+    -- Real 3D Harbor-Exit mode: follow the boat's own open bay exit until clear into open sea
+    -- (prevents Auto Danger Zone / circular SeaMap.toShore from routing sideways to another dock!)
+    elseif Config.NavAvoidIsles and snap.toShore and snap.toShore < 320 then
+        local exX, exZ = Hazards.Nav.PickHarborExit(pos, lx, lz, profile, snap, seaLevel, rayParams)
+        targetX, targetZ = exX, exZ
         exitingHarbor = true
+    elseif snap.toShore and snap.toShore >= 360 then
+        nav.HarborExitDirX = nil
+        nav.HarborExitDirZ = nil
     end
 
     local tm = math.sqrt(targetX * targetX + targetZ * targetZ)
@@ -2631,10 +2715,11 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         end
     end
 
-    -- Pass 2: tight channel pass (beam + 6st) for narrow rock gaps & Tiki exits
+    -- Pass 2: tight channel pass (beam + 6st) for narrow rock gaps & bay exits
+    -- Also triggers when Pass 1 wants a sharp sideways turn (>=0.42) instead of going straight out the bay!
     local minSafe = profile.stopDist + profile.length * 0.45
     local tightMode = false
-    if best.freeDist < minSafe then
+    if best.freeDist < minSafe or (centerEv.freeRatio < 0.72 and math.abs(best.steer) >= 0.42) then
         local tightBest = nil
         local tightWidth = profile.width + 6
         for _, cand in ipairs(NAV_STEER_CANDIDATES) do
@@ -2643,9 +2728,12 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
                 tightBest = ev
             end
         end
-        if tightBest and tightBest.freeDist > best.freeDist + 14 then
-            best = tightBest
-            tightMode = true
+        if tightBest then
+            local straighterExit = (math.abs(tightBest.steer) <= 0.30 and math.abs(best.steer) >= 0.42 and tightBest.freeDist >= math.max(minSafe, 220))
+            if tightBest.freeDist > best.freeDist + 14 or straighterExit then
+                best = tightBest
+                tightMode = true
+            end
         end
     end
 
