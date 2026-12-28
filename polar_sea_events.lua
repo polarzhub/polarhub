@@ -1567,6 +1567,19 @@ function Hazards.ComputeAvoidance(pos)
 end
 
 function Hazards.DesiredHeadingVector(pos)
+    -- Clicked 3D Map Waypoint takes priority over Auto Danger Zone / cardinal modes!
+    local m3d = getgenv().PolarSeaMap3D
+    if m3d and m3d.State and m3d.State.Waypoint then
+        local wp = m3d.State.Waypoint
+        local dx, dz = wp.x - pos.X, wp.z - pos.Z
+        local d = math.sqrt(dx * dx + dz * dz)
+        if d <= 125 then
+            if type(m3d.ClearWaypoint) == "function" then m3d.ClearWaypoint(true) end
+            return 0, 0
+        end
+        return dx / d, dz / d
+    end
+
     local mode = Config.HeadingMode
     if mode == "Norte (-Z)" then return 0, -1 end
     if mode == "Sur (+Z)" then return 0, 1 end
@@ -3031,6 +3044,7 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
                 margin = extraMargin,
                 targetX = targetX,
                 targetZ = targetZ,
+                steer = nav.LastSteer,
                 dangerLv = dangerLv,
                 status = statusTxt or nav.StatusText or "Libre",
             })
@@ -3059,8 +3073,21 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
     local tm = math.sqrt(targetX * targetX + targetZ * targetZ)
     if tm > 0.001 then targetX, targetZ = targetX / tm, targetZ / tm else targetX, targetZ = lx, lz end
 
-    -- Open-sea A* tactical routing (fuses SeaFormations + live camera-scanned obstacles!)
-    if Config.Map3DUseAStar and not exitingHarbor and snap.fallsZone == "Safe" and m3d and type(m3d.PlanRoute) == "function" then
+    -- Clean stop if player just arrived at a clicked 3D Waypoint (hx == 0 and hz == 0)
+    if math.abs(targetX) < 0.001 and math.abs(targetZ) < 0.001 then
+        nav.LastSteer = 0
+        nav.LastThrottle = 0
+        nav.StatusText = "Destino OK"
+        pushMap3D("Destino OK")
+        return {
+            throttle = 0, steer = 0,
+            flightBoost = false, suppressBoost = true, flightTargetLift = 0,
+            openStraight = false, freeDist = 0, gap = nil, status = "Destino OK",
+        }
+    end
+
+    -- Open-sea A* tactical routing (fuses SeaFormations + Layout.reefsIn + Waypoint!)
+    if Config.Map3DUseAStar and (not exitingHarbor or (m3d and m3d.State and m3d.State.Waypoint)) and snap.fallsZone == "Safe" and m3d and type(m3d.PlanRoute) == "function" then
         local okR, rx, rz = pcall(m3d.PlanRoute, pos, targetX, targetZ, profile, snap, extraMargin, { includeCam = Config.Map3DCamScan })
         if okR and rx and rz then
             targetX, targetZ = rx, rz
@@ -3317,17 +3344,26 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         nav.CommitSide = 0
     end
 
-    -- Dynamic throttle modulation
+    -- Human-like smooth steering (rate-limited pure pursuit; crisp override near hazards!)
+    local prevSteer = tonumber(nav.LastSteer) or 0
+    local steerAlpha = (best.freeDist < profile.stopDist * 1.15) and 0.85 or 0.42
+    steer = math.clamp(prevSteer + (steer - prevSteer) * steerAlpha, -1, 1)
+
+    -- Dynamic throttle modulation with anti-stall open-cove rule
+    -- (prevents crawling at 16 st/s when straight water ahead is clearly open!)
     local throttle = 1.0
     if best.freeDist < profile.lookahead * 0.40 then
-        throttle = math.clamp(best.freeDist / math.max(profile.lookahead * 0.40, 1), 0.40, 0.85)
+        throttle = math.clamp(best.freeDist / math.max(profile.lookahead * 0.40, 1), 0.48, 0.90)
     elseif math.abs(steer) >= 0.72 then
-        throttle = 0.62
+        throttle = 0.68
     elseif math.abs(steer) >= 0.48 then
-        throttle = 0.80
+        throttle = 0.84
     end
     if tightMode then
-        throttle = math.min(throttle, 0.68)
+        throttle = math.min(throttle, 0.72)
+    end
+    if centerEv.freeDist >= 135 and centerEv.freeRatio >= 0.68 and math.abs(steer) < 0.42 then
+        throttle = math.max(throttle, 0.88)
     end
 
     local suppressBoost = flight.suppressBoost or (math.abs(steer) >= 0.56) or (best.freeDist < profile.stopDist + profile.length * 0.7)

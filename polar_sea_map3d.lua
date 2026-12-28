@@ -1,19 +1,22 @@
 --[[
     ==============================================================================
-    POLAR HUB | 3D TACTICAL MARITIME DIGITAL-TWIN MAP & GAP-THREADING ENGINE (V2)
-    Uses Blox Fruits' own live engines directly:
-      - RockGenerator.Layout (reefsIn: 600+ real reefs/walls out to 450m+,
-        push: exact 0.018ms analytical hull collision check for gap threading!)
-      - Workspace.Map.SeaScenery.Rocks (clones up to 220 REAL 3D rock meshes!)
-      - Boat:Clone() (clones YOUR EXACT ship skin - Beast Hunter, Sentinel,
-        Guardian, Brigade, etc. - with live BoatController.getDrawnPose pitch/roll/yaw!)
-      - BoatController (live speed, velocity, maxSpeed, cruise, fuel, lift, mode)
-      - Boats.World (live Wind & Drift vectors!)
-      - SeaChart.Land (exact RLE island bitmap) & SeaChart.Isles
-      - SeaFormations.footprintsIn (giant OBB walls out to 450m+)
-      - Live Camera:ScreenPointToRay scanner ONLY for unlisted dynamic geometry
-        (Mirage/Kitsune/Prehistoric islands, Lairs, Tiki piers, shipwrecks)
-      - Dual-Resolution A* + Explicit Navigable Gap-Gate Finder (Cyan/Gold gates!)
+    POLAR HUB | 3D REAL-WORLD MARITIME DIGITAL TWIN, LIVE WAVES & AUTO-NAV (V3)
+    Features:
+      1. REAL 3D WORLD CLONING: Streams & clones Workspace.Map buildings, cliffs,
+         arches, trees, docks, cranes, SeaScenery.Rocks (260 meshes), ALL textures,
+         Decals, SpecialMeshes, your exact Boat skin (live pitch/roll/yaw), other
+         boats, AND live SeaBeasts/Terrorsharks into the ViewportFrame WorldModel!
+      2. LIVE ANIMATED BLOX FRUITS WAVES: 13x13 wave grid driven every frame by
+         ReplicatedStorage.Modules.World.SeaWaves (getBaseHeight + getRogueHeight)
+         using the exact ocean color RGB(13, 124, 172) + dynamic foam crests!
+      3. CLICK-TO-NAVIGATE 3D WAYPOINT: Click anywhere on the 3D ocean map to drop
+         a glowing animated destination beacon, compute the optimal multi-leg A*
+         route around walls/islands/gaps, and let the autopilot captain sail there!
+      4. REAL-TIME CAPTAIN OVERLAYS: Bold 3D chevron arrow ribbon, curved hull
+         steering prediction arc (Sim.Steering), Gap Gates, Compass N/E/S/W,
+         Camera FOV cone, Wind vector, and live BoatController telemetry!
+      5. HARDENED ANTI-STALL: Water-level hull-only obstacle filtering so cliff
+         overhangs/high arches/underwater floors never create fake hardBlocks.
     ==============================================================================
 ]]
 
@@ -25,52 +28,74 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
 
 local LocalPlayer = Players.LocalPlayer
 
 local Map3D = {}
-Map3D._version = "2.0.0"
+Map3D._version = "3.0.0"
 
 -- ==============================================================================
 -- CONSTANTS & BUDGETS
 -- ==============================================================================
 local CELL_SIZE = 56
-local CAM_TTL = 40
-local CAM_MAX_CELLS = 140
+local CAM_TTL = 32
+local CAM_MAX_CELLS = 100
 local MAX_RAY_DIST = 2200
-local HORIZON_RADIUS = 4500          -- 450 m exact early detection!
-local REAL_ROCK_CAP = 260            -- virtually all streamed SeaScenery rock meshes 1:1!
-local REAL_ROCK_CLONES_PER_TICK = 32 -- smooth zero-stutter streaming
+local HORIZON_RADIUS = 4600            -- 460m early analytical wall/reef horizon
+local REAL_ROCK_CAP = 260              -- up to 260 real SeaScenery rock meshes
+local REAL_WORLD_CAP = 360             -- up to 360 real Workspace.Map buildings/cliffs/trees
+local CLONES_PER_TICK = 42             -- smooth streaming without frame drops
+local WORLD_SCAN_INTERVAL = 0.55
 local OTHER_BOAT_CAP = 5
-local RENDER_INTERVAL = 0.05         -- 20 Hz buttery smooth digital twin
-local SCAN_INTERVAL = 0.06
-local ASTAR_REPLAN_SEC = 0.35
+local SEA_CREATURE_CAP = 6
+local RENDER_INTERVAL = 0.05           -- 20 Hz smooth animation
+local SCAN_INTERVAL = 0.07
+local ASTAR_REPLAN_SEC = 0.32
+local WAYPOINT_ARRIVE_DIST = 125
 
--- Dual-resolution A*: wide sweep (pass 1) + razor-sharp gap-threading (pass 2)
+-- Live 13x13 animated wave grid covering 2,600 x 2,600 st
+local WAVE_N = 13
+local WAVE_HALF = 6
+local WAVE_STEP = 200
+local OCEAN_BASE_COLOR = Color3.fromRGB(13, 124, 172)
+local OCEAN_DEEP_COLOR = Color3.fromRGB(8, 56, 118)
+local OCEAN_CREST_COLOR = Color3.fromRGB(122, 224, 255)
+
+-- Dual-resolution A*
 local ASTAR_WIDE_STEP = 95
-local ASTAR_WIDE_HALF = 17           -- 35x35 grid -> ~3,230 x 3,230 st tactical horizon
-local ASTAR_WIDE_EXPAND = 820
+local ASTAR_WIDE_HALF = 17
+local ASTAR_WIDE_EXPAND = 860
 local ASTAR_FINE_STEP = 50
-local ASTAR_FINE_HALF = 20           -- 41x41 grid -> ~2,000 x 2,000 st gap precision
-local ASTAR_FINE_EXPAND = 1150
+local ASTAR_FINE_HALF = 20
+local ASTAR_FINE_EXPAND = 1200
 
 local HIDE_CF = CFrame.new(0, -18000, 0)
 
 local POOL_LIMITS = {
-    farReefs = 150,                  -- distant Layout.reefsIn spires (150m-450m)
-    obbs = 48,                       -- SeaFormations giant OBB walls beyond mesh streaming
-    camBlocks = 80,                  -- unlisted dynamic camera-scanned geometry
-    landPlates = 110,                -- decoded SeaChart.Land real island spans
+    farReefs = 150,
+    obbs = 48,
+    camBlocks = 64,
+    landPlates = 110,
     isles = 18,
     hazards = 24,
-    beacons = 16,
+    beacons = 14,
     routeSegs = 40,
-    routeNodes = 24,
+    routeChevrons = 24,
+    predArcSegs = 12,
     harborSegs = 18,
-    gapPosts = 16,                   -- 8 navigable gap gates x 2 glowing pillars
+    gapPosts = 16,
     gapBars = 8,
     rings = 4,
-    compass = 4,                     -- N/E/S/W floating markers
+}
+
+-- Tiny clutter folders skipped during real 3D map cloning (massive FPS win!)
+local SKIP_PARENT_NAMES = {
+    PerformanceBarrel = true, PerformanceCrate = true, Ladder = true,
+    PlainFlower = true, Bookshelf1 = true, Bookshelf2 = true, Crops = true,
+    Details = true, OldProp = true, OldProps = true, Chests = true,
+    Fire = true, Water = true, Rocks = true, SpawnLocation = true,
+    MapTeleportC = true, QuestGivers = true,
 }
 
 local STRIP_CLASSES = {
@@ -85,12 +110,12 @@ local STRIP_CLASSES = {
     AlignOrientation = true, VectorForce = true, Torque = true,
     Weld = true, WeldConstraint = true, Motor6D = true, Snap = true,
     ManualWeld = true, TouchTransmitter = true,
-    Light = true, PointLight = true, SpotLight = true, SurfaceLight = true,
+    PointLight = true, SpotLight = true, SurfaceLight = true,
     Highlight = true, SelectionBox = true,
 }
 
 -- ==============================================================================
--- LIVE GAME MODULE RESOLVERS (Lazy & pcall-guarded)
+-- LIVE GAME MODULE RESOLVERS
 -- ==============================================================================
 local Mods = {}
 local function getMod(key, fn)
@@ -101,84 +126,72 @@ local function getMod(key, fn)
     return ok and res or nil
 end
 
-local function getLayout()
-    return getMod("Layout", function() return require(ReplicatedStorage.RockGenerator.Layout) end)
-end
-local function getSeaFormations()
-    return getMod("SeaFormations", function() return require(ReplicatedStorage.Modules.World.SeaFormations) end)
-end
-local function getSeaMap()
-    return getMod("SeaMap", function() return require(ReplicatedStorage.Modules.World.SeaMap) end)
-end
-local function getSeaChartIsles()
-    return getMod("SeaChartIsles", function() return require(ReplicatedStorage.React.Components.SeaChart.Isles) end)
-end
-local function getSeaChartLand()
-    return getMod("SeaChartLand", function() return require(ReplicatedStorage.React.Components.SeaChart.Land) end)
-end
-local function getSeaChartLogic()
-    return getMod("SeaChartLogic", function() return require(ReplicatedStorage.React.Components.SeaChart.Logic) end)
-end
-local function getBoatController()
-    return getMod("BoatController", function() return require(ReplicatedStorage.Controllers.BoatController) end)
-end
-local function getBoatParams()
-    return getMod("BoatParams", function() return require(ReplicatedStorage.Modules.Boats.Params) end)
-end
-local function getBoatsWorld()
-    return getMod("BoatsWorld", function() return require(ReplicatedStorage.Modules.Boats.World) end)
-end
-local function getSeaWaves()
-    return getMod("SeaWaves", function() return require(ReplicatedStorage.Modules.World.SeaWaves) end)
-end
+local function getLayout() return getMod("Layout", function() return require(ReplicatedStorage.RockGenerator.Layout) end) end
+local function getSeaFormations() return getMod("SeaFormations", function() return require(ReplicatedStorage.Modules.World.SeaFormations) end) end
+local function getSeaMap() return getMod("SeaMap", function() return require(ReplicatedStorage.Modules.World.SeaMap) end) end
+local function getSeaChartIsles() return getMod("SeaChartIsles", function() return require(ReplicatedStorage.React.Components.SeaChart.Isles) end) end
+local function getSeaChartLand() return getMod("SeaChartLand", function() return require(ReplicatedStorage.React.Components.SeaChart.Land) end) end
+local function getSeaChartLogic() return getMod("SeaChartLogic", function() return require(ReplicatedStorage.React.Components.SeaChart.Logic) end) end
+local function getBoatController() return getMod("BoatController", function() return require(ReplicatedStorage.Controllers.BoatController) end) end
+local function getBoatParams() return getMod("BoatParams", function() return require(ReplicatedStorage.Modules.Boats.Params) end) end
+local function getBoatsWorld() return getMod("BoatsWorld", function() return require(ReplicatedStorage.Modules.Boats.World) end) end
+local function getSeaWaves() return getMod("SeaWaves", function() return require(ReplicatedStorage.Modules.World.SeaWaves) end) end
 
 -- ==============================================================================
 -- STATE
 -- ==============================================================================
 local State = {
     Open = false,
-    ViewMode = "3D",                 -- "3D" | "TOP" | "CAM"
+    ViewMode = "3D",                   -- "3D" | "TOP" | "CAM"
     AutoZoom = true,
     Yaw = 0,
-    Pitch = math.rad(34),
+    Pitch = math.rad(36),
     Zoom = 860,
-    WinW = 500,
-    WinH = 425,
+    WinW = 520,
+    WinH = 445,
     Layers = {
+        world = true,
         rocks = true,
-        cam = true,
+        waves = true,
         shore = true,
-        route = true,
         gaps = true,
-        events = true,
+        route = true,
     },
     Dragging = false,
     Resizing = false,
+    DownPos = nil,
     LastDragPos = nil,
 
-    -- Unlisted dynamic camera-scanned geometry
+    -- Click-to-Navigate Waypoint (world coords!)
+    Waypoint = nil,                    -- { x, z, setAt }
+
+    -- Camera-scanned unlisted dynamic obstacles
     CamCells = {},
     CamCellCount = 0,
     CamCellList = {},
     CamDirty = true,
     ScanCursor = 0,
     LastScanAt = 0,
-    LastScanHits = 0,
 
-    -- Real 3D cloned assets
+    -- Cloned real 3D geometry caches
     OwnBoatSrc = nil,
     OwnBoatClone = nil,
-    OwnBoatPivotOffset = CFrame.new(),
-    OtherBoatClones = {},            -- [srcBoat] = cloneModel
-    RealRockClones = {},             -- [srcPart] = clonePart
+    OtherBoatClones = {},
+    CreatureClones = {},
+    RealRockClones = {},
     RealRockCount = 0,
     RealRockShown = 0,
     WatchedRockFolder = nil,
+    RealWorldClones = {},
+    RealWorldCount = 0,
+    RealWorldShown = 0,
+    WorldCands = {},
+    LastWorldScanAt = 0,
 
-    -- Decoded SeaChart.Land spans (lazy once)
+    -- Decoded SeaChart.Land spans
     LandSpans = nil,
 
-    -- Live A* & Gap Gate state
+    -- A* & Gap Gates
     Route = {},
     RouteMode = "Wide",
     RouteDist = 0,
@@ -188,9 +201,10 @@ local State = {
     RouteNodesVisited = 0,
     LastTargetDirX = 0,
     LastTargetDirZ = -1,
-    GapGates = {},                   -- { x, z, dirX, dirZ, nx, nz, width, dist }
+    LastGoalKey = "",
+    GapGates = {},
 
-    -- World snapshot cache (standalone & shared)
+    -- Snapshots
     SnapshotCache = { at = 0, snap = nil },
     ReefBuffer = {},
     FpBuffer = {},
@@ -199,18 +213,22 @@ local State = {
     ClosestDist = math.huge,
     ClosestDir = "",
 
-    -- UI refs
+    -- UI
     Gui = nil,
     Window = nil,
     Viewport = nil,
     WorldModel = nil,
     Camera = nil,
+    WaveTiles = {},
     Pools = {},
     Dynamic = {},
     Labels = {},
     LayerBtns = {},
     ModeBtns = {},
     AutoZoomBtn = nil,
+    WpCancelBtn = nil,
+    WpGoBtn = nil,
+    WpBanner = nil,
     CompassLabels = {},
     Connections = {},
     RockConns = {},
@@ -286,8 +304,64 @@ local function stripCloneForViewport(rootInst)
     end
 end
 
+local function cloneSinglePart(src)
+    local ok, c = pcall(function() return src:Clone() end)
+    if not ok or not c or not c:IsA("BasePart") then return nil end
+    c.Anchored = true
+    c.CanCollide = false
+    c.CanTouch = false
+    c.CanQuery = false
+    c.CastShadow = false
+    for _, ch in ipairs(c:GetChildren()) do
+        if STRIP_CLASSES[ch.ClassName] then
+            pcall(function() ch:Destroy() end)
+        end
+    end
+    return c
+end
+
 -- ==============================================================================
--- REAL-TIME GAME BOAT TELEMETRY & CLONER (Zero guessed physics!)
+-- WAYPOINT API (Click-to-Navigate)
+-- ==============================================================================
+function Map3D.SetWaypoint(wx, wz, label)
+    State.Waypoint = {
+        x = wx,
+        z = wz,
+        setAt = os.clock(),
+        name = label or "Destino",
+    }
+    State.RouteAt = 0
+    if State.WpCancelBtn then State.WpCancelBtn.Visible = true end
+    if State.WpGoBtn then State.WpGoBtn.Visible = true end
+    local Polar = getgenv().Polar
+    if Polar and type(Polar.Notify) == "function" then
+        local live = Map3D.ReadLiveBoatState()
+        local d = math.sqrt((wx - live.pos.X)^2 + (wz - live.pos.Z)^2)
+        Polar.Notify("Mapa 3D", string.format("Destino marcado a %s (%s)", fmtMeters(d), cardinalDir(wx - live.pos.X, wz - live.pos.Z)), 3)
+    end
+end
+
+function Map3D.ClearWaypoint(arrived)
+    local had = State.Waypoint ~= nil
+    State.Waypoint = nil
+    State.RouteAt = 0
+    if State.WpCancelBtn then State.WpCancelBtn.Visible = false end
+    if State.WpGoBtn then State.WpGoBtn.Visible = false end
+    if State.WpBanner then State.WpBanner.Visible = false end
+    if arrived and had then
+        local Polar = getgenv().Polar
+        if Polar and type(Polar.Notify) == "function" then
+            Polar.Notify("Mapa 3D", "Llegaste a tu destino marcado.", 4)
+        end
+    end
+end
+
+function Map3D.GetWaypoint()
+    return State.Waypoint
+end
+
+-- ==============================================================================
+-- REAL-TIME GAME BOAT TELEMETRY & MODEL CLONERS
 -- ==============================================================================
 function Map3D.ReadLiveBoatState()
     local bc = getBoatController()
@@ -303,9 +377,7 @@ function Map3D.ReadLiveBoatState()
     end
     if not boat and hum and hum.SeatPart and boatsF then
         local m = hum.SeatPart:FindFirstAncestorOfClass("Model")
-        while m and m.Parent ~= boatsF do
-            m = m.Parent and m.Parent:FindFirstAncestorOfClass("Model")
-        end
+        while m and m.Parent ~= boatsF do m = m.Parent and m.Parent:FindFirstAncestorOfClass("Model") end
         if m and m.Parent == boatsF then boat = m end
     end
 
@@ -337,9 +409,7 @@ function Map3D.ReadLiveBoatState()
         local ok, cf = pcall(function() return boat:GetPivot() end)
         if ok and typeof(cf) == "CFrame" then pose = cf end
     end
-    if not pose and hrp then
-        pose = hrp.CFrame
-    end
+    if not pose and hrp then pose = hrp.CFrame end
 
     local velVec = Vector3.zero
     if boat and bc and type(bc.getVelocity) == "function" then
@@ -373,22 +443,17 @@ function Map3D.ReadLiveBoatState()
         end
     end
 
-    -- Exact Sim.Collision.footprint dimensions
     local width, length, height = 39, 108, 120
-    local centerOffset = Vector3.zero
+    local turnRadius = 110
     if params and typeof(params.modelSize) == "Vector3" then
         local ms = params.modelSize
-        local fo = typeof(params.frontOffset) == "Vector3" and params.frontOffset or Vector3.new(0, 0, 0)
-        local bo = typeof(params.backOffset) == "Vector3" and params.backOffset or Vector3.new(0, 0, 0)
-        local fX = math.clamp(1 - fo.X, 0.2, 1.2)
-        local bX = math.clamp(1 - bo.X, 0.2, 1.2)
-        local fZ = math.clamp(1 - fo.Z, 0.2, 1.3)
-        local bZ = math.clamp(1 - bo.Z * 0.75, 0.2, 1.3)
-        width = math.clamp(ms.X * math.min(fX, bX), 12, 140)
-        length = math.clamp((ms.Z * 0.5) * (fZ + bZ), 24, 380)
+        local fo = typeof(params.frontOffset) == "Vector3" and params.frontOffset or Vector3.zero
+        local bo = typeof(params.backOffset) == "Vector3" and params.backOffset or Vector3.zero
+        width = math.clamp(ms.X * math.min(math.clamp(1 - fo.X, 0.2, 1.2), math.clamp(1 - bo.X, 0.2, 1.2)), 12, 140)
+        length = math.clamp((ms.Z * 0.5) * (math.clamp(1 - fo.Z, 0.2, 1.3) + math.clamp(1 - bo.Z * 0.75, 0.2, 1.3)), 24, 380)
         height = math.clamp(ms.Y, 20, 260)
-        if typeof(params.centerOffset) == "Vector3" then
-            centerOffset = params.centerOffset
+        if tonumber(params.turnRadius) and tonumber(params.turnRadius) > 0 then
+            turnRadius = tonumber(params.turnRadius)
         end
     end
 
@@ -414,99 +479,61 @@ function Map3D.ReadLiveBoatState()
             length = length,
             halfLength = length * 0.5,
             height = height,
-            centerOffset = centerOffset,
+            turnRadius = turnRadius,
         },
         params = params,
     }
 end
 
-local function ensureOwnBoatClone(boat, worldModel)
-    if not boat or not boat.Parent then
-        if State.OwnBoatClone then
-            pcall(function() State.OwnBoatClone:Destroy() end)
-            State.OwnBoatClone = nil
-            State.OwnBoatSrc = nil
+local function normalizeClonedModel(clone, srcPivot)
+    stripCloneForViewport(clone)
+    for _, d in ipairs(clone:GetDescendants()) do
+        if d:IsA("BasePart") then
+            if d.Transparency >= 0.99 then
+                d:Destroy()
+            else
+                d.CFrame = srcPivot:ToObjectSpace(d.CFrame)
+            end
         end
+    end
+    clone.PrimaryPart = nil
+    clone.WorldPivot = CFrame.new()
+end
+
+local function ensureOwnBoatClone(boat, wm)
+    if not boat or not boat.Parent then
+        if State.OwnBoatClone then pcall(function() State.OwnBoatClone:Destroy() end) end
+        State.OwnBoatClone, State.OwnBoatSrc = nil, nil
         return nil
     end
-    if State.OwnBoatSrc == boat and State.OwnBoatClone and State.OwnBoatClone.Parent == worldModel then
+    if State.OwnBoatSrc == boat and State.OwnBoatClone and State.OwnBoatClone.Parent == wm then
         return State.OwnBoatClone
     end
-    if State.OwnBoatClone then
-        pcall(function() State.OwnBoatClone:Destroy() end)
-        State.OwnBoatClone = nil
-    end
+    if State.OwnBoatClone then pcall(function() State.OwnBoatClone:Destroy() end) end
     local ok, clone = pcall(function() return boat:Clone() end)
     if not ok or not clone then return nil end
     clone.Name = "OwnBoatDigitalTwin"
-    stripCloneForViewport(clone)
-
-    -- Normalize all part CFrames relative to boat:GetPivot() so PivotTo matches DrawnPose 1:1
-    local okP, srcPivot = pcall(function() return boat:GetPivot() end)
-    if okP and typeof(srcPivot) == "CFrame" then
-        for _, d in ipairs(clone:GetDescendants()) do
-            if d:IsA("BasePart") then
-                if d.Transparency >= 0.99 then
-                    d:Destroy()
-                else
-                    d.CFrame = srcPivot:ToObjectSpace(d.CFrame)
-                end
-            end
-        end
-        clone.PrimaryPart = nil
-        clone.WorldPivot = CFrame.new()
-    end
-    clone.Parent = worldModel
-    State.OwnBoatSrc = boat
-    State.OwnBoatClone = clone
+    local okP, sp = pcall(function() return boat:GetPivot() end)
+    if okP and typeof(sp) == "CFrame" then normalizeClonedModel(clone, sp) else stripCloneForViewport(clone) end
+    clone.Parent = wm
+    State.OwnBoatSrc, State.OwnBoatClone = boat, clone
     return clone
 end
 
-local function updateOtherBoatClones(ownBoat, ox, oy, oz, worldModel)
-    local boatsF = workspace:FindFirstChild("Boats")
-    if not boatsF or not State.Layers.events then
-        for src, cl in pairs(State.OtherBoatClones) do
-            pcall(function() cl:Destroy() end)
-            State.OtherBoatClones[src] = nil
-        end
-        return
-    end
+local function updateModelPool(srcList, poolMap, cap, ox, oy, oz, wm, prefix)
     local seen = {}
-    local cands = {}
-    for _, b in ipairs(boatsF:GetChildren()) do
-        if b ~= ownBoat and b:IsA("Model") then
-            local okP, pv = pcall(function() return b:GetPivot() end)
-            if okP and pv then
-                local d = math.sqrt((pv.Position.X - ox)^2 + (pv.Position.Z - oz)^2)
-                if d <= 2600 then
-                    cands[#cands + 1] = { b = b, pv = pv, d = d }
-                end
-            end
-        end
-    end
-    table.sort(cands, function(a, b) return a.d < b.d end)
-    for i = 1, math.min(OTHER_BOAT_CAP, #cands) do
-        local item = cands[i]
-        local b = item.b
-        seen[b] = true
-        local cl = State.OtherBoatClones[b]
+    for i = 1, math.min(cap, #srcList) do
+        local item = srcList[i]
+        local src = item.model
+        seen[src] = true
+        local cl = poolMap[src]
         if not cl or not cl.Parent then
-            local okC, c = pcall(function() return b:Clone() end)
+            local okC, c = pcall(function() return src:Clone() end)
             if okC and c then
-                c.Name = "OtherBoat_" .. b.Name
-                stripCloneForViewport(c)
-                local okSP, sp = pcall(function() return b:GetPivot() end)
-                if okSP and sp then
-                    for _, d in ipairs(c:GetDescendants()) do
-                        if d:IsA("BasePart") then
-                            if d.Transparency >= 0.99 then d:Destroy() else d.CFrame = sp:ToObjectSpace(d.CFrame) end
-                        end
-                    end
-                    c.PrimaryPart = nil
-                    c.WorldPivot = CFrame.new()
-                end
-                c.Parent = worldModel
-                State.OtherBoatClones[b] = c
+                c.Name = prefix .. src.Name
+                normalizeClonedModel(c, item.pv)
+                c.Parent = wm
+                poolMap[src] = c
                 cl = c
             end
         end
@@ -515,17 +542,146 @@ local function updateOtherBoatClones(ownBoat, ox, oy, oz, worldModel)
             cl:PivotTo(CFrame.new(pv.Position.X - ox, pv.Position.Y - oy, pv.Position.Z - oz) * pv.Rotation)
         end
     end
-    for src, cl in pairs(State.OtherBoatClones) do
+    for src, cl in pairs(poolMap) do
         if not seen[src] or not src.Parent then
             pcall(function() cl:Destroy() end)
-            State.OtherBoatClones[src] = nil
+            poolMap[src] = nil
         end
     end
 end
 
 -- ==============================================================================
--- REAL 3D ROCK MESH CLONER (Workspace.Map.SeaScenery.Rocks -> 1:1 silhouettes!)
+-- REAL 3D WORLD CLONER (Workspace.Map buildings, cliffs, arches, trees, docks!)
 -- ==============================================================================
+local worldOverlapParams = OverlapParams.new()
+worldOverlapParams.FilterType = Enum.RaycastFilterType.Include
+
+local function shouldCloneWorldPart(p, rf)
+    if not p or not p:IsA("BasePart") or p.Transparency >= 0.96 then return false end
+    if rf and p:IsDescendantOf(rf) then return false end
+    local sz = p.Size
+    local maxDim = math.max(sz.X, sz.Y, sz.Z)
+    if maxDim < 18 then return false end
+    -- Skip huge invisible trigger zones or sky domes
+    if maxDim > 2600 then return false end
+    local ln = string.lower(p.Name)
+    if ln == "waterwalkfloor" or ln == "ocean" or ln == "seaplane" or ln:find("hitbox", 1, true) then
+        return false
+    end
+    local par = p.Parent
+    if par and SKIP_PARENT_NAMES[par.Name] then return false end
+    local gp = par and par.Parent
+    if gp and SKIP_PARENT_NAMES[gp.Name] then return false end
+    -- Filter very high floating clouds or very deep seabed
+    if (p.Position.Y - sz.Y * 0.5) > 520 or (p.Position.Y + sz.Y * 0.5) < -30 then
+        return false
+    end
+    return true
+end
+
+local function updateRealWorldClones(ox, oy, oz, camLook, wm)
+    if not State.Layers.world then
+        for _, cl in pairs(State.RealWorldClones) do cl.CFrame = HIDE_CF end
+        State.RealWorldShown = 0
+        return
+    end
+
+    local now = os.clock()
+    local mapF = workspace:FindFirstChild("Map")
+    local rf = getRockFolder()
+    if not mapF then return end
+
+    if (now - State.LastWorldScanAt) >= WORLD_SCAN_INTERVAL then
+        State.LastWorldScanAt = now
+        local includeList = { mapF }
+        local seF = workspace:FindFirstChild("SeaEvents")
+        if seF then includeList[#includeList + 1] = seF end
+        worldOverlapParams.FilterDescendantsInstances = includeList
+
+        local seen = {}
+        local cands = {}
+        local refPos = Vector3.new(ox, oy + 20, oz)
+        local function ingest(parts)
+            for i = 1, #parts do
+                local p = parts[i]
+                if not seen[p] and shouldCloneWorldPart(p, rf) then
+                    seen[p] = true
+                    local dx, dz = p.Position.X - ox, p.Position.Z - oz
+                    local d2 = dx * dx + dz * dz
+                    local sz = p.Size
+                    local importance = math.sqrt(d2) - math.min(math.max(sz.X, sz.Y, sz.Z) * 0.85, 420)
+                    cands[#cands + 1] = { part = p, score = importance, d2 = d2 }
+                end
+            end
+        end
+
+        -- 1. Immediate 360 around boat
+        local ok1, r1 = pcall(workspace.GetPartBoundsInRadius, workspace, refPos, 1350, worldOverlapParams)
+        if ok1 and r1 then ingest(r1) end
+
+        -- 2. Forward FOV corridor box out to 2,800 st (loads distant cliffs/islands early!)
+        if camLook then
+            local fDir = Vector3.new(camLook.X, 0, camLook.Z)
+            if fDir.Magnitude > 0.01 then
+                fDir = fDir.Unit
+                local boxCF = CFrame.lookAt(refPos + fDir * 1450, refPos + fDir * 2200)
+                local ok2, r2 = pcall(workspace.GetPartBoundsInBox, workspace, boxCF, Vector3.new(1900, 650, 2200), worldOverlapParams)
+                if ok2 and r2 then ingest(r2) end
+            end
+        end
+
+        table.sort(cands, function(a, b) return a.score < b.score end)
+        State.WorldCands = cands
+    end
+
+    local cands = State.WorldCands
+    local activeSet = {}
+    local cloned = 0
+    local shown = 0
+    for i = 1, math.min(REAL_WORLD_CAP, #cands) do
+        local src = cands[i].part
+        if src.Parent then
+            activeSet[src] = true
+            local cl = State.RealWorldClones[src]
+            if not cl or not cl.Parent then
+                if cloned < CLONES_PER_TICK then
+                    cloned = cloned + 1
+                    local c = cloneSinglePart(src)
+                    if c then
+                        c.Parent = wm
+                        State.RealWorldClones[src] = c
+                        State.RealWorldCount = State.RealWorldCount + 1
+                        cl = c
+                    end
+                end
+            end
+            if cl then
+                shown = shown + 1
+                local scf = src.CFrame
+                cl.CFrame = CFrame.new(scf.Position.X - ox, scf.Position.Y - oy, scf.Position.Z - oz) * scf.Rotation
+            end
+        end
+    end
+
+    for src, cl in pairs(State.RealWorldClones) do
+        if not src.Parent then
+            pcall(function() cl:Destroy() end)
+            State.RealWorldClones[src] = nil
+            State.RealWorldCount = math.max(State.RealWorldCount - 1, 0)
+        elseif not activeSet[src] then
+            if (src.Position.X - ox)^2 + (src.Position.Z - oz)^2 > 3400^2 then
+                pcall(function() cl:Destroy() end)
+                State.RealWorldClones[src] = nil
+                State.RealWorldCount = math.max(State.RealWorldCount - 1, 0)
+            else
+                cl.CFrame = HIDE_CF
+            end
+        end
+    end
+    State.RealWorldShown = shown
+end
+
+-- Real 3D rock meshes (Workspace.Map.SeaScenery.Rocks)
 local function attachRockWatcher()
     local rf = getRockFolder()
     if rf == State.WatchedRockFolder then return rf end
@@ -545,21 +701,14 @@ local function attachRockWatcher()
     return rf
 end
 
-local function updateRealRockClones(ox, oy, oz, worldModel)
+local function updateRealRockClones(ox, oy, oz, wm)
     if not State.Layers.rocks then
-        for _, cl in pairs(State.RealRockClones) do
-            cl.CFrame = HIDE_CF
-        end
+        for _, cl in pairs(State.RealRockClones) do cl.CFrame = HIDE_CF end
         State.RealRockShown = 0
         return {}
     end
-
     local rf = attachRockWatcher()
-    local keptList = {}
-    if not rf then
-        State.RealRockShown = 0
-        return keptList
-    end
+    if not rf then State.RealRockShown = 0; return {} end
 
     local cands = {}
     for _, d in ipairs(rf:GetDescendants()) do
@@ -567,37 +716,26 @@ local function updateRealRockClones(ox, oy, oz, worldModel)
             local p = d.Position
             local dx, dz = p.X - ox, p.Z - oz
             local d2 = dx * dx + dz * dz
-            if d2 <= 2800 * 2800 then
+            if d2 <= 3000 * 3000 then
                 cands[#cands + 1] = { part = d, d2 = d2, x = p.X, z = p.Z, r = math.max(d.Size.X, d.Size.Z) * 0.5 }
             end
         end
     end
     table.sort(cands, function(a, b) return a.d2 < b.d2 end)
 
-    local activeSet = {}
-    local clonedThisTick = 0
-    local shown = 0
+    local activeSet, kept, cloned, shown = {}, {}, 0, 0
     for i = 1, math.min(REAL_ROCK_CAP, #cands) do
         local item = cands[i]
         local src = item.part
         activeSet[src] = true
-        keptList[#keptList + 1] = item
+        kept[#kept + 1] = item
         local cl = State.RealRockClones[src]
         if not cl or not cl.Parent then
-            if clonedThisTick < REAL_ROCK_CLONES_PER_TICK then
-                clonedThisTick = clonedThisTick + 1
-                local okC, c = pcall(function() return src:Clone() end)
-                if okC and c and c:IsA("BasePart") then
-                    c.Anchored = true
-                    c.CanCollide = false
-                    c.CanTouch = false
-                    c.CanQuery = false
-                    c.CastShadow = false
-                    -- Strip any child decals/sounds/scripts just in case
-                    for _, ch in ipairs(c:GetChildren()) do
-                        if STRIP_CLASSES[ch.ClassName] then pcall(function() ch:Destroy() end) end
-                    end
-                    c.Parent = worldModel
+            if cloned < CLONES_PER_TICK then
+                cloned = cloned + 1
+                local c = cloneSinglePart(src)
+                if c then
+                    c.Parent = wm
                     State.RealRockClones[src] = c
                     State.RealRockCount = State.RealRockCount + 1
                     cl = c
@@ -610,15 +748,13 @@ local function updateRealRockClones(ox, oy, oz, worldModel)
             cl.CFrame = CFrame.new(scf.Position.X - ox, scf.Position.Y - oy, scf.Position.Z - oz) * scf.Rotation
         end
     end
-
-    -- Hide / evict far or streamed-out clones
     for src, cl in pairs(State.RealRockClones) do
         if not src.Parent then
             pcall(function() cl:Destroy() end)
             State.RealRockClones[src] = nil
             State.RealRockCount = math.max(State.RealRockCount - 1, 0)
         elseif not activeSet[src] then
-            if (src.Position - Vector3.new(ox, src.Position.Y, oz)).Magnitude > 3800 then
+            if (src.Position.X - ox)^2 + (src.Position.Z - oz)^2 > 4200^2 then
                 pcall(function() cl:Destroy() end)
                 State.RealRockClones[src] = nil
                 State.RealRockCount = math.max(State.RealRockCount - 1, 0)
@@ -627,26 +763,19 @@ local function updateRealRockClones(ox, oy, oz, worldModel)
             end
         end
     end
-
     State.RealRockShown = shown
-    return keptList
+    return kept
 end
 
 -- ==============================================================================
--- DECODED SeaChart.Land BITMAP (Exact main-map island silhouettes!)
+-- DECODED SeaChart.Land BITMAP
 -- ==============================================================================
 local function ensureLandSpans()
     if State.LandSpans ~= nil then return State.LandSpans end
     local scl = getSeaChartLand()
-    if not scl or type(scl.ROWS) ~= "string" then
-        State.LandSpans = {}
-        return State.LandSpans
-    end
+    if not scl or type(scl.ROWS) ~= "string" then State.LandSpans = {}; return State.LandSpans end
     local spans = {}
-    local cell = scl.CELL or 52
-    local baseX = scl.X or -18252
-    local baseZ = scl.Z or -15340
-    local first = scl.FIRST or 0
+    local cell, baseX, baseZ, first = scl.CELL or 52, scl.X or -18252, scl.Z or -15340, scl.FIRST or 0
     local rows = string.split(scl.ROWS, "\n")
     for r = 1, #rows do
         local line = rows[r]
@@ -655,9 +784,7 @@ local function ensureLandSpans()
             for a, b in string.gmatch(line, "(%d+)%-(%d+)") do
                 local c0, c1 = tonumber(a), tonumber(b)
                 if c0 and c1 and c1 >= c0 then
-                    local w = (c1 - c0 + 1) * cell
-                    local cx = baseX + (c0 + c1) * 0.5 * cell
-                    spans[#spans + 1] = { x = cx, z = wz, w = w, d = cell }
+                    spans[#spans + 1] = { x = baseX + (c0 + c1) * 0.5 * cell, z = wz, w = (c1 - c0 + 1) * cell, d = cell }
                 end
             end
         end
@@ -667,43 +794,29 @@ local function ensureLandSpans()
 end
 
 -- ==============================================================================
--- UNIFIED 450m WORLD SNAPSHOT (Layout.reefsIn + SeaFormations + Isles + Events)
+-- UNIFIED 460m SNAPSHOT & EXACT Layout.push COLLISION
 -- ==============================================================================
 function Map3D.BuildSnapshot(pos, radius)
     radius = radius or HORIZON_RADIUS
     local px, pz = pos.X, pos.Z
     local snap = {
-        reefs = {},
-        footprints = {},
-        isles = {},
-        twisters = {},
-        vortices = {},
-        waves = {},
-        ships = {},
-        seaMap = getSeaMap(),
-        toShore = nil,
+        reefs = {}, footprints = {}, isles = {},
+        twisters = {}, vortices = {}, waves = {}, ships = {},
+        seaMap = getSeaMap(), toShore = nil,
     }
-
-    -- 1. RockGenerator.Layout.reefsIn (600+ real reefs/pillars/walls out to 450m+!)
     local lay = getLayout()
     if lay and type(lay.reefsIn) == "function" then
         local buf = State.ReefBuffer
         table.clear(buf)
-        local ok = pcall(lay.reefsIn, px - radius, pz - radius, px + radius, pz + radius, buf)
-        if ok then
-            for i = 1, #buf do
-                snap.reefs[i] = buf[i]
-            end
+        if pcall(lay.reefsIn, px - radius, pz - radius, px + radius, pz + radius, buf) then
+            for i = 1, #buf do snap.reefs[i] = buf[i] end
         end
     end
-
-    -- 2. SeaFormations exact oriented OBBs (huge giant formations/walls)
     local sf = getSeaFormations()
     if sf and type(sf.footprintsIn) == "function" then
         local buf = State.FpBuffer
         table.clear(buf)
-        local ok = pcall(sf.footprintsIn, px - radius, pz - radius, px + radius, pz + radius, buf)
-        if ok then
+        if pcall(sf.footprintsIn, px - radius, pz - radius, px + radius, pz + radius, buf) then
             for i = 1, #buf do
                 local fp = buf[i]
                 if type(fp) == "table" and fp.x and fp.z and fp.halfX and fp.halfZ and fp.lx and fp.lz then
@@ -712,35 +825,23 @@ function Map3D.BuildSnapshot(pos, radius)
                         local okC, isC = pcall(sf.isCleared, fp.group)
                         cleared = okC and isC == true
                     end
-                    if not cleared then
-                        snap.footprints[#snap.footprints + 1] = fp
-                    end
+                    if not cleared then snap.footprints[#snap.footprints + 1] = fp end
                 end
             end
         end
     end
-
-    -- 3. SeaMap shoreline
     if snap.seaMap and type(snap.seaMap.toShore) == "function" then
         local okT, ts = pcall(snap.seaMap.toShore, px, pz)
         if okT and type(ts) == "number" and ts == ts then snap.toShore = ts end
     end
-
-    -- 4. SeaChart.Isles
     local sci = getSeaChartIsles()
     if sci and type(sci.get) == "function" then
         pcall(function()
             for _, isle in ipairs(sci.get(px, pz, radius)) do
-                snap.isles[#snap.isles + 1] = {
-                    x = isle.x,
-                    z = isle.z,
-                    r = math.max(isle.width or 180, isle.depth or 180) * 0.5,
-                }
+                snap.isles[#snap.isles + 1] = { x = isle.x, z = isle.z, r = math.max(isle.width or 180, isle.depth or 180) * 0.5 }
             end
         end)
     end
-
-    -- 5. Dynamic SeaWaves (Twisters, Vortices, RogueWaves)
     local sw = getSeaWaves()
     if sw then
         local nowS = workspace:GetServerTimeNow()
@@ -769,20 +870,13 @@ function Map3D.BuildSnapshot(pos, radius)
                     if sw.RogueWaves.isActive(w, nowS) then
                         local wx, wz = sw.RogueWaves.center(w, nowS)
                         if wx and wz then
-                            snap.waves[#snap.waves + 1] = {
-                                x = wx, z = wz,
-                                dirX = w.dirX or 0, dirZ = w.dirZ or 1,
-                                halfLen = (w.length or 900) * 0.55,
-                                height = tonumber(w.height) or 45,
-                            }
+                            snap.waves[#snap.waves + 1] = { x = wx, z = wz, dirX = w.dirX or 0, dirZ = w.dirZ or 1, halfLen = (w.length or 900) * 0.55, height = tonumber(w.height) or 45 }
                         end
                     end
                 end
             end)
         end
     end
-
-    -- 6. Boats
     local boatsF = workspace:FindFirstChild("Boats")
     if boatsF then
         for _, b in ipairs(boatsF:GetChildren()) do
@@ -790,18 +884,14 @@ function Map3D.BuildSnapshot(pos, radius)
                 local okP, pv = pcall(function() return b:GetPivot().Position end)
                 if okP and pv then
                     local d = math.sqrt((pv.X - px)^2 + (pv.Z - pz)^2)
-                    if d > 5 and d <= radius then
-                        snap.ships[#snap.ships + 1] = { x = pv.X, z = pv.Z, r = 42 }
-                    end
+                    if d > 5 and d <= radius then snap.ships[#snap.ships + 1] = { x = pv.X, z = pv.Z, r = 42 } end
                 end
             end
         end
     end
-
     return snap
 end
 
--- Exact Blox Fruits Layout.push hull clearance check (0.018ms/call!)
 function Map3D.CheckHullClear(wx, wz, yaw, profile, extraPad)
     local lay = getLayout()
     if not lay or type(lay.push) ~= "function" then return true, 0 end
@@ -811,24 +901,20 @@ function Map3D.CheckHullClear(wx, wz, yaw, profile, extraPad)
     local h = math.max((profile and profile.height) or 120, 40)
     local cf = CFrame.new(wx, -4, wz) * CFrame.Angles(0, yaw or 0, 0)
     local ok, pv = pcall(lay.push, cf, Vector3.new(w, h, l), -10, 1)
-    if ok and typeof(pv) == "Vector3" then
-        return pv.Magnitude < 0.35, pv.Magnitude
-    end
+    if ok and typeof(pv) == "Vector3" then return pv.Magnitude < 0.35, pv.Magnitude end
     return true, 0
 end
 
 -- ==============================================================================
--- DYNAMIC CAMERA-FRUSTUM SCANNER (ONLY for unlisted dynamic geometry!)
--- Skips SeaScenery.Rocks & Boats because those are cloned 1:1 into ViewportFrame.
+-- HARDENED WATER-LEVEL-ONLY CAMERA SCANNER (Never blocks under high arches!)
 -- ==============================================================================
 local scanRayParams = RaycastParams.new()
 scanRayParams.FilterType = Enum.RaycastFilterType.Exclude
 scanRayParams.IgnoreWater = true
 
 local function shouldIgnoreCamHit(inst, char)
-    if not inst or not inst:IsA("BasePart") then return true end
-    if inst == workspace.Terrain then return true end
-    if not inst.CanCollide and inst.Transparency >= 0.92 then return true end
+    if not inst or not inst:IsA("BasePart") or inst == workspace.Terrain then return true end
+    if not inst.CanCollide then return true end
     if char and inst:IsDescendantOf(char) then return true end
     local boatsF = workspace:FindFirstChild("Boats")
     if boatsF and inst:IsDescendantOf(boatsF) then return true end
@@ -838,13 +924,15 @@ local function shouldIgnoreCamHit(inst, char)
     if ln == "waterwalkfloor" or ln == "ocean" or ln == "seaplane" or ln == "baseplate" or ln:find("waterpad", 1, true) then
         return true
     end
-    if (inst.Position.Y + inst.Size.Y * 0.5) < -7 then return true end
-    if (inst.Position.Y - inst.Size.Y * 0.5) > 450 then return true end
-    if math.max(inst.Size.X, inst.Size.Z) < 6 then return true end
+    -- STRICT hull-band vertical filter: ignore high cliff overhangs (>28st) & seabed (<-2st)!
+    local minY = inst.Position.Y - inst.Size.Y * 0.5
+    local maxY = inst.Position.Y + inst.Size.Y * 0.5
+    if minY > 28 or maxY < -1 then return true end
+    if math.max(inst.Size.X, inst.Size.Z) < 10 then return true end
+    -- Skip giant island baseplates (handled by SeaMap.toShore + Blockcast)
+    if math.max(inst.Size.X, inst.Size.Z) > 360 then return true end
     local mdl = inst:FindFirstAncestorOfClass("Model")
-    if mdl and mdl:FindFirstChildOfClass("Humanoid") and mdl.Parent ~= workspace:FindFirstChild("Enemies") then
-        return true
-    end
+    if mdl and mdl:FindFirstChildOfClass("Humanoid") then return true end
     return false
 end
 
@@ -853,12 +941,7 @@ local function rebuildCamList(now)
     table.clear(list)
     local n = 0
     for k, c in pairs(State.CamCells) do
-        if (now - c.lastSeen) > CAM_TTL then
-            State.CamCells[k] = nil
-        else
-            n = n + 1
-            list[n] = c
-        end
+        if (now - c.lastSeen) > CAM_TTL then State.CamCells[k] = nil else n = n + 1; list[n] = c end
     end
     State.CamCellCount = n
     State.CamDirty = false
@@ -873,7 +956,6 @@ function Map3D.ScanCameraViewport(boat, originPos)
     local now = os.clock()
     if (now - State.LastScanAt) < SCAN_INTERVAL then return end
     State.LastScanAt = now
-
     local cam = workspace.CurrentCamera
     local char = LocalPlayer and LocalPlayer.Character
     if not cam then return end
@@ -895,38 +977,25 @@ function Map3D.ScanCameraViewport(boat, originPos)
 
     local cols, rows = 9, 5
     local total = cols * rows
-    local hits = 0
-    for i = 1, 15 do
+    for i = 1, 14 do
         State.ScanCursor = (State.ScanCursor % total) + 1
         local idx0 = State.ScanCursor - 1
         local c = idx0 % cols
         local r = math.floor(idx0 / cols)
-        local sx = (0.05 + (c / (cols - 1)) * 0.90) * vp.X
-        local sy = (0.16 + (r / (rows - 1)) * 0.68) * vp.Y
-        local ray = cam:ScreenPointToRay(sx, sy)
+        local ray = cam:ScreenPointToRay((0.06 + (c / (cols - 1)) * 0.88) * vp.X, (0.20 + (r / (rows - 1)) * 0.62) * vp.Y)
         local res = workspace:Raycast(ray.Origin, ray.Direction * MAX_RAY_DIST, scanRayParams)
         local inst = res and res.Instance
         if res and not shouldIgnoreCamHit(inst, char) then
             local p = res.Position
-            if (p - refPos).Magnitude <= MAX_RAY_DIST then
-                hits = hits + 1
+            -- Hit point itself must also sit in hull elevation band (-2..28st)
+            if p.Y >= -2 and p.Y <= 28 and (p - refPos).Magnitude <= MAX_RAY_DIST then
                 local ix, iz = math.floor(p.X / CELL_SIZE), math.floor(p.Z / CELL_SIZE)
                 local key = packCell(ix, iz)
-                local sz = inst.Size
-                local useBox = math.max(sz.X, sz.Z) <= 160
-                local bx = useBox and math.clamp(sz.X, 14, 160) or CELL_SIZE * 0.92
-                local by = useBox and math.clamp(sz.Y, 14, 210) or math.clamp(math.max(p.Y + 24, 30), 24, 180)
-                local bz = useBox and math.clamp(sz.Z, 14, 160) or CELL_SIZE * 0.92
-                local cx = useBox and inst.Position.X or (ix + 0.5) * CELL_SIZE
-                local cz = useBox and inst.Position.Z or (iz + 0.5) * CELL_SIZE
-                local cy = useBox and inst.Position.Y or (by * 0.5 - 4)
-                local cf = useBox and inst.CFrame or CFrame.new(cx, cy, cz)
                 State.CamCells[key] = {
-                    key = key, x = cx, y = cy, z = cz,
-                    sx = bx, sy = by, sz = bz,
-                    r = math.max(bx, bz) * 0.52,
-                    cf = cf,
-                    color = inst.Color,
+                    key = key,
+                    x = (ix + 0.5) * CELL_SIZE,
+                    z = (iz + 0.5) * CELL_SIZE,
+                    r = CELL_SIZE * 0.48,
                     lastSeen = now,
                     name = inst.Name,
                 }
@@ -934,11 +1003,7 @@ function Map3D.ScanCameraViewport(boat, originPos)
             end
         end
     end
-
-    State.LastScanHits = hits
-    if State.CamDirty and State.CamCellCount > CAM_MAX_CELLS then
-        rebuildCamList(now)
-    end
+    if State.CamDirty and State.CamCellCount > CAM_MAX_CELLS then rebuildCamList(now) end
 end
 
 function Map3D.QueryCamObstacleCost(px, pz, halfWidth, extraMargin)
@@ -946,22 +1011,22 @@ function Map3D.QueryCamObstacleCost(px, pz, halfWidth, extraMargin)
     if #cells == 0 then return 0, false, math.huge end
     local cost, blk, minD = 0, false, math.huge
     local hw = halfWidth or 20
-    local m = extraMargin or 16
+    local m = extraMargin or 12
     for i = 1, #cells do
         local c = cells[i]
         local dx, dz = px - c.x, pz - c.z
         local r = c.r or 26
-        local softR = r + hw + m + 90
+        local softR = r + hw + m + 75
         local d2 = dx * dx + dz * dz
         if d2 <= softR * softR then
             local d = math.sqrt(d2) - r
             if d < minD then minD = d end
-            if d <= hw + 8 then
+            if d <= hw + 4 then
                 blk = true
-                cost = cost + 5.8
-            elseif d < (hw + m + 90) then
-                local u = 1 - (d / math.max(hw + m + 90, 1))
-                cost = cost + 2.2 * u * u
+                cost = cost + 5.2
+            elseif d < (hw + m + 75) then
+                local u = 1 - (d / math.max(hw + m + 75, 1))
+                cost = cost + 1.8 * u * u
             end
         end
     end
@@ -969,55 +1034,37 @@ function Map3D.QueryCamObstacleCost(px, pz, halfWidth, extraMargin)
 end
 
 -- ==============================================================================
--- EXPLICIT GAP-GATE FINDER (Detects real navigable wall/reef openings!)
--- Uses REAL boat width + Blox Fruits' own Layout.push validation!
+-- GAP-GATE FINDER & DUAL-RESOLUTION A* (Supports multi-leg click waypoints!)
 -- ==============================================================================
 local function findNavigableGaps(pos, goalDirX, goalDirZ, profile, snap)
     local gates = {}
     local hw = (profile and profile.halfWidth) or 20
-    local boatW = hw * 2
-    local minGap = boatW + 18
-    local maxGap = math.max(boatW * 5.5, 290)
+    local minGap = hw * 2 + 16
+    local maxGap = math.max(hw * 11, 290)
     local px, pz = pos.X, pos.Z
-
-    -- Collect obstacles roughly ahead (within 2,600 st)
     local obs = {}
     if snap then
-        if snap.footprints then
-            for i = 1, #snap.footprints do
-                local fp = snap.footprints[i]
-                local dx, dz = fp.x - px, fp.z - pz
-                local d = math.sqrt(dx * dx + dz * dz)
-                if d <= 2600 and (dx * goalDirX + dz * goalDirZ) > -220 then
-                    obs[#obs + 1] = { x = fp.x, z = fp.z, r = fp.reach or math.max(fp.halfX, fp.halfZ) * 1.15, big = true }
-                end
+        for _, fp in ipairs(snap.footprints or {}) do
+            local dx, dz = fp.x - px, fp.z - pz
+            if dx * dx + dz * dz <= 2600^2 and (dx * goalDirX + dz * goalDirZ) > -200 then
+                obs[#obs + 1] = { x = fp.x, z = fp.z, r = fp.reach or math.max(fp.halfX, fp.halfZ) * 1.15, big = true }
             end
         end
-        if snap.reefs then
-            for i = 1, #snap.reefs do
-                local rf = snap.reefs[i]
-                local r = rf.radius or 20
-                if r >= 18 then
-                    local dx, dz = rf.x - px, rf.z - pz
-                    local d = math.sqrt(dx * dx + dz * dz)
-                    if d <= 2300 and (dx * goalDirX + dz * goalDirZ) > -180 then
-                        obs[#obs + 1] = { x = rf.x, z = rf.z, r = r, big = (r >= 45) }
-                    end
+        for _, rf in ipairs(snap.reefs or {}) do
+            local r = rf.radius or 20
+            if r >= 18 then
+                local dx, dz = rf.x - px, rf.z - pz
+                if dx * dx + dz * dz <= 2300^2 and (dx * goalDirX + dz * goalDirZ) > -160 then
+                    obs[#obs + 1] = { x = rf.x, z = rf.z, r = r, big = (r >= 45) }
                 end
             end
         end
     end
-
-    -- Cap pair search so it stays sub-millisecond
-    table.sort(obs, function(a, b)
-        local da = (a.x - px)^2 + (a.z - pz)^2
-        local db = (b.x - px)^2 + (b.z - pz)^2
-        return da < db
-    end)
-    local limit = math.min(#obs, 42)
-    for i = 1, limit do
+    table.sort(obs, function(a, b) return ((a.x - px)^2 + (a.z - pz)^2) < ((b.x - px)^2 + (b.z - pz)^2) end)
+    local lim = math.min(#obs, 40)
+    for i = 1, lim do
         local a = obs[i]
-        for j = i + 1, limit do
+        for j = i + 1, lim do
             local b = obs[j]
             local vx, vz = b.x - a.x, b.z - a.z
             local cDist = math.sqrt(vx * vx + vz * vz)
@@ -1025,27 +1072,20 @@ local function findNavigableGaps(pos, goalDirX, goalDirZ, profile, snap)
             if gap >= minGap and gap <= maxGap and cDist > 1 then
                 local ux, uz = vx / cDist, vz / cDist
                 local nx, nz = -uz, ux
-                -- Gate normal should align somewhat with heading so it's a passage ahead
                 local align = math.abs(nx * goalDirX + nz * goalDirZ)
-                if align >= 0.48 then
+                if align >= 0.45 then
                     local mx = a.x + ux * (a.r + gap * 0.5)
                     local mz = a.z + uz * (a.r + gap * 0.5)
-                    local distToBoat = math.sqrt((mx - px)^2 + (mz - pz)^2)
-                    if distToBoat >= 65 and distToBoat <= 2300 then
+                    local dBoat = math.sqrt((mx - px)^2 + (mz - pz)^2)
+                    if dBoat >= 60 and dBoat <= 2400 then
                         if (nx * goalDirX + nz * goalDirZ) < 0 then nx, nz = -nx, -nz end
-                        local yaw = math.atan2(-nx, -nz)
-                        -- Validate with REAL Blox Fruits Layout.push!
-                        local clear = Map3D.CheckHullClear(mx, mz, yaw, profile, 4)
-                        if clear then
-                            local score = align * 120 + math.min(gap, 200) * 0.4 - distToBoat * 0.04 + ((a.big or b.big) and 55 or 0)
+                        if Map3D.CheckHullClear(mx, mz, math.atan2(-nx, -nz), profile, 4) then
                             gates[#gates + 1] = {
                                 x = mx, z = mz,
                                 ax = a.x + ux * a.r, az = a.z + uz * a.r,
                                 bx = b.x - ux * b.r, bz = b.z - uz * b.r,
-                                nx = nx, nz = nz,
-                                width = gap,
-                                dist = distToBoat,
-                                score = score,
+                                nx = nx, nz = nz, width = gap, dist = dBoat,
+                                score = align * 120 + math.min(gap, 200) * 0.4 - dBoat * 0.04 + ((a.big or b.big) and 55 or 0),
                             }
                         end
                     end
@@ -1053,130 +1093,99 @@ local function findNavigableGaps(pos, goalDirX, goalDirZ, profile, snap)
             end
         end
     end
-
     table.sort(gates, function(a, b) return a.score > b.score end)
     local top = {}
-    for i = 1, math.min(POOL_LIMITS.gapBars, #gates) do
-        top[i] = gates[i]
-    end
+    for i = 1, math.min(POOL_LIMITS.gapBars, #gates) do top[i] = gates[i] end
     State.GapGates = top
     return top
 end
 
--- ==============================================================================
--- DUAL-RESOLUTION A* (Exact Layout.reefsIn + SeaFormations + Layout.push + Cam)
--- ==============================================================================
 local NEIGHBORS = {
-    {  1,  0, 1.0 },    { -1,  0, 1.0 },    {  0,  1, 1.0 },    {  0, -1, 1.0 },
-    {  1,  1, 1.4142 }, { -1,  1, 1.4142 }, {  1, -1, 1.4142 }, { -1, -1, 1.4142 },
+    { 1, 0, 1 }, { -1, 0, 1 }, { 0, 1, 1 }, { 0, -1, 1 },
+    { 1, 1, 1.4142 }, { -1, 1, 1.4142 }, { 1, -1, 1.4142 }, { -1, -1, 1.4142 },
 }
 
 local function evalCell(wx, wz, profile, snap, extraMargin, includeCam, tightGap)
     local hw = (profile and profile.halfWidth) or 20
     local cost = 0
-
-    -- 1. SeaFormations exact OBB footprints (tight pads inside gap-threading pass!)
     if snap and snap.footprints then
-        local softPad = tightGap and 55 or 145
-        local hardAdd = tightGap and 7 or 16
+        local sPad = tightGap and 50 or 140
+        local hAdd = tightGap and 6 or 15
         for i = 1, #snap.footprints do
             local fp = snap.footprints[i]
-            local reach = fp.reach or (math.max(fp.halfX, fp.halfZ) * 1.42)
+            local reach = fp.reach or math.max(fp.halfX, fp.halfZ) * 1.42
             local isGiant = (reach >= 180)
-            local pad = isGiant and (tightGap and 70 or 185) or softPad
+            local pad = isGiant and (tightGap and 65 or 175) or sPad
             local maxR = reach + hw + extraMargin + pad
             local dx, dz = wx - fp.x, wz - fp.z
-            if (dx * dx + dz * dz) <= (maxR * maxR) then
+            if (dx * dx + dz * dz) <= maxR * maxR then
                 local d = footprintDist(wx, wz, fp)
-                if d <= hw + hardAdd then
-                    return 999, true
-                elseif d < hw + extraMargin + pad then
+                if d <= hw + hAdd then return 999, true end
+                if d < hw + extraMargin + pad then
                     local u = 1 - (d / math.max(hw + extraMargin + pad, 1))
                     cost = cost + (isGiant and 3.4 or 2.4) * u * u
                 end
             end
         end
     end
-
-    -- 2. RockGenerator.Layout.reefsIn (all 600+ real reefs/pillars out to 450m!)
     if snap and snap.reefs then
-        local softPad = tightGap and 36 or 92
-        local hardAdd = tightGap and 5 or 12
+        local sPad = tightGap and 34 or 88
+        local hAdd = tightGap and 5 or 11
         for i = 1, #snap.reefs do
             local rf = snap.reefs[i]
             local r = rf.radius or 20
-            local maxR = r + hw + extraMargin + softPad
+            local maxR = r + hw + extraMargin + sPad
             local dx, dz = wx - rf.x, wz - rf.z
             local d2 = dx * dx + dz * dz
             if d2 <= maxR * maxR then
                 local d = math.sqrt(d2) - r
-                if d <= hw + hardAdd then
-                    return 999, true
-                elseif d < hw + extraMargin + softPad then
-                    local u = 1 - (d / math.max(hw + extraMargin + softPad, 1))
+                if d <= hw + hAdd then return 999, true end
+                if d < hw + extraMargin + sPad then
+                    local u = 1 - (d / math.max(hw + extraMargin + sPad, 1))
                     cost = cost + 2.6 * u * u
                 end
             end
         end
     end
-
-    -- 3. Unlisted camera-scanned dynamic geometry
     if includeCam then
-        local cCost, cBlk = Map3D.QueryCamObstacleCost(wx, wz, hw, tightGap and 6 or extraMargin)
+        local cCost, cBlk = Map3D.QueryCamObstacleCost(wx, wz, hw, tightGap and 4 or extraMargin)
         if cBlk then return 999, true end
-        cost = cost + cCost * 0.9
+        cost = cost + cCost * 0.75
     end
-
-    -- 4. SeaMap shoreline
     if snap and snap.seaMap and type(snap.seaMap.toShore) == "function" then
         local okTS, ts = pcall(snap.seaMap.toShore, wx, wz)
         if okTS and type(ts) == "number" and ts == ts then
             if ts < -(hw * 0.35) then return 999, true end
-            if ts < hw + extraMargin + 55 then
-                cost = cost + 2.5 * (1 - math.max(ts, 0) / math.max(hw + extraMargin + 55, 1))
+            if ts < hw + extraMargin + 50 then
+                cost = cost + 2.4 * (1 - math.max(ts, 0) / math.max(hw + extraMargin + 50, 1))
             end
         end
     end
-
-    -- 5. SeaChart.Isles
     if snap and snap.isles then
         for i = 1, #snap.isles do
             local isle = snap.isles[i]
             local d = math.sqrt((wx - isle.x)^2 + (wz - isle.z)^2)
             if d < isle.r + hw + 10 then return 999, true end
-            local softR = isle.r + hw + extraMargin + 120
-            if d < softR then cost = cost + 2.2 * (1 - d / softR) end
+            if d < isle.r + hw + extraMargin + 120 then cost = cost + 2.2 * (1 - d / (isle.r + hw + extraMargin + 120)) end
         end
     end
-
-    -- 6. Twisters, Vortices, Ships
     if snap then
-        if snap.twisters then
-            for i = 1, #snap.twisters do
-                local tw = snap.twisters[i]
-                local d = math.sqrt((wx - tw.x)^2 + (wz - tw.z)^2)
-                if d < tw.r + hw + 28 then return 999, true end
-                if d < tw.r + hw + 160 then cost = cost + 4.0 * (1 - d / (tw.r + hw + 160)) end
-            end
+        for _, tw in ipairs(snap.twisters or {}) do
+            local d = math.sqrt((wx - tw.x)^2 + (wz - tw.z)^2)
+            if d < tw.r + hw + 28 then return 999, true end
+            if d < tw.r + hw + 160 then cost = cost + 4.0 * (1 - d / (tw.r + hw + 160)) end
         end
-        if snap.vortices then
-            for i = 1, #snap.vortices do
-                local v = snap.vortices[i]
-                local d = math.sqrt((wx - v.x)^2 + (wz - v.z)^2)
-                if d < v.r + hw + 24 then return 999, true end
-                if d < v.r + hw + 160 then cost = cost + 4.5 * (1 - d / (v.r + hw + 160)) end
-            end
+        for _, v in ipairs(snap.vortices or {}) do
+            local d = math.sqrt((wx - v.x)^2 + (wz - v.z)^2)
+            if d < v.r + hw + 24 then return 999, true end
+            if d < v.r + hw + 160 then cost = cost + 4.5 * (1 - d / (v.r + hw + 160)) end
         end
-        if snap.ships then
-            for i = 1, #snap.ships do
-                local sh = snap.ships[i]
-                local d = math.sqrt((wx - sh.x)^2 + (wz - sh.z)^2)
-                if d < sh.r + hw + 10 then return 999, true end
-                if d < sh.r + hw + 85 then cost = cost + 1.8 * (1 - d / (sh.r + hw + 85)) end
-            end
+        for _, sh in ipairs(snap.ships or {}) do
+            local d = math.sqrt((wx - sh.x)^2 + (wz - sh.z)^2)
+            if d < sh.r + hw + 10 then return 999, true end
+            if d < sh.r + hw + 85 then cost = cost + 1.8 * (1 - d / (sh.r + hw + 85)) end
         end
     end
-
     return cost, false
 end
 
@@ -1185,38 +1194,31 @@ local function hasLOS(ax, az, bx, bz, profile, snap, extraMargin, includeCam, ti
     local steps = math.max(2, math.ceil(dist / 42))
     for s = 1, steps - 1 do
         local u = s / steps
-        local px = ax + (bx - ax) * u
-        local pz = az + (bz - az) * u
-        local _, blk = evalCell(px, pz, profile, snap, extraMargin, includeCam, tightGap)
+        local _, blk = evalCell(ax + (bx - ax) * u, az + (bz - az) * u, profile, snap, extraMargin, includeCam, tightGap)
         if blk then return false end
     end
-    -- Double-check exact midpoint with Blox Fruits Layout.push on tight gap legs!
     if tightGap then
-        local mx, mz = (ax + bx) * 0.5, (az + bz) * 0.5
-        local yaw = math.atan2(-(bx - ax), -(bz - az))
-        local clear = Map3D.CheckHullClear(mx, mz, yaw, profile, 2)
+        local clear = Map3D.CheckHullClear((ax + bx) * 0.5, (az + bz) * 0.5, math.atan2(-(bx - ax), -(bz - az)), profile, 2)
         if not clear then return false end
     end
     return true
 end
 
-local function runAStar(sx, sz, goalDirX, goalDirZ, profile, snap, extraMargin, includeCam, step, H, maxExpand, tightGap)
-    local goalDist = (H - 1.5) * step
+local function runAStar(sx, sz, goalDirX, goalDirZ, targetDist, profile, snap, extraMargin, includeCam, step, H, maxExpand, tightGap)
+    local maxRange = (H - 1.5) * step
+    local goalDist = math.min(targetDist or maxRange, maxRange)
     local gxIdx = math.clamp(math.floor((goalDirX * goalDist) / step + 0.5), -H, H)
     local gzIdx = math.clamp(math.floor((goalDirZ * goalDist) / step + 0.5), -H, H)
     local function gKey(ix, iz) return (ix + 64) * 128 + (iz + 64) end
-    local function toWorld(ix, iz) return sx + ix * step, sz + iz * step end
 
-    -- Filter reefs & footprints once to the A* bounding box (3x faster!)
+    -- Prefilter reefs & footprints once to bounding box
     local boxR = (H + 2) * step
-    local nearReefs, nearFps
+    local nearReefs, nearFps = nil, nil
     if snap and snap.reefs and #snap.reefs > 60 then
         nearReefs = {}
         for i = 1, #snap.reefs do
             local rf = snap.reefs[i]
-            if math.abs(rf.x - sx) <= boxR and math.abs(rf.z - sz) <= boxR then
-                nearReefs[#nearReefs + 1] = rf
-            end
+            if math.abs(rf.x - sx) <= boxR and math.abs(rf.z - sz) <= boxR then nearReefs[#nearReefs + 1] = rf end
         end
     end
     if snap and snap.footprints and #snap.footprints > 12 then
@@ -1224,26 +1226,19 @@ local function runAStar(sx, sz, goalDirX, goalDirZ, profile, snap, extraMargin, 
         for i = 1, #snap.footprints do
             local fp = snap.footprints[i]
             local reach = fp.reach or 220
-            if math.abs(fp.x - sx) <= (boxR + reach) and math.abs(fp.z - sz) <= (boxR + reach) then
-                nearFps[#nearFps + 1] = fp
-            end
+            if math.abs(fp.x - sx) <= (boxR + reach) and math.abs(fp.z - sz) <= (boxR + reach) then nearFps[#nearFps + 1] = fp end
         end
     end
-    local localSnap = snap
-    if nearReefs or nearFps then
-        localSnap = {
-            reefs = nearReefs or (snap and snap.reefs),
-            footprints = nearFps or (snap and snap.footprints),
-            isles = snap and snap.isles,
-            twisters = snap and snap.twisters,
-            vortices = snap and snap.vortices,
-            ships = snap and snap.ships,
-            seaMap = snap and snap.seaMap,
-        }
-    end
+    local lSnap = (nearReefs or nearFps) and {
+        reefs = nearReefs or (snap and snap.reefs),
+        footprints = nearFps or (snap and snap.footprints),
+        isles = snap and snap.isles, twisters = snap and snap.twisters,
+        vortices = snap and snap.vortices, ships = snap and snap.ships,
+        seaMap = snap and snap.seaMap,
+    } or snap
 
     local bestGX, bestGZ = gxIdx, gzIdx
-    local _, gBlk = evalCell(sx + gxIdx * step, sz + gzIdx * step, profile, localSnap, extraMargin, includeCam, tightGap)
+    local _, gBlk = evalCell(sx + gxIdx * step, sz + gzIdx * step, profile, lSnap, extraMargin, includeCam, tightGap)
     if gBlk then
         local found = false
         for rad = 1, 6 do
@@ -1251,7 +1246,7 @@ local function runAStar(sx, sz, goalDirX, goalDirZ, profile, snap, extraMargin, 
                 for oz = -rad, rad do
                     local tx, tz = gxIdx + ox, gzIdx + oz
                     if math.abs(tx) <= H and math.abs(tz) <= H then
-                        local _, b = evalCell(sx + tx * step, sz + tz * step, profile, localSnap, extraMargin, includeCam, tightGap)
+                        local _, b = evalCell(sx + tx * step, sz + tz * step, profile, lSnap, extraMargin, includeCam, tightGap)
                         if not b then bestGX, bestGZ = tx, tz; found = true; break end
                     end
                 end
@@ -1263,16 +1258,12 @@ local function runAStar(sx, sz, goalDirX, goalDirZ, profile, snap, extraMargin, 
 
     local startK = gKey(0, 0)
     local goalK = gKey(bestGX, bestGZ)
-    local _, startBlocked = evalCell(sx, sz, profile, localSnap, extraMargin, includeCam, tightGap)
+    local _, startBlocked = evalCell(sx, sz, profile, lSnap, extraMargin, includeCam, tightGap)
     local escRadius = tightGap and 5 or 4
-    local gScore = { [startK] = 0 }
-    local fScore = { [startK] = math.sqrt(bestGX * bestGX + bestGZ * bestGZ) * step }
+    local gScore, fScore = { [startK] = 0 }, { [startK] = math.sqrt(bestGX^2 + bestGZ^2) * step }
     local cameFrom, closed, cellX, cellZ, costCache = {}, {}, { [startK] = 0 }, { [startK] = 0 }, {}
-    local open = { startK }
-    local inOpen = { [startK] = true }
-    local expanded = 0
-    local bestFK, bestFH = startK, fScore[startK]
-    local reached = false
+    local open, inOpen = { startK }, { [startK] = true }
+    local expanded, bestFK, bestFH, reached = 0, startK, fScore[startK], false
 
     while #open > 0 and expanded < maxExpand do
         local bestIdx, bestF = 1, fScore[open[1]] or math.huge
@@ -1281,17 +1272,14 @@ local function runAStar(sx, sz, goalDirX, goalDirZ, profile, snap, extraMargin, 
             if fi < bestF then bestF = fi; bestIdx = i end
         end
         local curK = open[bestIdx]
-        open[bestIdx] = open[#open]
-        open[#open] = nil
+        open[bestIdx] = open[#open]; open[#open] = nil
         inOpen[curK] = nil
         if curK == goalK then reached = true; break end
         closed[curK] = true
         expanded = expanded + 1
-
         local cx, cz = cellX[curK], cellZ[curK]
         local ch = math.sqrt((bestGX - cx)^2 + (bestGZ - cz)^2) * step
         if ch < bestFH then bestFH = ch; bestFK = curK end
-
         local curG = gScore[curK] or math.huge
         for ni = 1, 8 do
             local nb = NEIGHBORS[ni]
@@ -1301,16 +1289,12 @@ local function runAStar(sx, sz, goalDirX, goalDirZ, profile, snap, extraMargin, 
                 if not closed[nk] then
                     local cached = costCache[nk]
                     local pen, blk
-                    if cached then
-                        pen, blk = cached[1], cached[2]
-                    else
-                        pen, blk = evalCell(sx + nx * step, sz + nz * step, profile, localSnap, extraMargin, includeCam, tightGap)
+                    if cached then pen, blk = cached[1], cached[2] else
+                        pen, blk = evalCell(sx + nx * step, sz + nz * step, profile, lSnap, extraMargin, includeCam, tightGap)
                         costCache[nk] = { pen, blk }
                     end
-                    local allow = (not blk) or (startBlocked and math.abs(nx) <= escRadius and math.abs(nz) <= escRadius)
-                    if allow then
-                        local escPen = blk and 20 or 0
-                        local tg = curG + nb[3] * step + (pen + escPen) * step * 0.65
+                    if (not blk) or (startBlocked and math.abs(nx) <= escRadius and math.abs(nz) <= escRadius) then
+                        local tg = curG + nb[3] * step + (pen + (blk and 20 or 0)) * step * 0.65
                         if tg < (gScore[nk] or math.huge) then
                             cameFrom[nk] = curK
                             cellX[nk], cellZ[nk] = nx, nz
@@ -1326,17 +1310,14 @@ local function runAStar(sx, sz, goalDirX, goalDirZ, profile, snap, extraMargin, 
 
     local endK = reached and goalK or bestFK
     local rev, trace, guard = {}, endK, 0
-    while trace and guard < 160 do
+    while trace and guard < 180 do
         guard = guard + 1
-        local wx, wz = toWorld(cellX[trace] or 0, cellZ[trace] or 0)
-        rev[#rev + 1] = { x = wx, z = wz }
+        rev[#rev + 1] = { x = sx + (cellX[trace] or 0) * step, z = sz + (cellZ[trace] or 0) * step }
         if trace == startK then break end
         trace = cameFrom[trace]
     end
     local path = {}
     for i = #rev, 1, -1 do path[#path + 1] = rev[i] end
-
-    -- String-pull smoothing
     local smooth = {}
     if #path > 0 then
         smooth[1] = path[1]
@@ -1344,9 +1325,8 @@ local function runAStar(sx, sz, goalDirX, goalDirZ, profile, snap, extraMargin, 
         while i < #path do
             local fur = i + 1
             for j = #path, i + 2, -1 do
-                if hasLOS(path[i].x, path[i].z, path[j].x, path[j].z, profile, localSnap, extraMargin, includeCam, tightGap) then
-                    fur = j
-                    break
+                if hasLOS(path[i].x, path[i].z, path[j].x, path[j].z, profile, lSnap, extraMargin, includeCam, tightGap) then
+                    fur = j; break
                 end
             end
             smooth[#smooth + 1] = path[fur]
@@ -1356,12 +1336,9 @@ local function runAStar(sx, sz, goalDirX, goalDirZ, profile, snap, extraMargin, 
         smooth[1] = { x = sx, z = sz }
         smooth[2] = { x = sx + goalDirX * 320, z = sz + goalDirZ * 320 }
     end
-
     local totalDist = 0
-    for i = 2, #smooth do
-        totalDist = totalDist + math.sqrt((smooth[i].x - smooth[i - 1].x)^2 + (smooth[i].z - smooth[i - 1].z)^2)
-    end
-    local straight = (goalDist > 0) and math.max(math.sqrt((smooth[#smooth].x - sx)^2 + (smooth[#smooth].z - sz)^2), 1) or 1
+    for i = 2, #smooth do totalDist = totalDist + math.sqrt((smooth[i].x - smooth[i - 1].x)^2 + (smooth[i].z - smooth[i - 1].z)^2) end
+    local straight = math.max(math.sqrt((smooth[#smooth].x - sx)^2 + (smooth[#smooth].z - sz)^2), 1)
     return smooth, totalDist, reached, expanded, totalDist / straight
 end
 
@@ -1369,32 +1346,42 @@ function Map3D.PlanRoute(startPos, goalDirX, goalDirZ, profile, snap, extraMargi
     opts = type(opts) == "table" and opts or {}
     local now = os.clock()
     local includeCam = (opts.includeCam ~= false)
+
+    -- Override heading with active clicked Waypoint if present!
+    local targetDist = nil
+    local goalKey = "dir"
+    if State.Waypoint and not opts.ignoreWaypoint then
+        local dx, dz = State.Waypoint.x - startPos.X, State.Waypoint.z - startPos.Z
+        local d = math.sqrt(dx * dx + dz * dz)
+        if d > 1 then
+            goalDirX, goalDirZ = dx / d, dz / d
+            targetDist = d
+            goalKey = string.format("wp:%.0f:%.0f", State.Waypoint.x / 50, State.Waypoint.z / 50)
+        end
+    end
+
     local dm = math.sqrt(goalDirX * goalDirX + goalDirZ * goalDirZ)
     if dm > 0.001 then goalDirX, goalDirZ = goalDirX / dm, goalDirZ / dm else goalDirX, goalDirZ = 0, -1 end
 
     local dot = goalDirX * State.LastTargetDirX + goalDirZ * State.LastTargetDirZ
-    if not opts.force and (now - State.RouteAt) < ASTAR_REPLAN_SEC and dot > 0.95 and #State.Route >= 2 then
+    if not opts.force and goalKey == State.LastGoalKey and (now - State.RouteAt) < ASTAR_REPLAN_SEC and dot > 0.95 and #State.Route >= 2 then
         for i = 2, #State.Route do
             local wp = State.Route[i]
             local dx, dz = wp.x - startPos.X, wp.z - startPos.Z
             local d = math.sqrt(dx * dx + dz * dz)
-            if d >= 105 then return dx / d, dz / d, State.Route end
+            if d >= 100 then return dx / d, dz / d, State.Route end
         end
         return goalDirX, goalDirZ, State.Route
     end
 
     local t0 = os.clock()
     State.RouteAt = now
-    State.LastTargetDirX, State.LastTargetDirZ = goalDirX, goalDirZ
+    State.LastTargetDirX, State.LastTargetDirZ, State.LastGoalKey = goalDirX, goalDirZ, goalKey
 
-    -- Always update navigable gap gates (displayed in 3D map & guides gap threading!)
     local gates = findNavigableGaps(startPos, goalDirX, goalDirZ, profile, snap)
-
-    -- Pass 1: wide 3.2km tactical horizon
-    local p1, d1, ok1, exp1, detour1 = runAStar(startPos.X, startPos.Z, goalDirX, goalDirZ, profile, snap, extraMargin, includeCam, ASTAR_WIDE_STEP, ASTAR_WIDE_HALF, ASTAR_WIDE_EXPAND, false)
+    local p1, d1, ok1, exp1, detour1 = runAStar(startPos.X, startPos.Z, goalDirX, goalDirZ, targetDist, profile, snap, extraMargin, includeCam, ASTAR_WIDE_STEP, ASTAR_WIDE_HALF, ASTAR_WIDE_EXPAND, false)
     local bestPath, bestDist, bestOk, bestExp, mode = p1, d1, ok1, exp1, "Wide"
 
-    -- Pass 2: fine gap-threading route whenever Pass 1 detours sharply, is blocked, or a real wall gate lies ahead!
     if (not ok1) or detour1 > 1.24 or (#gates > 0 and gates[1].dist < 1400) then
         local gDirX, gDirZ = goalDirX, goalDirZ
         if #gates > 0 and gates[1].dist < 1300 then
@@ -1403,15 +1390,23 @@ function Map3D.PlanRoute(startPos, goalDirX, goalDirZ, profile, snap, extraMargi
             local gm = math.sqrt(tx * tx + tz * tz)
             if gm > 10 then gDirX, gDirZ = tx / gm, tz / gm end
         end
-        local p2, d2, ok2, exp2 = runAStar(startPos.X, startPos.Z, gDirX, gDirZ, profile, snap, math.min(extraMargin, 10), includeCam, ASTAR_FINE_STEP, ASTAR_FINE_HALF, ASTAR_FINE_EXPAND, true)
+        local p2, d2, ok2, exp2 = runAStar(startPos.X, startPos.Z, gDirX, gDirZ, targetDist, profile, snap, math.min(extraMargin, 10), includeCam, ASTAR_FINE_STEP, ASTAR_FINE_HALF, ASTAR_FINE_EXPAND, true)
         if (ok2 and not ok1) or (ok2 and d2 > 80 and d2 < d1 * 0.92) or (not ok1 and #p2 > #p1) then
             bestPath, bestDist, bestOk, bestExp, mode = p2, d2, ok2, exp1 + exp2, "Gap"
         end
     end
 
+    -- Append exact final clicked Waypoint pin visually if inside range
+    if State.Waypoint and not opts.ignoreWaypoint then
+        local last = bestPath[#bestPath]
+        if last and math.sqrt((State.Waypoint.x - last.x)^2 + (State.Waypoint.z - last.z)^2) < 900 then
+            bestPath[#bestPath + 1] = { x = State.Waypoint.x, z = State.Waypoint.z }
+        end
+    end
+
     State.Route = bestPath
     State.RouteMode = mode
-    State.RouteDist = bestDist
+    State.RouteDist = targetDist or bestDist
     State.RouteBlocked = not bestOk
     State.RouteNodesVisited = bestExp
     State.RouteComputeMs = (os.clock() - t0) * 1000
@@ -1420,7 +1415,7 @@ function Map3D.PlanRoute(startPos, goalDirX, goalDirZ, profile, snap, extraMargi
         local wp = bestPath[i]
         local dx, dz = wp.x - startPos.X, wp.z - startPos.Z
         local d = math.sqrt(dx * dx + dz * dz)
-        if d >= 105 then return dx / d, dz / d, bestPath end
+        if d >= 100 then return dx / d, dz / d, bestPath end
     end
     return goalDirX, goalDirZ, bestPath
 end
@@ -1430,7 +1425,7 @@ function Map3D.UpdateNavState(payload)
 end
 
 -- ==============================================================================
--- 3D VIEWPORTFRAME BUILDER (Blox Fruits Azure Maritime Digital Twin)
+-- 3D VIEWPORTFRAME BUILDER (Real Waves + Real World + Click-to-Navigate UI)
 -- ==============================================================================
 local function makePart(parent, name, color, transparency, material)
     local p = Instance.new("Part")
@@ -1457,8 +1452,7 @@ end
 
 local function setBeam(part, ax, ay, az, bx, by, bz, thick)
     local a, b = Vector3.new(ax, ay, az), Vector3.new(bx, by, bz)
-    local delta = b - a
-    local len = delta.Magnitude
+    local len = (b - a).Magnitude
     if len < 1 then part.CFrame = HIDE_CF; return end
     part.Size = Vector3.new(thick, thick, len)
     part.CFrame = CFrame.lookAt((a + b) * 0.5, b)
@@ -1471,79 +1465,71 @@ local function initPools(worldModel)
         for i = 1, count do arr[i] = fn(i) end
         pools[key] = arr
     end
-    -- Distant procedural Layout.reefsIn spires (matching real Slate rocks, tinting amber/red when near route!)
-    mk("farReefs", POOL_LIMITS.farReefs, function(i)
-        return makeCyl(worldModel, "Reef_" .. i, Color3.fromRGB(98, 108, 118), 0.14, Enum.Material.Slate)
-    end)
-    -- SeaFormations OBB giant walls beyond mesh streaming
-    mk("obbs", POOL_LIMITS.obbs, function(i)
-        return makePart(worldModel, "WallOBB_" .. i, Color3.fromRGB(115, 110, 108), 0.18, Enum.Material.Slate)
-    end)
-    -- Dynamic unlisted camera-scanned geometry
-    mk("camBlocks", POOL_LIMITS.camBlocks, function(i)
-        return makePart(worldModel, "CamDyn_" .. i, Color3.fromRGB(72, 208, 182), 0.25, Enum.Material.SmoothPlastic)
-    end)
-    -- Decoded SeaChart.Land real islands
-    mk("landPlates", POOL_LIMITS.landPlates, function(i)
-        return makePart(worldModel, "Land_" .. i, Color3.fromRGB(96, 178, 102), 0.12, Enum.Material.Grass)
-    end)
-    mk("isles", POOL_LIMITS.isles, function(i)
-        return makeCyl(worldModel, "Isle_" .. i, Color3.fromRGB(96, 178, 102), 0.22, Enum.Material.Grass)
-    end)
-    mk("hazards", POOL_LIMITS.hazards, function(i)
-        return makeCyl(worldModel, "Haz_" .. i, Color3.fromRGB(190, 82, 255), 0.35, Enum.Material.Neon)
-    end)
-    mk("beacons", POOL_LIMITS.beacons, function(i)
-        return makeCyl(worldModel, "Beacon_" .. i, Color3.fromRGB(255, 68, 88), 0.38, Enum.Material.Neon)
-    end)
-    mk("routeSegs", POOL_LIMITS.routeSegs, function(i)
-        return makePart(worldModel, "RouteSeg_" .. i, Color3.fromRGB(68, 255, 132), 0.08, Enum.Material.Neon)
-    end)
-    mk("routeNodes", POOL_LIMITS.routeNodes, function(i)
-        local p = makePart(worldModel, "RouteNode_" .. i, Color3.fromRGB(190, 255, 210), 0.05, Enum.Material.Neon)
-        p.Shape = Enum.PartType.Ball
+    mk("farReefs", POOL_LIMITS.farReefs, function(i) return makeCyl(worldModel, "Reef_" .. i, Color3.fromRGB(108, 118, 128), 0.14, Enum.Material.Slate) end)
+    mk("obbs", POOL_LIMITS.obbs, function(i) return makePart(worldModel, "WallOBB_" .. i, Color3.fromRGB(115, 112, 110), 0.18, Enum.Material.Slate) end)
+    mk("camBlocks", POOL_LIMITS.camBlocks, function(i) return makePart(worldModel, "CamDyn_" .. i, Color3.fromRGB(72, 208, 182), 0.35, Enum.Material.SmoothPlastic) end)
+    mk("landPlates", POOL_LIMITS.landPlates, function(i) return makePart(worldModel, "Land_" .. i, Color3.fromRGB(86, 162, 92), 0.25, Enum.Material.Grass) end)
+    mk("isles", POOL_LIMITS.isles, function(i) return makeCyl(worldModel, "Isle_" .. i, Color3.fromRGB(86, 162, 92), 0.26, Enum.Material.Grass) end)
+    mk("hazards", POOL_LIMITS.hazards, function(i) return makeCyl(worldModel, "Haz_" .. i, Color3.fromRGB(190, 82, 255), 0.35, Enum.Material.Neon) end)
+    mk("beacons", POOL_LIMITS.beacons, function(i) return makeCyl(worldModel, "Beacon_" .. i, Color3.fromRGB(255, 68, 88), 0.36, Enum.Material.Neon) end)
+    mk("routeSegs", POOL_LIMITS.routeSegs, function(i) return makePart(worldModel, "RouteSeg_" .. i, Color3.fromRGB(72, 255, 132), 0.06, Enum.Material.Neon) end)
+    mk("routeChevrons", POOL_LIMITS.routeChevrons, function(i)
+        local p = Instance.new("WedgePart")
+        p.Name = "RouteChev_" .. i
+        p.Anchored = true; p.CanCollide = false; p.CanTouch = false; p.CanQuery = false; p.CastShadow = false
+        p.Color = Color3.fromRGB(215, 255, 175)
+        p.Material = Enum.Material.Neon
+        p.Transparency = 0.04
+        p.Size = Vector3.new(26, 5, 26)
+        p.CFrame = HIDE_CF
+        p.Parent = worldModel
         return p
     end)
-    mk("harborSegs", POOL_LIMITS.harborSegs, function(i)
-        return makePart(worldModel, "HarborSeg_" .. i, Color3.fromRGB(64, 218, 255), 0.10, Enum.Material.Neon)
-    end)
-    -- Navigable Gap Gates (cyan/gold corridor arches!)
-    mk("gapPosts", POOL_LIMITS.gapPosts, function(i)
-        return makeCyl(worldModel, "GapPost_" .. i, Color3.fromRGB(255, 224, 72), 0.12, Enum.Material.Neon)
-    end)
-    mk("gapBars", POOL_LIMITS.gapBars, function(i)
-        return makePart(worldModel, "GapBar_" .. i, Color3.fromRGB(92, 255, 232), 0.15, Enum.Material.Neon)
-    end)
-    mk("rings", POOL_LIMITS.rings, function(i)
-        return makeCyl(worldModel, "RangeRing_" .. i, Color3.fromRGB(130, 205, 255), 0.88, Enum.Material.Neon)
-    end)
+    mk("predArcSegs", POOL_LIMITS.predArcSegs, function(i) return makePart(worldModel, "PredArc_" .. i, Color3.fromRGB(255, 234, 72), 0.16, Enum.Material.Neon) end)
+    mk("harborSegs", POOL_LIMITS.harborSegs, function(i) return makePart(worldModel, "HarborSeg_" .. i, Color3.fromRGB(64, 218, 255), 0.10, Enum.Material.Neon) end)
+    mk("gapPosts", POOL_LIMITS.gapPosts, function(i) return makeCyl(worldModel, "GapPost_" .. i, Color3.fromRGB(255, 224, 72), 0.10, Enum.Material.Neon) end)
+    mk("gapBars", POOL_LIMITS.gapBars, function(i) return makePart(worldModel, "GapBar_" .. i, Color3.fromRGB(92, 255, 232), 0.14, Enum.Material.Neon) end)
+    mk("rings", POOL_LIMITS.rings, function(i) return makeCyl(worldModel, "RangeRing_" .. i, Color3.fromRGB(165, 222, 255), 0.88, Enum.Material.Neon) end)
     State.Pools = pools
 
-    -- Stylized Blox Fruits azure ocean centered at origin
+    -- Live 13x13 animated Blox Fruits wave tiles!
+    local tiles = table.create(WAVE_N * WAVE_N)
+    local idx = 0
+    for gx = -WAVE_HALF, WAVE_HALF do
+        for gz = -WAVE_HALF, WAVE_HALF do
+            idx = idx + 1
+            local t = makePart(worldModel, "WaveTile_" .. idx, OCEAN_BASE_COLOR, 0.24, Enum.Material.SmoothPlastic)
+            t.Size = Vector3.new(WAVE_STEP - 2, 3, WAVE_STEP - 2)
+            tiles[idx] = { part = t, gx = gx, gz = gz }
+        end
+    end
+    State.WaveTiles = tiles
+
     local dyn = {}
-    dyn.sea = makePart(worldModel, "OceanSurface", Color3.fromRGB(24, 138, 228), 0.24, Enum.Material.SmoothPlastic)
-    dyn.sea.Size = Vector3.new(2048, 1, 2048)
-    local sm = Instance.new("SpecialMesh")
+    dyn.seaApron = makePart(worldModel, "OceanApron", OCEAN_DEEP_COLOR, 0.08, Enum.Material.SmoothPlastic)
+    dyn.seaApron.Size = Vector3.new(2048, 1, 2048)
+    local sm = Instance.new("SpecialMesh", dyn.seaApron)
     sm.MeshType = Enum.MeshType.Brick
-    sm.Scale = Vector3.new(5.2, 1, 5.2) -- covers 10,600 x 10,600 st seamlessly!
-    sm.Parent = dyn.sea
+    sm.Scale = Vector3.new(5.5, 1, 5.5)
 
-    dyn.seaFloor = makePart(worldModel, "OceanDepth", Color3.fromRGB(8, 52, 112), 0.0, Enum.Material.SmoothPlastic)
-    dyn.seaFloor.Size = Vector3.new(2048, 1, 2048)
-    local sfM = Instance.new("SpecialMesh")
-    sfM.MeshType = Enum.MeshType.Brick
-    sfM.Scale = Vector3.new(5.4, 1, 5.4)
-    sfM.Parent = dyn.seaFloor
-
-    -- Fallback box only if boat clone failed
     dyn.boatFallback = makePart(worldModel, "OwnBoatFallback", Color3.fromRGB(235, 248, 255), 0.0, Enum.Material.SmoothPlastic)
     dyn.hullRing = makePart(worldModel, "HullSafetyBox", Color3.fromRGB(64, 215, 255), 0.72, Enum.Material.Neon)
-    dyn.velArrow = makePart(worldModel, "VelArrow", Color3.fromRGB(255, 226, 68), 0.05, Enum.Material.Neon)
-    dyn.windArrow = makePart(worldModel, "WindArrow", Color3.fromRGB(175, 240, 255), 0.25, Enum.Material.Neon)
-    dyn.targetArrow = makePart(worldModel, "TargetArrow", Color3.fromRGB(120, 185, 255), 0.25, Enum.Material.Neon)
-    dyn.camRayL = makePart(worldModel, "CamL", Color3.fromRGB(120, 248, 255), 0.42, Enum.Material.Neon)
-    dyn.camRayR = makePart(worldModel, "CamR", Color3.fromRGB(120, 248, 255), 0.42, Enum.Material.Neon)
-    dyn.camRayM = makePart(worldModel, "CamM", Color3.fromRGB(120, 248, 255), 0.68, Enum.Material.Neon)
+    dyn.bowArrowShaft = makePart(worldModel, "BowArrowShaft", Color3.fromRGB(72, 255, 132), 0.04, Enum.Material.Neon)
+    dyn.bowArrowHead = Instance.new("WedgePart")
+    dyn.bowArrowHead.Anchored = true; dyn.bowArrowHead.CanCollide = false; dyn.bowArrowHead.CanTouch = false; dyn.bowArrowHead.CanQuery = false; dyn.bowArrowHead.CastShadow = false
+    dyn.bowArrowHead.Color = Color3.fromRGB(190, 255, 205); dyn.bowArrowHead.Material = Enum.Material.Neon
+    dyn.bowArrowHead.Size = Vector3.new(34, 8, 38); dyn.bowArrowHead.CFrame = HIDE_CF; dyn.bowArrowHead.Parent = worldModel
+
+    dyn.windArrow = makePart(worldModel, "WindArrow", Color3.fromRGB(185, 242, 255), 0.25, Enum.Material.Neon)
+    dyn.camRayL = makePart(worldModel, "CamL", Color3.fromRGB(130, 248, 255), 0.45, Enum.Material.Neon)
+    dyn.camRayR = makePart(worldModel, "CamR", Color3.fromRGB(130, 248, 255), 0.45, Enum.Material.Neon)
+    dyn.camRayM = makePart(worldModel, "CamM", Color3.fromRGB(130, 248, 255), 0.72, Enum.Material.Neon)
+
+    -- Click-to-Navigate Waypoint glowing animated beacon
+    dyn.wpPillar = makeCyl(worldModel, "WpPillar", Color3.fromRGB(255, 72, 210), 0.22, Enum.Material.Neon)
+    dyn.wpRing = makeCyl(worldModel, "WpRing", Color3.fromRGB(255, 224, 72), 0.35, Enum.Material.Neon)
+    dyn.wpCap = makePart(worldModel, "WpCap", Color3.fromRGB(255, 240, 120), 0.05, Enum.Material.Neon)
+    dyn.wpCap.Shape = Enum.PartType.Ball
     State.Dynamic = dyn
 end
 
@@ -1573,13 +1559,35 @@ local function updateLayerBtns()
 end
 
 local function getGuiParent()
-    if gethui then
-        local ok, h = pcall(gethui)
-        if ok and h then return h end
-    end
+    if gethui then local ok, h = pcall(gethui); if ok and h then return h end end
     local okC, cg = pcall(function() return game:GetService("CoreGui") end)
     if okC and cg then return cg end
     return LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+end
+
+-- Project click inside ViewportFrame onto the Y = 0 ocean plane -> real world (wx, wz)!
+local function handleMapClick(screenPos)
+    local vp, cam = State.Viewport, State.Camera
+    if not vp or not cam then return end
+    local ap, as = vp.AbsolutePosition, vp.AbsoluteSize
+    local lx = screenPos.X - ap.X
+    local ly = screenPos.Y - ap.Y
+    if lx < 0 or ly < 0 or lx > as.X or ly > as.Y then return end
+
+    local ray = cam:ViewportPointToRay(lx, ly)
+    -- Intersect horizontal ocean plane Y = 0
+    local dy = ray.Direction.Y
+    if math.abs(dy) < 0.01 then return end
+    local t = -ray.Origin.Y / dy
+    if t <= 0 or t > 18000 then return end
+    local hitRel = ray.Origin + ray.Direction * t
+
+    local live = Map3D.ReadLiveBoatState()
+    local ox = (live.pos.Magnitude > 0.1 and live.pos.X) or (State.Nav and State.Nav.pos.X) or 0
+    local oz = (live.pos.Magnitude > 0.1 and live.pos.Z) or (State.Nav and State.Nav.pos.Z) or 0
+    local wx = ox + hitRel.X
+    local wz = oz + hitRel.Z
+    Map3D.SetWaypoint(wx, wz, "Destino")
 end
 
 local function buildUI()
@@ -1607,215 +1615,172 @@ local function buildUI()
     win.Draggable = true
     win.Visible = State.Open
     win.Parent = gui
-
     Instance.new("UICorner", win).CornerRadius = UDim.new(0, 10)
     local stroke = Instance.new("UIStroke", win)
-    stroke.Color = Color3.fromRGB(72, 130, 245)
-    stroke.Thickness = 1.4
-    stroke.Transparency = 0.2
+    stroke.Color = Color3.fromRGB(72, 145, 255); stroke.Thickness = 1.4; stroke.Transparency = 0.18
 
-    -- Header
-    local header = Instance.new("Frame")
-    header.Size = UDim2.new(1, 0, 0, 32)
-    header.BackgroundColor3 = Color3.fromRGB(19, 25, 39)
-    header.BorderSizePixel = 0
-    header.Parent = win
+    local header = Instance.new("Frame", win)
+    header.Size = UDim2.new(1, 0, 0, 32); header.BackgroundColor3 = Color3.fromRGB(19, 25, 39); header.BorderSizePixel = 0
     Instance.new("UICorner", header).CornerRadius = UDim.new(0, 10)
 
-    local title = Instance.new("TextLabel")
-    title.BackgroundTransparency = 1
-    title.Position = UDim2.new(0, 12, 0, 0)
-    title.Size = UDim2.new(1, -245, 1, 0)
-    title.Font = Enum.Font.GothamBold
-    title.TextSize = 13
-    title.TextXAlignment = Enum.TextXAlignment.Left
-    title.TextColor3 = Color3.fromRGB(238, 246, 255)
-    title.Text = "Polar Mapa 3D Real"
-    title.Parent = header
+    local title = Instance.new("TextLabel", header)
+    title.BackgroundTransparency = 1; title.Position = UDim2.new(0, 12, 0, 0); title.Size = UDim2.new(1, -245, 1, 0)
+    title.Font = Enum.Font.GothamBold; title.TextSize = 13; title.TextXAlignment = Enum.TextXAlignment.Left
+    title.TextColor3 = Color3.fromRGB(238, 246, 255); title.Text = "Polar Mapa 3D Real"
 
     local function mkBtn(txt, px, w, cb)
-        local b = Instance.new("TextButton")
-        b.Position = UDim2.new(1, px, 0, 5)
-        b.Size = UDim2.new(0, w, 0, 22)
-        b.BackgroundColor3 = Color3.fromRGB(30, 34, 48)
-        b.BorderSizePixel = 0
-        b.Font = Enum.Font.GothamBold
-        b.TextSize = 10
-        b.TextColor3 = Color3.fromRGB(224, 236, 255)
-        b.Text = txt
-        b.Parent = header
+        local b = Instance.new("TextButton", header)
+        b.Position = UDim2.new(1, px, 0, 5); b.Size = UDim2.new(0, w, 0, 22)
+        b.BackgroundColor3 = Color3.fromRGB(30, 34, 48); b.BorderSizePixel = 0
+        b.Font = Enum.Font.GothamBold; b.TextSize = 10; b.TextColor3 = Color3.fromRGB(224, 236, 255); b.Text = txt
         Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
         b.MouseButton1Click:Connect(cb)
         return b
     end
-
-    State.ModeBtns["3D"] = mkBtn("3D", -222, 32, function() State.ViewMode = "3D"; State.Pitch = math.rad(34); updateModeBtns() end)
+    State.ModeBtns["3D"] = mkBtn("3D", -222, 32, function() State.ViewMode = "3D"; State.Pitch = math.rad(36); updateModeBtns() end)
     State.ModeBtns["TOP"] = mkBtn("TOP", -186, 36, function() State.ViewMode = "TOP"; State.Pitch = math.rad(86); updateModeBtns() end)
     State.ModeBtns["CAM"] = mkBtn("CAM", -146, 36, function() State.ViewMode = "CAM"; State.Pitch = math.rad(32); updateModeBtns() end)
     State.AutoZoomBtn = mkBtn("AUTO", -106, 40, function() State.AutoZoom = not State.AutoZoom; updateModeBtns() end)
-    mkBtn("-", -62, 24, function() State.AutoZoom = false; State.Zoom = math.clamp(State.Zoom * 1.25, 220, 3200); updateModeBtns() end)
-    mkBtn("+", -34, 24, function() State.AutoZoom = false; State.Zoom = math.clamp(State.Zoom / 1.25, 220, 3200); updateModeBtns() end)
+    mkBtn("-", -62, 24, function() State.AutoZoom = false; State.Zoom = math.clamp(State.Zoom * 1.25, 220, 3400); updateModeBtns() end)
+    mkBtn("+", -34, 24, function() State.AutoZoom = false; State.Zoom = math.clamp(State.Zoom / 1.25, 220, 3400); updateModeBtns() end)
     updateModeBtns()
 
-    -- ViewportFrame (bright maritime azure atmosphere!)
-    local vp = Instance.new("ViewportFrame")
+    local vp = Instance.new("ViewportFrame", win)
     vp.Name = "Viewport3D"
     vp.Position = UDim2.new(0, 8, 0, 38)
-    vp.Size = UDim2.new(1, -16, 1, -118)
-    vp.BackgroundColor3 = Color3.fromRGB(36, 108, 178)
+    vp.Size = UDim2.new(1, -16, 1, -120)
+    vp.BackgroundColor3 = Color3.fromRGB(48, 128, 204)
     vp.BorderSizePixel = 0
     vp.Ambient = Color3.fromRGB(205, 225, 248)
     vp.LightColor = Color3.fromRGB(255, 252, 242)
     vp.LightDirection = Vector3.new(-0.45, -1.0, -0.35)
     vp.Active = true
-    vp.Parent = win
     Instance.new("UICorner", vp).CornerRadius = UDim.new(0, 8)
-
-    local vpGrad = Instance.new("UIGradient")
+    local vpGrad = Instance.new("UIGradient", vp)
     vpGrad.Rotation = 90
     vpGrad.Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, Color3.fromRGB(145, 208, 255)),
-        ColorSequenceKeypoint.new(0.45, Color3.fromRGB(64, 148, 218)),
-        ColorSequenceKeypoint.new(1, Color3.fromRGB(18, 62, 120)),
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(165, 220, 255)),
+        ColorSequenceKeypoint.new(0.45, Color3.fromRGB(72, 162, 232)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(16, 68, 130)),
     })
-    vpGrad.Parent = vp
 
-    local worldModel = Instance.new("WorldModel")
-    worldModel.Parent = vp
-    local cam = Instance.new("Camera")
+    local wm = Instance.new("WorldModel", vp)
+    local cam = Instance.new("Camera", vp)
     cam.FieldOfView = 52
-    cam.Parent = vp
     vp.CurrentCamera = cam
 
-    -- Compass HUD labels (projected each frame around outer ring!)
     for _, dir in ipairs({ "N", "E", "S", "W" }) do
-        local lbl = Instance.new("TextLabel")
-        lbl.AnchorPoint = Vector2.new(0.5, 0.5)
-        lbl.Size = UDim2.new(0, 18, 0, 16)
-        lbl.BackgroundColor3 = Color3.fromRGB(10, 18, 30)
-        lbl.BackgroundTransparency = 0.35
-        lbl.Font = Enum.Font.GothamBold
-        lbl.TextSize = 10
-        lbl.TextColor3 = (dir == "N") and Color3.fromRGB(255, 110, 100) or Color3.fromRGB(220, 238, 255)
+        local lbl = Instance.new("TextLabel", vp)
+        lbl.AnchorPoint = Vector2.new(0.5, 0.5); lbl.Size = UDim2.new(0, 18, 0, 16)
+        lbl.BackgroundColor3 = Color3.fromRGB(10, 18, 30); lbl.BackgroundTransparency = 0.32
+        lbl.Font = Enum.Font.GothamBold; lbl.TextSize = 10
+        lbl.TextColor3 = (dir == "N") and Color3.fromRGB(255, 110, 100) or Color3.fromRGB(224, 240, 255)
         lbl.Text = dir
-        lbl.Parent = vp
         Instance.new("UICorner", lbl).CornerRadius = UDim.new(0, 4)
         State.CompassLabels[dir] = lbl
     end
 
-    -- Minimal crisp legend chip
-    local legend = Instance.new("TextLabel")
-    legend.BackgroundColor3 = Color3.fromRGB(10, 16, 28)
-    legend.BackgroundTransparency = 0.25
-    legend.Position = UDim2.new(0, 8, 0, 8)
-    legend.Size = UDim2.new(0, 260, 0, 18)
-    legend.Font = Enum.Font.GothamSemibold
-    legend.TextSize = 10
-    legend.TextColor3 = Color3.fromRGB(225, 240, 255)
-    legend.Text = " Barco/Rocas 3D reales | Gap(Oro) | Ruta(Lima) "
-    legend.Parent = vp
+    local legend = Instance.new("TextLabel", vp)
+    legend.BackgroundColor3 = Color3.fromRGB(10, 16, 28); legend.BackgroundTransparency = 0.24
+    legend.Position = UDim2.new(0, 8, 0, 8); legend.Size = UDim2.new(0, 260, 0, 18)
+    legend.Font = Enum.Font.GothamSemibold; legend.TextSize = 10; legend.TextColor3 = Color3.fromRGB(226, 242, 255)
+    legend.Text = " Clic en el mar = fijar destino | Arrastra = orbitar "
     Instance.new("UICorner", legend).CornerRadius = UDim.new(0, 4)
 
-    -- Close button inside viewport
-    local xBtn = Instance.new("TextButton")
-    xBtn.Position = UDim2.new(1, -56, 0, 8)
-    xBtn.Size = UDim2.new(0, 48, 0, 18)
-    xBtn.BackgroundColor3 = Color3.fromRGB(145, 42, 52)
-    xBtn.BackgroundTransparency = 0.12
-    xBtn.BorderSizePixel = 0
-    xBtn.Font = Enum.Font.GothamBold
-    xBtn.TextSize = 10
-    xBtn.TextColor3 = Color3.fromRGB(255, 238, 238)
-    xBtn.Text = "Cerrar"
-    xBtn.Parent = vp
+    -- Waypoint action chips (appear when destination is pinned!)
+    local wpCancel = Instance.new("TextButton", vp)
+    wpCancel.Position = UDim2.new(1, -124, 0, 8); wpCancel.Size = UDim2.new(0, 62, 0, 18)
+    wpCancel.BackgroundColor3 = Color3.fromRGB(165, 42, 130); wpCancel.BackgroundTransparency = 0.1
+    wpCancel.BorderSizePixel = 0; wpCancel.Font = Enum.Font.GothamBold; wpCancel.TextSize = 10
+    wpCancel.TextColor3 = Color3.fromRGB(255, 240, 255); wpCancel.Text = "Quitar WP"
+    wpCancel.Visible = (State.Waypoint ~= nil)
+    Instance.new("UICorner", wpCancel).CornerRadius = UDim.new(0, 4)
+    wpCancel.MouseButton1Click:Connect(function() Map3D.ClearWaypoint(false) end)
+    State.WpCancelBtn = wpCancel
+
+    local wpGo = Instance.new("TextButton", vp)
+    wpGo.Position = UDim2.new(1, -184, 0, 8); wpGo.Size = UDim2.new(0, 56, 0, 18)
+    wpGo.BackgroundColor3 = Color3.fromRGB(32, 165, 92); wpGo.BackgroundTransparency = 0.08
+    wpGo.BorderSizePixel = 0; wpGo.Font = Enum.Font.GothamBold; wpGo.TextSize = 10
+    wpGo.TextColor3 = Color3.fromRGB(240, 255, 246); wpGo.Text = "Ir (Auto)"
+    wpGo.Visible = (State.Waypoint ~= nil)
+    Instance.new("UICorner", wpGo).CornerRadius = UDim.new(0, 4)
+    wpGo.MouseButton1Click:Connect(function()
+        local se = getgenv().PolarSeaEvents
+        if se and se.Config then se.Config.AutoSail = true end
+    end)
+    State.WpGoBtn = wpGo
+
+    local wpBanner = Instance.new("TextLabel", vp)
+    wpBanner.Position = UDim2.new(0, 8, 1, -24); wpBanner.Size = UDim2.new(0, 225, 0, 18)
+    wpBanner.BackgroundColor3 = Color3.fromRGB(68, 18, 62); wpBanner.BackgroundTransparency = 0.18
+    wpBanner.Font = Enum.Font.GothamBold; wpBanner.TextSize = 10; wpBanner.TextColor3 = Color3.fromRGB(255, 220, 250)
+    wpBanner.Text = ""; wpBanner.Visible = false
+    Instance.new("UICorner", wpBanner).CornerRadius = UDim.new(0, 4)
+    State.WpBanner = wpBanner
+
+    local xBtn = Instance.new("TextButton", vp)
+    xBtn.Position = UDim2.new(1, -56, 0, 8); xBtn.Size = UDim2.new(0, 48, 0, 18)
+    xBtn.BackgroundColor3 = Color3.fromRGB(145, 42, 52); xBtn.BackgroundTransparency = 0.12
+    xBtn.BorderSizePixel = 0; xBtn.Font = Enum.Font.GothamBold; xBtn.TextSize = 10
+    xBtn.TextColor3 = Color3.fromRGB(255, 238, 238); xBtn.Text = "Cerrar"
     Instance.new("UICorner", xBtn).CornerRadius = UDim.new(0, 4)
     xBtn.MouseButton1Click:Connect(function() Map3D.SetOpen(false) end)
 
-    -- Layer bar (uses Scale so resizing stays seamless!)
-    local layerRow = Instance.new("Frame")
-    layerRow.BackgroundTransparency = 1
-    layerRow.Position = UDim2.new(0, 8, 1, -76)
-    layerRow.Size = UDim2.new(1, -16, 0, 22)
-    layerRow.Parent = win
-
+    local layerRow = Instance.new("Frame", win)
+    layerRow.BackgroundTransparency = 1; layerRow.Position = UDim2.new(0, 8, 1, -78); layerRow.Size = UDim2.new(1, -16, 0, 22)
+    local layout = Instance.new("UIListLayout", layerRow)
+    layout.FillDirection = Enum.FillDirection.Horizontal; layout.Padding = UDim.new(0, 4)
     local lDefs = {
-        { id = "rocks", lbl = "Rocas 3D" },
-        { id = "cam", lbl = "Escan" },
+        { id = "world", lbl = "Mundo 3D" },
+        { id = "rocks", lbl = "Rocas" },
+        { id = "waves", lbl = "Olas" },
         { id = "shore", lbl = "Islas" },
         { id = "gaps", lbl = "Gaps" },
         { id = "route", lbl = "Ruta A*" },
-        { id = "events", lbl = "Eventos" },
     }
-    local layout = Instance.new("UIListLayout", layerRow)
-    layout.FillDirection = Enum.FillDirection.Horizontal
-    layout.Padding = UDim.new(0, 4)
-    local pct = (1 / #lDefs)
     for _, def in ipairs(lDefs) do
-        local b = Instance.new("TextButton")
-        b.Size = UDim2.new(pct, -3.5, 1, 0)
-        b.BorderSizePixel = 0
-        b.Font = Enum.Font.GothamBold
-        b.TextSize = 10
-        b.Text = def.lbl
-        b.Parent = layerRow
+        local b = Instance.new("TextButton", layerRow)
+        b.Size = UDim2.new(1 / #lDefs, -3.5, 1, 0); b.BorderSizePixel = 0
+        b.Font = Enum.Font.GothamBold; b.TextSize = 10; b.Text = def.lbl
         Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
-        b.MouseButton1Click:Connect(function()
-            State.Layers[def.id] = not State.Layers[def.id]
-            updateLayerBtns()
-        end)
+        b.MouseButton1Click:Connect(function() State.Layers[def.id] = not State.Layers[def.id]; updateLayerBtns() end)
         State.LayerBtns[def.id] = b
     end
     updateLayerBtns()
 
-    -- Crisp 2-line Telemetry footer
-    local hud = Instance.new("TextLabel")
-    hud.BackgroundColor3 = Color3.fromRGB(19, 25, 39)
-    hud.BorderSizePixel = 0
-    hud.Position = UDim2.new(0, 8, 1, -48)
-    hud.Size = UDim2.new(1, -16, 0, 42)
-    hud.Font = Enum.Font.Code
-    hud.TextSize = 10
-    hud.TextXAlignment = Enum.TextXAlignment.Left
-    hud.TextYAlignment = Enum.TextYAlignment.Center
-    hud.TextWrapped = true
-    hud.TextColor3 = Color3.fromRGB(232, 244, 255)
-    hud.Text = "Cargando gemelo digital 3D..."
-    hud.Parent = win
+    local hud = Instance.new("TextLabel", win)
+    hud.BackgroundColor3 = Color3.fromRGB(19, 25, 39); hud.BorderSizePixel = 0
+    hud.Position = UDim2.new(0, 8, 1, -50); hud.Size = UDim2.new(1, -16, 0, 42)
+    hud.Font = Enum.Font.Code; hud.TextSize = 10; hud.TextXAlignment = Enum.TextXAlignment.Left
+    hud.TextYAlignment = Enum.TextYAlignment.Center; hud.TextWrapped = true
+    hud.TextColor3 = Color3.fromRGB(232, 244, 255); hud.Text = "Cargando mundo 3D real..."
     Instance.new("UICorner", hud).CornerRadius = UDim.new(0, 6)
-    local pad = Instance.new("UIPadding", hud)
-    pad.PaddingLeft = UDim.new(0, 7)
-    pad.PaddingRight = UDim.new(0, 7)
+    local pad = Instance.new("UIPadding", hud); pad.PaddingLeft = UDim.new(0, 7); pad.PaddingRight = UDim.new(0, 7)
 
-    -- Resize corner grip (bottom-right)
-    local grip = Instance.new("TextButton")
-    grip.AnchorPoint = Vector2.new(1, 1)
-    grip.Position = UDim2.new(1, -2, 1, -2)
-    grip.Size = UDim2.new(0, 14, 0, 14)
-    grip.BackgroundTransparency = 1
-    grip.Font = Enum.Font.GothamBold
-    grip.TextSize = 11
-    grip.TextColor3 = Color3.fromRGB(120, 175, 245)
-    grip.Text = "◢"
-    grip.Parent = win
+    local grip = Instance.new("TextButton", win)
+    grip.AnchorPoint = Vector2.new(1, 1); grip.Position = UDim2.new(1, -2, 1, -2); grip.Size = UDim2.new(0, 14, 0, 14)
+    grip.BackgroundTransparency = 1; grip.Font = Enum.Font.GothamBold; grip.TextSize = 11
+    grip.TextColor3 = Color3.fromRGB(120, 175, 245); grip.Text = "◢"
 
-    -- Interactions: orbit, zoom, resize
     table.insert(State.Connections, vp.InputBegan:Connect(function(inp)
         if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
             State.Dragging = true
+            State.DownPos = inp.Position
             State.LastDragPos = inp.Position
         end
     end))
     table.insert(State.Connections, grip.InputBegan:Connect(function(inp)
         if inp.UserInputType == Enum.UserInputType.MouseButton1 then
-            State.Resizing = true
-            State.LastDragPos = inp.Position
+            State.Resizing = true; State.LastDragPos = inp.Position
         end
     end))
     table.insert(State.Connections, UserInputService.InputEnded:Connect(function(inp)
         if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-            State.Dragging = false
-            State.Resizing = false
-            State.LastDragPos = nil
+            if State.Dragging and State.DownPos and (inp.Position - State.DownPos).Magnitude < 6 then
+                pcall(handleMapClick, inp.Position)
+            end
+            State.Dragging = false; State.Resizing = false; State.DownPos = nil; State.LastDragPos = nil
         end
     end))
     table.insert(State.Connections, UserInputService.InputChanged:Connect(function(inp)
@@ -1824,35 +1789,33 @@ local function buildUI()
             local delta = inp.Position - State.LastDragPos
             if State.Resizing then
                 State.LastDragPos = inp.Position
-                State.WinW = math.clamp(State.WinW + delta.X, 390, 820)
-                State.WinH = math.clamp(State.WinH + delta.Y, 320, 680)
+                State.WinW = math.clamp(State.WinW + delta.X, 410, 860)
+                State.WinH = math.clamp(State.WinH + delta.Y, 340, 720)
                 win.Size = UDim2.new(0, State.WinW, 0, State.WinH)
             elseif State.Dragging then
                 State.LastDragPos = inp.Position
                 State.Yaw = State.Yaw - delta.X * 0.0085
-                if State.ViewMode ~= "TOP" then
-                    State.Pitch = math.clamp(State.Pitch + delta.Y * 0.007, math.rad(14), math.rad(86))
-                end
+                if State.ViewMode ~= "TOP" then State.Pitch = math.clamp(State.Pitch + delta.Y * 0.007, math.rad(14), math.rad(86)) end
             end
         elseif inp.UserInputType == Enum.UserInputType.MouseWheel and State.Open then
             local mp = UserInputService:GetMouseLocation()
             local ap, as = vp.AbsolutePosition, vp.AbsoluteSize
             if mp.X >= ap.X and mp.X <= ap.X + as.X and mp.Y >= ap.Y and mp.Y <= ap.Y + as.Y then
                 State.AutoZoom = false
-                State.Zoom = math.clamp(State.Zoom * ((inp.Position.Z > 0) and 0.85 or 1.18), 220, 3200)
+                State.Zoom = math.clamp(State.Zoom * ((inp.Position.Z > 0) and 0.85 or 1.18), 220, 3400)
                 updateModeBtns()
             end
         end
     end))
 
-    initPools(worldModel)
-    State.Gui, State.Window, State.Viewport, State.WorldModel, State.Camera = gui, win, vp, worldModel, cam
+    initPools(wm)
+    State.Gui, State.Window, State.Viewport, State.WorldModel, State.Camera = gui, win, vp, wm, cam
     State.Labels.hud = hud
     return gui
 end
 
 -- ==============================================================================
--- LIVE DIGITAL-TWIN RENDERER (20 Hz pooled updates!)
+-- LIVE 20 Hz DIGITAL-TWIN RENDERER
 -- ==============================================================================
 function Map3D.Render()
     if not State.Open or not State.Viewport or not State.Camera then return end
@@ -1866,7 +1829,12 @@ function Map3D.Render()
     if not pos then return end
     local ox, oy, oz = pos.X, -4, pos.Z
 
-    -- Always keep 450m snapshot fresh (uses Polar Sea Events snap when AutoSail active, else builds live!)
+    -- Sync subtle day/night lighting while keeping map crisp & readable!
+    local clockT = Lighting.ClockTime or 12
+    local isNight = (clockT < 6 or clockT > 18.5)
+    State.Viewport.Ambient = isNight and Color3.fromRGB(142, 168, 212) or Color3.fromRGB(205, 225, 248)
+    State.Viewport.LightColor = isNight and Color3.fromRGB(210, 228, 255) or Color3.fromRGB(255, 252, 240)
+
     local snap
     if nav and nav.snap and nav.snap.reefs and (now - (nav.at or 0)) < 0.7 then
         snap = nav.snap
@@ -1883,71 +1851,167 @@ function Map3D.Render()
     local lm = math.sqrt(lx * lx + lz * lz)
     if lm > 0.001 then lx, lz = lx / lm, lz / lm else lx, lz = 0, -1 end
 
-    -- Run live dual-resolution A* + Gap Gate Finder when AutoSail isn't driving it
-    if State.Layers.route and ((not nav) or (now - (nav.at or 0)) > 0.7) then
-        pcall(Map3D.PlanRoute, pos, lx, lz, live.profile, snap, 22, { includeCam = State.Layers.cam })
+    -- Compute live route (always respects clicked Waypoint!)
+    if State.Layers.route and ((not nav) or (now - (nav.at or 0)) > 0.7 or State.Waypoint) then
+        pcall(Map3D.PlanRoute, pos, lx, lz, live.profile, snap, 22, { includeCam = true })
     end
 
     local pools, dyn, wm = State.Pools, State.Dynamic, State.WorldModel
 
-    -- Stylized Blox Fruits azure ocean centered at origin
-    dyn.sea.CFrame = CFrame.new(0, -1.2, 0)
-    dyn.seaFloor.CFrame = CFrame.new(0, -34, 0)
+    -- 1. LIVE ANIMATED BLOX FRUITS OCEAN WAVES (SeaWaves.getBaseHeight + getRogueHeight!)
+    dyn.seaApron.CFrame = CFrame.new(0, -28, 0)
+    local sw = getSeaWaves()
+    local serverNow = workspace:GetServerTimeNow()
+    local snapX = math.floor(ox / WAVE_STEP) * WAVE_STEP
+    local snapZ = math.floor(oz / WAVE_STEP) * WAVE_STEP
+    for i = 1, #State.WaveTiles do
+        local tile = State.WaveTiles[i]
+        local p = tile.part
+        if State.Layers.waves then
+            local wx = snapX + tile.gx * WAVE_STEP
+            local wz = snapZ + tile.gz * WAVE_STEP
+            local h = 0
+            if sw then
+                if type(sw.getBaseHeight) == "function" then
+                    local okH, bh = pcall(sw.getBaseHeight, wx, wz, serverNow)
+                    if okH and type(bh) == "number" and bh == bh then h = h + bh end
+                end
+                if type(sw.getRogueHeight) == "function" then
+                    local okR, rh = pcall(sw.getRogueHeight, wx, wz, serverNow)
+                    if okR and type(rh) == "number" and rh == rh then h = h + rh end
+                end
+            end
+            local crest = math.clamp((h + 2) / 14, 0, 1)
+            p.Color = OCEAN_BASE_COLOR:Lerp(OCEAN_CREST_COLOR, crest * 0.62)
+            p.Transparency = 0.28 - crest * 0.12
+            p.CFrame = CFrame.new(wx - ox, h * 0.85 - 2, wz - oz)
+        else
+            p.CFrame = CFrame.new(tile.gx * WAVE_STEP, -2, tile.gz * WAVE_STEP)
+            p.Color = OCEAN_BASE_COLOR
+            p.Transparency = 0.24
+        end
+    end
 
     local ringRadii = { 250, 500, 1000, 2000 }
     for i = 1, POOL_LIMITS.rings do
         local r = ringRadii[i]
         local p = pools.rings[i]
         p.Size = Vector3.new(0.6, r * 2, r * 2)
-        p.CFrame = CFrame.new(0, 0.3, 0) * CFrame.Angles(0, 0, math.rad(90))
+        p.CFrame = CFrame.new(0, 1.0, 0) * CFrame.Angles(0, 0, math.rad(90))
     end
 
-    -- 1. REAL 3D CLONED PLAYER BOAT (EXACT SKIN, SAILS, MASTS, PITCH/ROLL/YAW!)
+    -- 2. REAL CLONED SHIP SKIN + OTHER BOATS + LIVE SEA CREATURES!
     local prof = live.profile
     local boatClone = ensureOwnBoatClone(live.boat, wm)
     if boatClone and live.pose then
-        local relY = live.pose.Position.Y - oy
-        boatClone:PivotTo(CFrame.new(0, relY, 0) * live.pose.Rotation)
+        boatClone:PivotTo(CFrame.new(0, live.pose.Position.Y - oy, 0) * live.pose.Rotation)
         dyn.boatFallback.CFrame = HIDE_CF
     else
         dyn.boatFallback.Size = Vector3.new(prof.width, 16, prof.length)
         dyn.boatFallback.CFrame = CFrame.lookAt(Vector3.new(0, 10, 0), Vector3.new(lx * 10, 10, lz * 10))
     end
 
-    -- Subtle hull safety footprint under keel
-    local yawCF = CFrame.lookAt(Vector3.new(0, 1.5, 0), Vector3.new(lx * 10, 1.5, lz * 10))
+    local yawCF = CFrame.lookAt(Vector3.new(0, 2.2, 0), Vector3.new(lx * 10, 2.2, lz * 10))
     local margin = (nav and nav.margin) or 22
     dyn.hullRing.Size = Vector3.new(prof.width + margin * 2, 1.5, prof.length + margin)
     dyn.hullRing.CFrame = yawCF
 
-    -- Real velocity vector from BoatController.getVelocity
-    local speed = live.speed
-    local vx, vz = live.vel.X, live.vel.Z
-    local vm = math.sqrt(vx * vx + vz * vz)
-    if vm < 2 then vx, vz = lx, lz else vx, vz = vx / vm, vz / vm end
-    local vLen = math.clamp(math.max(speed * 2.4, 90), 90, 560)
-    local planStatus = (nav and nav.status) or live.mode or "Libre"
-    local isRev = planStatus == "Reversa" or planStatus == "Pivote salida"
-    local isDodge = planStatus:find("Esquiva", 1, true) or planStatus:find("Rodeando", 1, true) or planStatus:find("Canal", 1, true)
-    dyn.velArrow.Color = isRev and Color3.fromRGB(255, 72, 72) or (isDodge and Color3.fromRGB(255, 198, 52) or Color3.fromRGB(255, 232, 72))
-    setBeam(dyn.velArrow, 0, 18, 0, vx * vLen, 18, vz * vLen, 6)
+    local boatsList = {}
+    local boatsF = workspace:FindFirstChild("Boats")
+    if boatsF then
+        for _, b in ipairs(boatsF:GetChildren()) do
+            if b ~= live.boat and b:IsA("Model") then
+                local okP, pv = pcall(function() return b:GetPivot() end)
+                if okP and pv then
+                    local d = math.sqrt((pv.Position.X - ox)^2 + (pv.Position.Z - oz)^2)
+                    if d <= 2600 then boatsList[#boatsList + 1] = { model = b, pv = pv, d = d } end
+                end
+            end
+        end
+        table.sort(boatsList, function(a, b) return a.d < b.d end)
+    end
+    updateModelPool(boatsList, State.OtherBoatClones, OTHER_BOAT_CAP, ox, oy, oz, wm, "OtherBoat_")
 
-    -- Real wind vector from Boats.World.wind
-    local wMag = live.wind.Magnitude
-    if wMag > 0.05 then
-        local wu = live.wind / wMag
-        setBeam(dyn.windArrow, 0, 26, 0, wu.X * 165, 26, wu.Z * 165, 3.5)
+    local creatureList = {}
+    local sbF = workspace:FindFirstChild("SeaBeasts")
+    if sbF then
+        for _, sb in ipairs(sbF:GetChildren()) do
+            if sb:IsA("Model") then
+                local okP, pv = pcall(function() return sb:GetPivot() end)
+                if okP and pv then
+                    local d = math.sqrt((pv.Position.X - ox)^2 + (pv.Position.Z - oz)^2)
+                    if d <= 3200 then creatureList[#creatureList + 1] = { model = sb, pv = pv, d = d } end
+                end
+            end
+        end
+    end
+    local enF = workspace:FindFirstChild("Enemies")
+    if enF then
+        for _, e in ipairs(enF:GetChildren()) do
+            local nm = string.lower(e.Name)
+            if e:IsA("Model") and (nm:find("terror", 1, true) or nm:find("leviathan", 1, true) or nm:find("gravelhead", 1, true)) then
+                local okP, pv = pcall(function() return e:GetPivot() end)
+                if okP and pv then
+                    local d = math.sqrt((pv.Position.X - ox)^2 + (pv.Position.Z - oz)^2)
+                    if d <= 3200 then creatureList[#creatureList + 1] = { model = e, pv = pv, d = d } end
+                end
+            end
+        end
+    end
+    table.sort(creatureList, function(a, b) return a.d < b.d end)
+    updateModelPool(creatureList, State.CreatureClones, SEA_CREATURE_CAP, ox, oy, oz, wm, "Creature_")
+
+    -- 3. REAL 3D WORLD CLONES (Tiki/Buildings/Cliffs/Trees/Docks/Textured Meshes!)
+    local rCam = workspace.CurrentCamera
+    updateRealWorldClones(ox, oy, oz, rCam and rCam.CFrame.LookVector or Vector3.new(lx, 0, lz), wm)
+    local realRocks = updateRealRockClones(ox, oy, oz, wm)
+
+    -- 4. BOLD BOW GUIDANCE ARROW & REAL CURVED TRAJECTORY PREDICTION ARC
+    local speed = live.speed
+    local steerCmd = (nav and tonumber(nav.steer)) or 0
+    local planStatus = (nav and nav.status) or live.mode or "Libre"
+    local isRev = (planStatus == "Reversa" or planStatus == "Pivote salida")
+    local isGap = (State.RouteMode == "Gap" or planStatus:find("Canal", 1, true))
+    local arrowColor = isRev and Color3.fromRGB(255, 72, 72) or (isGap and Color3.fromRGB(72, 248, 255) or Color3.fromRGB(72, 255, 132))
+    local guidX = (nav and nav.targetX) or lx
+    local guidZ = (nav and nav.targetZ) or lz
+    if #State.Route >= 2 then
+        local dx, dz = State.Route[2].x - ox, State.Route[2].z - oz
+        local dm = math.sqrt(dx * dx + dz * dz)
+        if dm > 15 then guidX, guidZ = dx / dm, dz / dm end
+    end
+    local arrowLen = math.clamp(math.max(speed * 2.2, 165), 165, 340)
+    dyn.bowArrowShaft.Color = arrowColor
+    dyn.bowArrowHead.Color = arrowColor
+    setBeam(dyn.bowArrowShaft, 0, 32, 0, guidX * arrowLen, 32, guidZ * arrowLen, 11)
+    dyn.bowArrowHead.CFrame = CFrame.lookAt(Vector3.new(guidX * (arrowLen + 14), 32, guidZ * (arrowLen + 14)), Vector3.new(guidX * (arrowLen + 60), 32, guidZ * (arrowLen + 60)))
+
+    -- Predicted curved hull path over next ~3.5s using steer & real turnRadius
+    local pSegIdx = 0
+    local simX, simZ, simLx, simLz = 0, 0, lx, lz
+    local simSpd = math.max(speed, 75)
+    local tr = math.max(prof.turnRadius or 110, 48)
+    local dt = 0.28
+    local dAng = (steerCmd * simSpd / tr) * dt
+    for k = 1, POOL_LIMITS.predArcSegs do
+        local ca, sa = math.cos(dAng), math.sin(dAng)
+        local nlx = simLx * ca + (-simLz) * sa
+        local nlz = simLz * ca + simLx * sa
+        local nx = simX + nlx * simSpd * dt
+        local nz = simZ + nlz * simSpd * dt
+        pSegIdx = pSegIdx + 1
+        setBeam(pools.predArcSegs[pSegIdx], simX, 20, simZ, nx, 20, nz, 5.5)
+        simX, simZ, simLx, simLz = nx, nz, nlx, nlz
+    end
+    hidePool(pools.predArcSegs, pSegIdx + 1)
+
+    -- Wind arrow + camera FOV cone
+    if live.wind.Magnitude > 0.05 then
+        local wu = live.wind.Unit
+        setBeam(dyn.windArrow, 0, 42, 0, wu.X * 180, 42, wu.Z * 180, 3.5)
     else
         dyn.windArrow.CFrame = HIDE_CF
     end
-
-    -- Desired heading arrow
-    local tx = (nav and nav.targetX) or lx
-    local tz = (nav and nav.targetZ) or lz
-    setBeam(dyn.targetArrow, 0, 14, 0, tx * 270, 14, tz * 270, 3.5)
-
-    -- Camera frustum cone
-    local rCam = workspace.CurrentCamera
     if rCam then
         local cl = rCam.CFrame.LookVector
         local clx, clz = cl.X, cl.Z
@@ -1958,22 +2022,17 @@ function Map3D.Render()
         local function rot(x, z, a) return x * math.cos(a) - z * math.sin(a), x * math.sin(a) + z * math.cos(a) end
         local ldx, ldz = rot(clx, clz, -halfFov)
         local rdx, rdz = rot(clx, clz, halfFov)
-        setBeam(dyn.camRayL, 0, 24, 0, ldx * cLen, 24, ldz * cLen, 3)
-        setBeam(dyn.camRayR, 0, 24, 0, rdx * cLen, 24, rdz * cLen, 3)
-        setBeam(dyn.camRayM, ldx * cLen, 24, ldz * cLen, rdx * cLen, 24, rdz * cLen, 2.2)
+        setBeam(dyn.camRayL, 0, 36, 0, ldx * cLen, 36, ldz * cLen, 3)
+        setBeam(dyn.camRayR, 0, 36, 0, rdx * cLen, 36, rdz * cLen, 3)
+        setBeam(dyn.camRayM, ldx * cLen, 36, ldz * cLen, rdx * cLen, 36, rdz * cLen, 2.2)
     end
 
-    -- 2. REAL 3D CLONED SEA ROCKS & OTHER BOATS
-    local realRocks = updateRealRockClones(ox, oy, oz, wm)
-    updateOtherBoatClones(live.boat, ox, oy, oz, wm)
-
-    -- Track closest threat for HUD
+    -- 5. Closest threat tracking + far analytical reefs / giant OBBs
     local closestD, closestLbl, closestDir = math.huge, "Libre", ""
     local function noteThreat(d, lbl, dx, dz)
         if d < closestD then closestD, closestLbl, closestDir = math.max(d, 0), lbl, cardinalDir(dx, dz) end
     end
 
-    -- 3. Distant procedural Layout.reefsIn spires (for 150m-450m early warning!)
     local reefIdx = 0
     if State.Layers.rocks and snap and snap.reefs then
         for i = 1, #snap.reefs do
@@ -1982,28 +2041,19 @@ function Map3D.Render()
             local dist = math.sqrt(dx * dx + dz * dz)
             local r = rf.radius or 20
             local edgeD = dist - r
-            local isBig = (r >= 40)
-            noteThreat(edgeD, isBig and "Muro" or "Roca", dx, dz)
-            -- Only draw spire where real cloned 3D mesh hasn't already streamed in
-            local coveredByMesh = false
+            noteThreat(edgeD, (r >= 40) and "Muro" or "Roca", dx, dz)
+            local covered = false
             if dist < 2450 then
                 for k = 1, math.min(#realRocks, 90) do
                     local rr = realRocks[k]
-                    if ((rr.x - rf.x)^2 + (rr.z - rf.z)^2) < (math.max(rr.r, r) + 32)^2 then
-                        coveredByMesh = true
-                        break
-                    end
+                    if ((rr.x - rf.x)^2 + (rr.z - rf.z)^2) < (math.max(rr.r, r) + 32)^2 then covered = true; break end
                 end
             end
-            if not coveredByMesh and reefIdx < POOL_LIMITS.farReefs and dist <= 4200 then
+            if not covered and reefIdx < POOL_LIMITS.farReefs and dist <= 4400 then
                 reefIdx = reefIdx + 1
                 local p = pools.farReefs[reefIdx]
                 local h = math.clamp((rf.top or 46) - (rf.waist or -4), 28, 260)
-                if edgeD < 260 then
-                    p.Color = isBig and Color3.fromRGB(220, 72, 60) or Color3.fromRGB(215, 138, 62)
-                else
-                    p.Color = isBig and Color3.fromRGB(98, 92, 90) or Color3.fromRGB(110, 118, 126)
-                end
+                p.Color = (edgeD < 260) and ((r >= 40) and Color3.fromRGB(220, 72, 60) or Color3.fromRGB(215, 138, 62)) or Color3.fromRGB(108, 118, 128)
                 p.Size = Vector3.new(h, r * 2, r * 2)
                 p.CFrame = CFrame.new(dx, h * 0.5 - 6, dz) * CFrame.Angles(0, 0, math.rad(90))
             end
@@ -2011,7 +2061,6 @@ function Map3D.Render()
     end
     hidePool(pools.farReefs, reefIdx + 1)
 
-    -- 4. SeaFormations giant OBB silhouettes beyond streaming range (always alert threats!)
     local obbIdx = 0
     if State.Layers.rocks and snap and snap.footprints then
         for i = 1, #snap.footprints do
@@ -2021,7 +2070,7 @@ function Map3D.Render()
             local reach = fp.reach or math.max(fp.halfX, fp.halfZ) * 1.42
             local edgeD = footprintDist(ox, oz, fp)
             noteThreat(edgeD, (reach >= 180) and "Muro gigante" or "Roca", dx, dz)
-            if obbIdx < POOL_LIMITS.obbs and dist <= 4300 and (dist > 1550 or reach >= 180) then
+            if obbIdx < POOL_LIMITS.obbs and dist <= 4500 and (dist > 1550 or reach >= 180) then
                 obbIdx = obbIdx + 1
                 local p = pools.obbs[obbIdx]
                 local h = (reach >= 180) and 210 or 72
@@ -2034,28 +2083,24 @@ function Map3D.Render()
     end
     hidePool(pools.obbs, obbIdx + 1)
 
-    -- 5. Unlisted dynamic camera-scanned geometry (Mirage/Kitsune/Lairs/Tiki piers/shipwrecks)
+    -- Subtle camera-scanned cells (only shown when real world mesh pool isn't already covering)
     local camIdx = 0
-    if State.Layers.cam then
-        local cells = Map3D.GetCamCells()
-        for i = 1, #cells do
+    if State.Layers.world and State.RealWorldShown < 10 then
+        for _, c in ipairs(Map3D.GetCamCells()) do
             if camIdx >= POOL_LIMITS.camBlocks then break end
-            local c = cells[i]
             local dx, dz = c.x - ox, c.z - oz
             local d = math.sqrt(dx * dx + dz * dz)
-            if d <= 2200 then
+            if d <= 1800 then
                 camIdx = camIdx + 1
                 local p = pools.camBlocks[camIdx]
-                p.Size = Vector3.new(c.sx, c.sy, c.sz)
-                p.Color = c.color or Color3.fromRGB(72, 208, 182)
-                p.CFrame = CFrame.new(dx, (c.y - oy), dz) * (c.cf - c.cf.Position)
-                noteThreat(d - (c.r or 26), tostring(c.name):sub(1, 12), dx, dz)
+                p.Size = Vector3.new(48, 22, 48)
+                p.CFrame = CFrame.new(dx, 9, dz)
             end
         end
     end
     hidePool(pools.camBlocks, camIdx + 1)
 
-    -- 6. Real decoded SeaChart.Land landmasses + SeaChart.Isles
+    -- Landplates (hidden right beside boat when real 3D world clones are active!)
     local lIdx, isIdx = 0, 0
     if State.Layers.shore then
         if math.abs(ox) < 25000 and math.abs(oz) < 25000 then
@@ -2064,40 +2109,37 @@ function Map3D.Render()
                 if lIdx >= POOL_LIMITS.landPlates then break end
                 local sp = spans[i]
                 local dx, dz = sp.x - ox, sp.z - oz
-                if math.abs(dx) <= 4400 and math.abs(dz) <= 4400 then
+                local d2 = dx * dx + dz * dz
+                if d2 <= 4600^2 and (State.RealWorldShown < 25 or d2 > 1100^2) then
                     lIdx = lIdx + 1
                     local p = pools.landPlates[lIdx]
-                    p.Size = Vector3.new(sp.w, 14, sp.d + 4)
-                    p.CFrame = CFrame.new(dx, 4, dz)
+                    p.Size = Vector3.new(sp.w, 10, sp.d + 4)
+                    p.CFrame = CFrame.new(dx, 2, dz)
                 end
             end
         end
-        if snap and snap.isles then
-            for i = 1, #snap.isles do
-                if isIdx >= POOL_LIMITS.isles then break end
-                local isle = snap.isles[i]
-                local dx, dz = isle.x - ox, isle.z - oz
-                if (dx * dx + dz * dz) <= 4500 * 4500 then
-                    isIdx = isIdx + 1
-                    local p = pools.isles[isIdx]
-                    p.Size = Vector3.new(75, isle.r * 2, isle.r * 2)
-                    p.CFrame = CFrame.new(dx, 32, dz) * CFrame.Angles(0, 0, math.rad(90))
-                end
+        for _, isle in ipairs((snap and snap.isles) or {}) do
+            if isIdx >= POOL_LIMITS.isles then break end
+            local dx, dz = isle.x - ox, isle.z - oz
+            if dx * dx + dz * dz <= 4600^2 then
+                isIdx = isIdx + 1
+                local p = pools.isles[isIdx]
+                p.Size = Vector3.new(65, isle.r * 2, isle.r * 2)
+                p.CFrame = CFrame.new(dx, 28, dz) * CFrame.Angles(0, 0, math.rad(90))
             end
         end
     end
     hidePool(pools.landPlates, lIdx + 1)
     hidePool(pools.isles, isIdx + 1)
 
-    -- 7. Dynamic Hazards & Sea Event Threat Beacons
+    -- Dynamic hazards & sea boss beacons
     local hzIdx, bcIdx = 0, 0
-    if State.Layers.events and snap then
+    if snap then
         for _, tw in ipairs(snap.twisters or {}) do
             if hzIdx >= POOL_LIMITS.hazards then break end
             hzIdx = hzIdx + 1
             local p = pools.hazards[hzIdx]
-            p.Color = Color3.fromRGB(205, 88, 255)
-            p.Size = Vector3.new(190, tw.r * 2, tw.r * 2)
+            p.Color = Color3.fromRGB(205, 88, 255); p.Size = Vector3.new(190, tw.r * 2, tw.r * 2)
             p.CFrame = CFrame.new(tw.x - ox, 90, tw.z - oz) * CFrame.Angles(0, 0, math.rad(90))
             noteThreat(math.sqrt((tw.x - ox)^2 + (tw.z - oz)^2), "Twister", tw.x - ox, tw.z - oz)
         end
@@ -2105,56 +2147,29 @@ function Map3D.Render()
             if hzIdx >= POOL_LIMITS.hazards then break end
             hzIdx = hzIdx + 1
             local p = pools.hazards[hzIdx]
-            p.Color = Color3.fromRGB(255, 65, 195)
-            p.Size = Vector3.new(14, v.r * 2, v.r * 2)
+            p.Color = Color3.fromRGB(255, 65, 195); p.Size = Vector3.new(14, v.r * 2, v.r * 2)
             p.CFrame = CFrame.new(v.x - ox, 4, v.z - oz) * CFrame.Angles(0, 0, math.rad(90))
         end
         for _, w in ipairs(snap.waves or {}) do
             if hzIdx >= POOL_LIMITS.hazards then break end
             hzIdx = hzIdx + 1
             local p = pools.hazards[hzIdx]
-            p.Color = Color3.fromRGB(220, 245, 255)
-            p.Size = Vector3.new(w.height or 55, 34, w.halfLen * 2)
+            p.Color = Color3.fromRGB(220, 245, 255); p.Size = Vector3.new(w.height or 55, 34, w.halfLen * 2)
             p.CFrame = CFrame.lookAt(Vector3.new(w.x - ox, 26, w.z - oz), Vector3.new(w.x - ox + (w.dirX or 0), 26, w.z - oz + (w.dirZ or 1)))
         end
-        local sbF = workspace:FindFirstChild("SeaBeasts")
-        if sbF then
-            for _, sb in ipairs(sbF:GetChildren()) do
-                if bcIdx >= POOL_LIMITS.beacons then break end
-                local okP, pv = pcall(function() return sb:GetPivot().Position end)
-                if okP and pv and (pv.X - ox)^2 + (pv.Z - oz)^2 <= 3200^2 then
-                    bcIdx = bcIdx + 1
-                    local p = pools.beacons[bcIdx]
-                    p.Color = Color3.fromRGB(255, 58, 82)
-                    p.Size = Vector3.new(280, 50, 50)
-                    p.CFrame = CFrame.new(pv.X - ox, 140, pv.Z - oz) * CFrame.Angles(0, 0, math.rad(90))
-                    noteThreat(math.sqrt((pv.X - ox)^2 + (pv.Z - oz)^2), "SeaBeast", pv.X - ox, pv.Z - oz)
-                end
-            end
-        end
-        local enF = workspace:FindFirstChild("Enemies")
-        if enF then
-            for _, e in ipairs(enF:GetChildren()) do
-                if bcIdx >= POOL_LIMITS.beacons then break end
-                local nm = string.lower(e.Name)
-                if nm:find("terror", 1, true) or nm:find("leviathan", 1, true) or nm:find("gravelhead", 1, true) then
-                    local eh = e:FindFirstChild("HumanoidRootPart")
-                    if eh and (eh.Position.X - ox)^2 + (eh.Position.Z - oz)^2 <= 3200^2 then
-                        bcIdx = bcIdx + 1
-                        local p = pools.beacons[bcIdx]
-                        p.Color = Color3.fromRGB(255, 118, 42)
-                        p.Size = Vector3.new(240, 38, 38)
-                        p.CFrame = CFrame.new(eh.Position.X - ox, 120, eh.Position.Z - oz) * CFrame.Angles(0, 0, math.rad(90))
-                        noteThreat(math.sqrt((eh.Position.X - ox)^2 + (eh.Position.Z - oz)^2), e.Name:sub(1, 12), eh.Position.X - ox, eh.Position.Z - oz)
-                    end
-                end
-            end
-        end
+    end
+    for _, item in ipairs(creatureList) do
+        if bcIdx >= POOL_LIMITS.beacons then break end
+        bcIdx = bcIdx + 1
+        local p = pools.beacons[bcIdx]
+        local pv = item.pv.Position
+        p.Size = Vector3.new(260, 34, 34); p.CFrame = CFrame.new(pv.X - ox, 130, pv.Z - oz) * CFrame.Angles(0, 0, math.rad(90))
+        noteThreat(item.d, item.model.Name:sub(1, 12), pv.X - ox, pv.Z - oz)
     end
     hidePool(pools.hazards, hzIdx + 1)
     hidePool(pools.beacons, bcIdx + 1)
 
-    -- 8. Glowing Navigable Gap Gates (Cyan/Gold doorway arches!)
+    -- Gap gates
     local gPostIdx, gBarIdx = 0, 0
     if State.Layers.gaps and State.GapGates then
         for i = 1, #State.GapGates do
@@ -2175,19 +2190,24 @@ function Map3D.Render()
     hidePool(pools.gapPosts, gPostIdx + 1)
     hidePool(pools.gapBars, gBarIdx + 1)
 
-    -- 9. Smooth Lime-Green Tactical Route Ribbon + HarborPath
-    local rSegIdx, rNodeIdx, hSegIdx = 0, 0, 0
+    -- Route ribbon + glowing animated chevron arrows!
+    local rSegIdx, rChIdx, hSegIdx = 0, 0, 0
     if State.Layers.route then
         local route = State.Route
         for i = 2, #route do
             if rSegIdx >= POOL_LIMITS.routeSegs then break end
             local a, b = route[i - 1], route[i]
             rSegIdx = rSegIdx + 1
-            setBeam(pools.routeSegs[rSegIdx], a.x - ox, 22, a.z - oz, b.x - ox, 22, b.z - oz, 9)
-            if rNodeIdx < POOL_LIMITS.routeNodes then
-                rNodeIdx = rNodeIdx + 1
-                pools.routeNodes[rNodeIdx].Size = Vector3.new(20, 20, 20)
-                pools.routeNodes[rNodeIdx].CFrame = CFrame.new(b.x - ox, 24, b.z - oz)
+            setBeam(pools.routeSegs[rSegIdx], a.x - ox, 24, a.z - oz, b.x - ox, 24, b.z - oz, 9.5)
+            local segLen = math.sqrt((b.x - a.x)^2 + (b.z - a.z)^2)
+            local nChev = math.clamp(math.floor(segLen / 170), 1, 4)
+            for c = 1, nChev do
+                if rChIdx >= POOL_LIMITS.routeChevrons then break end
+                local phase = ((now * 0.9 + c / nChev) % 1)
+                local cx = a.x + (b.x - a.x) * phase - ox
+                local cz = a.z + (b.z - a.z) * phase - oz
+                rChIdx = rChIdx + 1
+                pools.routeChevrons[rChIdx].CFrame = CFrame.lookAt(Vector3.new(cx, 28, cz), Vector3.new(b.x - ox, 28, b.z - oz))
             end
         end
         if nav and nav.harborPath and #nav.harborPath >= 2 then
@@ -2201,127 +2221,117 @@ function Map3D.Render()
                 local bz = (typeof(b) == "Vector3") and b.Z or b.z
                 if ax and az and bx and bz then
                     hSegIdx = hSegIdx + 1
-                    setBeam(pools.harborSegs[hSegIdx], ax - ox, 28, az - oz, bx - ox, 28, bz - oz, 8)
+                    setBeam(pools.harborSegs[hSegIdx], ax - ox, 30, az - oz, bx - ox, 30, bz - oz, 8)
                 end
             end
         end
     end
     hidePool(pools.routeSegs, rSegIdx + 1)
-    hidePool(pools.routeNodes, rNodeIdx + 1)
+    hidePool(pools.routeChevrons, rChIdx + 1)
     hidePool(pools.harborSegs, hSegIdx + 1)
 
-    -- 10. Auto-Zoom by live BoatController speed + smooth camera orbit
+    -- Clicked Waypoint animated beacon
+    if State.Waypoint then
+        local wx, wz = State.Waypoint.x - ox, State.Waypoint.z - oz
+        local wd = math.sqrt(wx * wx + wz * wz)
+        local pulse = 1 + math.sin(now * 5) * 0.25
+        dyn.wpPillar.Size = Vector3.new(280, 18, 18)
+        dyn.wpPillar.CFrame = CFrame.new(wx, 140, wz) * CFrame.Angles(0, 0, math.rad(90))
+        dyn.wpRing.Size = Vector3.new(5, 95 * pulse, 95 * pulse)
+        dyn.wpRing.CFrame = CFrame.new(wx, 6, wz) * CFrame.Angles(0, 0, math.rad(90))
+        dyn.wpCap.Size = Vector3.new(44, 44, 44)
+        dyn.wpCap.CFrame = CFrame.new(wx, 285 + math.sin(now * 4) * 14, wz)
+        if State.WpBanner then
+            State.WpBanner.Visible = true
+            local eta = (speed > 4) and string.format(" | ETA %.0fs", wd / speed) or ""
+            State.WpBanner.Text = string.format(" Destino: %s %s%s", fmtMeters(wd), cardinalDir(wx, wz), eta)
+        end
+    else
+        dyn.wpPillar.CFrame = HIDE_CF; dyn.wpRing.CFrame = HIDE_CF; dyn.wpCap.CFrame = HIDE_CF
+        if State.WpBanner then State.WpBanner.Visible = false end
+    end
+
+    -- Auto-zoom & camera orbit
     if State.AutoZoom and not State.Resizing then
-        local desiredZ = math.clamp(460 + speed * 4.4, 520, 1950)
-        State.Zoom = State.Zoom + (desiredZ - State.Zoom) * 0.12
+        local wantZ = math.clamp(480 + speed * 4.2, 520, 1950)
+        if State.Waypoint then
+            local wd = math.sqrt((State.Waypoint.x - ox)^2 + (State.Waypoint.z - oz)^2)
+            wantZ = math.clamp(math.max(wantZ, wd * 0.9), 520, 2600)
+        end
+        State.Zoom = State.Zoom + (wantZ - State.Zoom) * 0.12
     end
     local yaw = State.Yaw
     if State.ViewMode == "CAM" and rCam then
         local cl = rCam.CFrame.LookVector
         yaw = math.atan2(-cl.X, -cl.Z)
     elseif State.ViewMode == "3D" and not State.Dragging and speed > 6 then
-        local targetYaw = math.atan2(-lx, -lz)
-        local diff = math.atan2(math.sin(targetYaw - State.Yaw), math.cos(targetYaw - State.Yaw))
-        State.Yaw = State.Yaw + diff * 0.16
+        local tYaw = math.atan2(-lx, -lz)
+        State.Yaw = State.Yaw + math.atan2(math.sin(tYaw - State.Yaw), math.cos(tYaw - State.Yaw)) * 0.16
         yaw = State.Yaw
     end
     local cp = math.cos(State.Pitch)
-    local camOff = Vector3.new(math.sin(yaw) * cp * State.Zoom, math.sin(State.Pitch) * State.Zoom, math.cos(yaw) * cp * State.Zoom)
-    State.Camera.CFrame = CFrame.lookAt(camOff, Vector3.new(0, 14, 0))
+    State.Camera.CFrame = CFrame.lookAt(Vector3.new(math.sin(yaw) * cp * State.Zoom, math.sin(State.Pitch) * State.Zoom, math.cos(yaw) * cp * State.Zoom), Vector3.new(0, 16, 0))
 
-    -- Project N/E/S/W compass ticks inside ViewportFrame
+    -- Compass projection
     local vpSz = State.Viewport.AbsoluteSize
     local compR = math.clamp(State.Zoom * 0.72, 260, 1200)
-    local compDirs = {
-        N = Vector3.new(0, 8, -compR),
-        E = Vector3.new(compR, 8, 0),
-        S = Vector3.new(0, 8, compR),
-        W = Vector3.new(-compR, 8, 0),
-    }
-    for dir, wp in pairs(compDirs) do
+    for dir, wp in pairs({ N = Vector3.new(0, 8, -compR), E = Vector3.new(compR, 8, 0), S = Vector3.new(0, 8, compR), W = Vector3.new(-compR, 8, 0) }) do
         local lbl = State.CompassLabels[dir]
         if lbl then
-            local pt, onScreen = State.Camera:WorldToViewportPoint(wp)
-            if onScreen and pt.X > 10 and pt.X < vpSz.X - 10 and pt.Y > 26 and pt.Y < vpSz.Y - 10 then
-                lbl.Visible = true
-                lbl.Position = UDim2.new(0, pt.X, 0, pt.Y)
-            else
-                lbl.Visible = false
-            end
+            local pt, onS = State.Camera:WorldToViewportPoint(wp)
+            lbl.Visible = onS and pt.X > 10 and pt.X < vpSz.X - 10 and pt.Y > 28 and pt.Y < vpSz.Y - 10
+            if lbl.Visible then lbl.Position = UDim2.new(0, pt.X, 0, pt.Y) end
         end
     end
 
-    -- Update telemetry footer using REAL BoatController stats!
+    -- Telemetry footer
     State.ClosestDist, State.ClosestLabel, State.ClosestDir = closestD, closestLbl, closestDir
     if State.Labels.hud then
-        local sm = snap and snap.seaMap
         local danger = (nav and nav.dangerLv) or 0
-        if sm and type(sm.level) == "function" then
-            local okL, lv = pcall(sm.level, ox, oz)
+        if snap and snap.seaMap and type(snap.seaMap.level) == "function" then
+            local okL, lv = pcall(snap.seaMap.level, ox, oz)
             if okL and type(lv) == "number" then danger = lv end
         end
         local spdTxt = (live.maxSpeed > 1) and string.format("%.0f/%.0f", speed, live.maxSpeed) or string.format("%.0f", speed)
         local proxTxt = (closestD < 99999) and string.format("%s %s %s", closestLbl, fmtMeters(closestD), closestDir) or "Libre"
         local gapTxt = (#State.GapGates > 0) and fmtMeters(State.GapGates[1].width) or "--"
         local etaTxt = (speed > 3 and State.RouteDist > 0) and string.format("%.0fs", State.RouteDist / speed) or "--"
-        local reefCnt = (snap and snap.reefs) and #snap.reefs or 0
         State.Labels.hud.Text = string.format(
-            "Vel: %s st/s | Cruise +%d%% | Viento +%d%% | Lv%d | %s\nReefs:%d Mallas:%d Cam:%d | A*%s:%.1fms (%s) | Gap:%s | %s | ETA:%s",
+            "Vel: %s st/s | Cruise +%d%% | Viento +%d%% | Lv%d | %s\nMundo:%d Rocas:%d Reefs:%d | A*%s:%.1fms (%s) | Gap:%s | %s | ETA:%s",
             spdTxt, live.cruisePct, math.floor(live.windBoost * 100 + 0.5), danger, planStatus,
-            reefCnt, State.RealRockShown, State.CamCellCount,
-            State.RouteMode, State.RouteComputeMs, fmtMeters(State.RouteDist),
-            gapTxt, proxTxt, etaTxt
+            State.RealWorldShown, State.RealRockShown, (snap and snap.reefs) and #snap.reefs or 0,
+            State.RouteMode, State.RouteComputeMs, fmtMeters(State.RouteDist), gapTxt, proxTxt, etaTxt
         )
     end
 end
 
 -- ==============================================================================
--- PUBLIC API & LIFECYCLE
+-- PUBLIC CONTROLS & LIFECYCLE
 -- ==============================================================================
 function Map3D.SetOpen(open)
     State.Open = (open == true)
     local gui = buildUI()
     if gui and State.Window then State.Window.Visible = State.Open end
-    if State.Open then
-        State.LastRenderAt = 0
-        pcall(Map3D.Render)
-    end
+    if State.Open then State.LastRenderAt = 0; pcall(Map3D.Render) end
 end
-
-function Map3D.Toggle()
-    Map3D.SetOpen(not State.Open)
-    return State.Open
-end
-
-function Map3D.IsOpen()
-    return State.Open
-end
-
+function Map3D.Toggle() Map3D.SetOpen(not State.Open); return State.Open end
+function Map3D.IsOpen() return State.Open end
 function Map3D.ClearCache()
-    table.clear(State.CamCells)
-    table.clear(State.CamCellList)
-    State.CamCellCount = 0
-    State.CamDirty = true
-    table.clear(State.Route)
-    table.clear(State.GapGates)
-    State.RouteAt = 0
+    table.clear(State.CamCells); table.clear(State.CamCellList); State.CamCellCount = 0; State.CamDirty = true
+    table.clear(State.Route); table.clear(State.GapGates); State.RouteAt = 0; State.LastWorldScanAt = 0
 end
-
 function Map3D.Cleanup()
-    State.Alive = false
-    State.Open = false
+    State.Alive = false; State.Open = false
     for _, c in ipairs(State.Connections) do pcall(function() c:Disconnect() end) end
     for _, c in ipairs(State.RockConns) do pcall(function() c:Disconnect() end) end
-    table.clear(State.Connections)
-    table.clear(State.RockConns)
+    table.clear(State.Connections); table.clear(State.RockConns)
     if State.Gui then pcall(function() State.Gui:Destroy() end) end
     State.Gui, State.Window, State.Viewport, State.WorldModel, State.Camera = nil, nil, nil, nil, nil
     State.OwnBoatClone, State.OwnBoatSrc, State.WatchedRockFolder = nil, nil, nil
-    table.clear(State.RealRockClones)
-    table.clear(State.OtherBoatClones)
-    table.clear(State.Pools)
-    table.clear(State.Dynamic)
-    State.RealRockCount = 0
+    table.clear(State.RealRockClones); table.clear(State.RealWorldClones)
+    table.clear(State.OtherBoatClones); table.clear(State.CreatureClones)
+    table.clear(State.Pools); table.clear(State.Dynamic); table.clear(State.WaveTiles)
+    State.RealRockCount, State.RealWorldCount = 0, 0
 end
 
 table.insert(State.Connections, RunService.RenderStepped:Connect(function()
@@ -2329,8 +2339,7 @@ table.insert(State.Connections, RunService.RenderStepped:Connect(function()
     local nav = State.Nav
     local char = LocalPlayer and LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    local pos = (nav and nav.pos) or (hrp and hrp.Position)
-    pcall(Map3D.ScanCameraViewport, nav and nav.boat, pos)
+    pcall(Map3D.ScanCameraViewport, nav and nav.boat, (nav and nav.pos) or (hrp and hrp.Position))
     pcall(Map3D.Render)
 end))
 
@@ -2338,5 +2347,4 @@ getgenv().PolarSeaMap3D = Map3D
 getgenv()._PolarSeaMap3DCleanup = Map3D.Cleanup
 local Polar = getgenv().Polar
 if Polar then Polar.SeaMap3D = Map3D end
-
 return Map3D
