@@ -2828,19 +2828,17 @@ function Hazards.Nav.MeasureGapWidth(midPos, dirX, dirZ, maxProbe, rayParams, sn
     return nil, false, false
 end
 
-function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, profile, snap, rayParams, boxWidth, extraMargin, seaLevel, currentLift, openBiasSide)
-    local lookahead = profile.lookahead
-    -- Keep harbor sweeps nimble while open-sea lookahead reaches up to 1,850st
-    if snap.toShore and snap.toShore < 320 then
+function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, profile, snap, rayParams, boxWidth, extraMargin, seaLevel, currentLift, openBiasSide, maxLookOverride)
+    local lookahead = maxLookOverride or profile.lookahead
+    -- Keep harbor sweeps nimble while open-sea lookahead reaches up to 2,600st
+    if not maxLookOverride and snap.toShore and snap.toShore < 320 then
         lookahead = math.min(lookahead, 680)
     end
-    local segs = (lookahead >= 1100) and 6 or ((lookahead >= 650) and 5 or 4)
+    local segs = (lookahead >= 1100) and 6 or ((lookahead >= 520) and 5 or 3)
     local segLen = lookahead / segs
     local turnR = math.max(profile.turnRadius, 36)
     local kappa = (steerCmd * 0.92) / turnR
-    local dTheta = math.clamp(kappa * segLen, -0.58, 0.58)
-    local halfCos, halfSin = math.cos(dTheta * 0.5), math.sin(dTheta * 0.5)
-    local cosT, sinT = math.cos(dTheta), math.sin(dTheta)
+    local baseDTheta = math.clamp(kappa * segLen, -0.52, 0.52)
 
     -- Anchor hull sweep using bowOffset so giant ships (PirateGrandBrigade) never underestimate bow reach
     local bowShift = math.max(profile.centerFwd or 0, 0) * 0.55
@@ -2852,10 +2850,30 @@ function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, p
     local freeDist = lookahead
     local hazCost = 0
     local hitInfo = nil
+    -- Cap total simulated turn so long lookaheads don't simulate a fake 200-deg U-turn back into passed rocks!
+    -- Instead: turn smoothly until aligned with target (or max 82 deg), then sail STRAIGHT down the heading!
+    local remTurn = math.rad(82)
 
     for i = 1, segs do
-        -- Midpoint-heading integration (2x more accurate circular arc than Euler)
         local rx, rz = -fz, fx
+        local segTheta = baseDTheta
+        if math.abs(segTheta) > 0.001 then
+            local wantSide = targetX * rx + targetZ * rz
+            local wantFwd = targetX * fx + targetZ * fz
+            -- If turning toward target and almost aligned, straighten out onto target!
+            if (segTheta * wantSide) > 0 and wantFwd > 0.94 then
+                local remAng = math.atan2(wantSide, wantFwd)
+                if math.abs(remAng) < math.abs(segTheta) then
+                    segTheta = remAng
+                end
+            end
+            if math.abs(segTheta) > remTurn then
+                segTheta = (segTheta >= 0) and remTurn or -remTurn
+            end
+            remTurn = math.max(remTurn - math.abs(segTheta), 0)
+        end
+        local halfCos, halfSin = math.cos(segTheta * 0.5), math.sin(segTheta * 0.5)
+        local cosT, sinT = math.cos(segTheta), math.sin(segTheta)
         local mx = fx * halfCos + rx * halfSin
         local mz = fz * halfCos + rz * halfSin
         local nfx = fx * cosT + rx * sinT
@@ -3322,7 +3340,8 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
     end
 
     -- Pass 1: Pure-Pursuit fidelity check FIRST (strictly clearing Sim.Steering INPUT_THRESHOLD=0.50!)
-    -- If the direct arc straight along the drawn A*/Direct ribbon is safe, FOLLOW IT 1:1!
+    -- State.Route is ALREADY verified against all 600+ reefs/OBBs/Layout.push, so we only verify
+    -- an immediate short turning-arc clearance (340-440st) instead of spinning 2,600st into rocks!
     local prefWidth = profile.width + effMargin * 2
     local minSafe = profile.stopDist + profile.length * 0.45
     local liveYawRate = (tel and tonumber(tel.steer)) or 0
@@ -3334,10 +3353,14 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         local pSide = targetX * rx + targetZ * rz
         local pFwd = targetX * lx + targetZ * lz
         local angErr = math.atan2(pSide, pFwd)
-        local rawSteer = (math.abs(angErr) >= 0.55) and ((angErr >= 0) and 1 or -1) or math.clamp(angErr * 1.65, -1, 1)
+        local rawSteer = (math.abs(angErr) >= 0.48) and ((angErr >= 0) and 1 or -1) or math.clamp(angErr * 1.85, -1, 1)
         local directSteer = Hazards.Nav.QuantizeSteerInput(rawSteer, liveYawRate, hasFixedTR)
-        local directEv = Hazards.Nav.EvaluateArc(directSteer, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, prefWidth, effMargin, seaLevel, currentLift, 0)
-        if directEv.freeDist >= math.max(minSafe, 240) and directEv.hazCost < 0.95 then
+        local shortLook = math.clamp(profile.stopDist + profile.length * 1.35, 320, 480)
+        local directEv = Hazards.Nav.EvaluateArc(directSteer, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, profile.width + 16, math.min(effMargin, 10), seaLevel, currentLift, 0, shortLook)
+        if directEv.freeDist >= math.min(shortLook * 0.72, math.max(minSafe * 0.85, 190)) then
+            -- Re-scale freeDist/freeRatio to full lookahead when immediate ribbon turn is clear!
+            directEv.freeDist = math.max(directEv.freeDist, profile.lookahead * 0.88)
+            directEv.freeRatio = math.max(directEv.freeRatio, 0.92)
             best = directEv
             followingRibbon = true
         end
