@@ -1932,12 +1932,17 @@ function Hazards.Nav.PickHarborExit(pos, lx, lz, profile, snap, seaLevel, rayPar
         local bHit = Hazards.Nav.SweepSegment(o, vec, scanW, math.min(profile.sweepHeight, 26), rayParams)
         local boxClr = bHit and (bHit.dist + 18) or (maxScan + 18)
         local endTS = curTS
+        local endDanger = 0
         if sm and type(sm.toShore) == "function" then
             local checkD = math.min(math.max(boxClr, rayClr * 0.8), maxScan)
             local okTS, ts = pcall(sm.toShore, pos.X + dx * checkD, pos.Z + dz * checkD)
             if okTS and type(ts) == "number" and ts == ts then endTS = ts end
         end
-        return boxClr, rayClr, endTS
+        if sm and type(sm.level) == "function" and Config.HeadingMode == "Auto Danger Zone" then
+            local okL, lv = pcall(sm.level, pos.X + dx * 4500, pos.Z + dz * 4500)
+            if okL and type(lv) == "number" and lv == lv then endDanger = math.clamp(lv, 0, 6) end
+        end
+        return boxClr, rayClr, endTS, endDanger
     end
 
     -- 1. Keep latched bay exit if still clearly open (prevents flip-flopping between docks!)
@@ -1948,14 +1953,14 @@ function Hazards.Nav.PickHarborExit(pos, lx, lz, profile, snap, seaLevel, rayPar
         end
     end
 
-    -- 2. Scan 12 directions relative to bow: prefer staying straight out the current bay!
+    -- 2. Scan 12 directions relative to bow: prefer open bow channel & real Danger Sea!
     local bestScore, bestDX, bestDZ = -math.huge, lx, lz
     for ang = -150, 180, 30 do
         local rad = math.rad(ang)
         local ca, sa = math.cos(rad), math.sin(rad)
         local dx = lx * ca + (-lz) * sa
         local dz = lz * ca + lx * sa
-        local bClr, rClr, endTS = measureDir(dx, dz)
+        local bClr, rClr, endTS, endDanger = measureDir(dx, dz)
         local tsGain = math.clamp(endTS - curTS, -500, 1500)
         local bowAlign = ca -- +1 straight ahead off bow, -1 straight behind
         local forwardBayBonus = 0
@@ -1964,7 +1969,9 @@ function Hazards.Nav.PickHarborExit(pos, lx, lz, profile, snap, seaLevel, rayPar
         elseif math.abs(ang) <= 60 and bClr >= 550 and tsGain > 150 then
             forwardBayBonus = 650
         end
-        local score = bClr * 1.15 + rClr * 0.45 + tsGain * 0.45 + bowAlign * 420 + forwardBayBonus
+        -- Strongly prefer bay channels that lead out into real Danger Ocean (e.g. West/SW behind Tiki)
+        local dangerBonus = (bClr >= 400 or rClr >= 600) and (endDanger * 950) or 0
+        local score = bClr * 1.15 + rClr * 0.45 + tsGain * 0.45 + bowAlign * 420 + forwardBayBonus + dangerBonus
         if score > bestScore then
             bestScore = score
             bestDX, bestDZ = dx, dz
@@ -2623,7 +2630,15 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
                 local rR = workspace:Raycast(Vector3.new(pos.X, seaLevel + 10, pos.Z), Vector3.new(-lz * 220, 0, lx * 220), rayParams)
                 local dL = rL and rL.Distance or 220
                 local dR = rR and rR.Distance or 220
-                nav.ReverseSteer = (dL >= dR) and 1 or -1
+                -- Verified in Sim.stepDriven: yaw = yaw - v11 * (|speed| / v21) * DT
+                -- So steer=+1 turns RIGHT (clockwise) even when reversing! (Legacy VehicleSeat inverts.)
+                local bu = Boat.GetBoatUtil()
+                local isServerBoat = (bu and type(bu.isServerBoat) == "function" and bu.isServerBoat(boat)) or (boat:GetAttribute("ServerSim") == true)
+                if isServerBoat then
+                    nav.ReverseSteer = (dR >= dL) and 1 or -1
+                else
+                    nav.ReverseSteer = (dL >= dR) and 1 or -1
+                end
                 nav.ReverseUntil = now + 1.65
             end
         end
@@ -2757,7 +2772,17 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
             local rR = workspace:Raycast(Vector3.new(pos.X, seaLevel + 10, pos.Z), Vector3.new(-lz * 200, 0, lx * 200), rayParams)
             local dL = rL and rL.Distance or 200
             local dR = rR and rR.Distance or 200
-            nav.ReverseSteer = (dL >= dR) and 1 or -1
+            -- Verified in Sim.stepDriven: steer=+1 turns RIGHT even in reverse on ServerSim boats!
+            local bu = Boat.GetBoatUtil()
+            local isServerBoat = (bu and type(bu.isServerBoat) == "function" and bu.isServerBoat(boat)) or (boat:GetAttribute("ServerSim") == true)
+            if exitingHarbor and math.abs(dR - dL) <= 25 then
+                local sideDot = targetX * (-lz) + targetZ * lx
+                nav.ReverseSteer = isServerBoat and ((sideDot >= 0) and 1 or -1) or ((sideDot >= 0) and -1 or 1)
+            elseif isServerBoat then
+                nav.ReverseSteer = (dR >= dL) and 1 or -1
+            else
+                nav.ReverseSteer = (dL >= dR) and 1 or -1
+            end
             nav.ReverseUntil = now + 1.15
         elseif best.freeDist > (profile.stopDist + profile.length * 0.90) then
             nav.ReverseUntil = 0
