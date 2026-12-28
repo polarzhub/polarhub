@@ -620,6 +620,35 @@ local function ensureOwnBoatClone(boat, wm)
     return clone
 end
 
+local function showPart(p, wm)
+    if p and p.Parent ~= wm then
+        p.Parent = wm
+    end
+end
+
+local function hidePart(p)
+    if p and p.Parent ~= nil then
+        p.Parent = nil
+        if State.PoolMeta then State.PoolMeta[p] = nil end
+    end
+end
+
+local function pivotModelIfChanged(model, targetCF)
+    if not model then return end
+    local meta = State.ModelPivotMeta
+    local prev = meta[model]
+    if prev then
+        local dp = prev.Position - targetCF.Position
+        if (dp.X * dp.X + dp.Y * dp.Y + dp.Z * dp.Z) < 0.0064
+            and prev.LookVector:Dot(targetCF.LookVector) > 0.9998
+            and prev.UpVector:Dot(targetCF.UpVector) > 0.9998 then
+            return
+        end
+    end
+    meta[model] = targetCF
+    model:PivotTo(targetCF)
+end
+
 local function updateModelPool(srcList, poolMap, cap, ox, oy, oz, wm, prefix)
     local seen = {}
     for i = 1, math.min(cap, #srcList) do
@@ -697,35 +726,6 @@ local scratchKeptRocks = {}
 local scratchSeenMap = {}
 local scratchWorldCands = {}
 local scratchRockCands = {}
-
-local function showPart(p, wm)
-    if p and p.Parent ~= wm then
-        p.Parent = wm
-    end
-end
-
-local function hidePart(p)
-    if p and p.Parent ~= nil then
-        p.Parent = nil
-        if State.PoolMeta then State.PoolMeta[p] = nil end
-    end
-end
-
-local function pivotModelIfChanged(model, targetCF)
-    if not model then return end
-    local meta = State.ModelPivotMeta
-    local prev = meta[model]
-    if prev then
-        local dp = prev.Position - targetCF.Position
-        if (dp.X * dp.X + dp.Y * dp.Y + dp.Z * dp.Z) < 0.0064
-            and prev.LookVector:Dot(targetCF.LookVector) > 0.9998
-            and prev.UpVector:Dot(targetCF.UpVector) > 0.9998 then
-            return
-        end
-    end
-    meta[model] = targetCF
-    model:PivotTo(targetCF)
-end
 
 local function insertMapPart(p, rf)
     if not shouldCloneWorldPart(p, rf) then return end
