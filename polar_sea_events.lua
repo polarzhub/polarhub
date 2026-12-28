@@ -147,6 +147,8 @@ local Config = {
     NavAvoidShips = true,
     NavFlightDodge = true,
     NavAutoReverse = true,
+    Map3DUseAStar = true,
+    Map3DCamScan = true,
     NavMargin = 24,
     WalkOnWater = false,
 
@@ -1647,6 +1649,41 @@ function Hazards.Nav.GetSimSteering()
     end)
 end
 
+-- Lazy loader for Polar 3D Tactical Maritime Map & Spatial Index (polar_sea_map3d.lua)
+function Hazards.Nav.GetMap3D()
+    local existing = getgenv().PolarSeaMap3D or (Polar and Polar.SeaMap3D)
+    if existing and type(existing.Render) == "function" then
+        return existing
+    end
+    if State.Nav._map3dLoading then return nil end
+    State.Nav._map3dLoading = true
+    local loaded = nil
+    if type(getgenv().PolarLoadScript) == "function" then
+        local ok, res = getgenv().PolarLoadScript("polar_sea_map3d.lua")
+        if ok then loaded = res or getgenv().PolarSeaMap3D end
+    end
+    if not loaded and not getgenv().PolarForceRemote and isfile and readfile then
+        pcall(function()
+            if isfile("polar_sea_map3d.lua") then
+                loaded = loadstring(readfile("polar_sea_map3d.lua"))()
+            end
+        end)
+    end
+    if not loaded then
+        pcall(function()
+            local base = getgenv().PolarBaseURL or "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/"
+            local buster = getgenv().PolarCacheBuster or ("?t=" .. tostring(os.time()))
+            loaded = loadstring(game:HttpGet(base .. "polar_sea_map3d.lua" .. buster))()
+        end)
+    end
+    if loaded then
+        Polar.SeaMap3D = loaded
+        getgenv().PolarSeaMap3D = loaded
+    end
+    State.Nav._map3dLoading = false
+    return loaded
+end
+
 function Hazards.Nav.FmtMeters(studs)
     local scl = Util.SafeRequire("SeaChartLogic", function()
         return require(ReplicatedStorage.React.Components.SeaChart.Logic)
@@ -2548,6 +2585,17 @@ function Hazards.Nav.ScorePointSoftCost(px, pz, snap, profile, extraMargin, star
         end
     end
 
+    -- Live 3D camera-frustum scanned obstacles (unlisted rocks, islands, Lairs, shipwrecks)
+    if Config.Map3DCamScan then
+        local m3d = getgenv().PolarSeaMap3D
+        if m3d and type(m3d.QueryCamObstacleCost) == "function" then
+            local cCost, cBlk, cMin = m3d.QueryCamObstacleCost(px, pz, hw, extraMargin)
+            cost = cost + cCost
+            if cBlk then hardBlock = true end
+            if cMin and cMin < minObb then minObb = cMin end
+        end
+    end
+
     return cost, hardBlock, minObb
 end
 
@@ -2899,6 +2947,36 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
 
     local snap = Hazards.Nav.SnapshotObstacles(boat, pos, profile.lookahead, profile)
     local exitingHarbor = false
+    local m3d = (Config.Map3DCamScan or Config.Map3DUseAStar) and (getgenv().PolarSeaMap3D or Hazards.Nav.GetMap3D()) or getgenv().PolarSeaMap3D
+    if m3d and Config.Map3DCamScan and type(m3d.ScanCameraViewport) == "function" then
+        pcall(m3d.ScanCameraViewport, boat, pos)
+    end
+    local function pushMap3D(statusTxt)
+        if m3d and type(m3d.UpdateNavState) == "function" then
+            local dangerLv = 0
+            if snap.seaMap and type(snap.seaMap.level) == "function" then
+                local okL, lv = pcall(snap.seaMap.level, pos.X, pos.Z)
+                if okL and type(lv) == "number" then dangerLv = lv end
+            end
+            m3d.UpdateNavState({
+                at = now,
+                boat = boat,
+                pos = pos,
+                lx = lx,
+                lz = lz,
+                profile = profile,
+                snap = snap,
+                harborPath = nav.HarborPath,
+                seaLevel = seaLevel,
+                speed = (tel and tonumber(tel.speed)) or 0,
+                margin = extraMargin,
+                targetX = targetX,
+                targetZ = targetZ,
+                dangerLv = dangerLv,
+                status = statusTxt or nav.StatusText or "Libre",
+            })
+        end
+    end
 
     -- SeaFalls rim override
     if snap.fallsZone ~= "Safe" then
@@ -2921,6 +2999,14 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
 
     local tm = math.sqrt(targetX * targetX + targetZ * targetZ)
     if tm > 0.001 then targetX, targetZ = targetX / tm, targetZ / tm else targetX, targetZ = lx, lz end
+
+    -- Open-sea A* tactical routing (fuses SeaFormations + live camera-scanned obstacles!)
+    if Config.Map3DUseAStar and not exitingHarbor and snap.fallsZone == "Safe" and m3d and type(m3d.PlanRoute) == "function" then
+        local okR, rx, rz = pcall(m3d.PlanRoute, pos, targetX, targetZ, profile, snap, extraMargin, { includeCam = Config.Map3DCamScan })
+        if okR and rx and rz then
+            targetX, targetZ = rx, rz
+        end
+    end
 
     -- Real-time stuck detector (only triggers while actually commanding forward throttle)
     if nav.LastThrottle > 0.35 then
@@ -2970,6 +3056,7 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         nav.LastGapDist = nil
         nav.LastThrottle = 1
         nav.LastMode = "Direct"
+        pushMap3D("Directo")
         return {
             throttle = 1,
             steer = steer,
@@ -3113,6 +3200,7 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
                 nav.LastMode = "Pivot"
                 nav.LastFreeDist = best.freeDist
                 nav.StatusText = "Pivote salida"
+                pushMap3D("Pivote salida")
                 return {
                     throttle = 0.55,
                     steer = nav.ReverseSteer,
@@ -3135,6 +3223,7 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
             nav.LastFreeDist = best.freeDist
             nav.LastGapDist = best.gap
             nav.StatusText = "Reversa"
+            pushMap3D("Reversa")
             return {
                 throttle = -0.65,
                 steer = nav.ReverseSteer,
@@ -3211,6 +3300,7 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
     nav.LastFreeDist = best.freeDist
     nav.LastGapDist = best.gap
     nav.StatusText = status
+    pushMap3D(status)
 
     return {
         throttle = throttle,
@@ -7505,6 +7595,9 @@ end
 
 getgenv()._PolarSeaEventsCleanup = function()
     FullStopAll()
+    if type(getgenv()._PolarSeaMap3DCleanup) == "function" then
+        pcall(getgenv()._PolarSeaMap3DCleanup)
+    end
     for _, conn in ipairs(State.Connections) do
         pcall(function() conn:Disconnect() end)
     end
@@ -8162,17 +8255,30 @@ local function BuildUI()
         ["Otros Barcos"] = "NavAvoidShips",
         ["Vuelo Sentinel"] = "NavFlightDodge",
         ["Reversa Auto"] = "NavAutoReverse",
+        ["Rutas A* 3D"] = "Map3DUseAStar",
+        ["Escan Camara 3D"] = "Map3DCamScan",
     }
     local navOptDef = {}
     for lbl, cfgK in pairs(navOptMap) do navOptDef[lbl] = Config[cfgK] == true end
     SecBoat:AddDropdown({
         Name = "Capas Evasion",
         Multi = true,
-        Options = { "Rocas y Muros", "Islas y Costa", "Olas y Clima", "SeaFalls (Borde)", "Otros Barcos", "Vuelo Sentinel", "Reversa Auto" },
+        Options = { "Rocas y Muros", "Islas y Costa", "Olas y Clima", "SeaFalls (Borde)", "Otros Barcos", "Vuelo Sentinel", "Reversa Auto", "Rutas A* 3D", "Escan Camara 3D" },
         Default = navOptDef,
         Callback = function(sel)
             for lbl, cfgK in pairs(navOptMap) do Config[cfgK] = sel[lbl] == true end
             if not Config.NavFlightDodge then State.Nav.FlightActive = false end
+        end,
+    })
+    SecBoat:AddButton({
+        Name = "Abrir / Cerrar Mapa 3D",
+        Callback = function()
+            local m3d = Hazards.Nav.GetMap3D()
+            if m3d and type(m3d.Toggle) == "function" then
+                m3d.Toggle()
+            else
+                Util.Notify("Mapa 3D", "No se pudo cargar polar_sea_map3d.lua", 4)
+            end
         end,
     })
     SecBoat:AddSlider({
