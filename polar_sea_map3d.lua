@@ -1073,19 +1073,23 @@ local function findNavigableGaps(pos, goalDirX, goalDirZ, profile, snap)
                 local ux, uz = vx / cDist, vz / cDist
                 local nx, nz = -uz, ux
                 local align = math.abs(nx * goalDirX + nz * goalDirZ)
-                if align >= 0.45 then
+                if align >= 0.55 then
                     local mx = a.x + ux * (a.r + gap * 0.5)
                     local mz = a.z + uz * (a.r + gap * 0.5)
-                    local dBoat = math.sqrt((mx - px)^2 + (mz - pz)^2)
-                    if dBoat >= 60 and dBoat <= 2400 then
+                    local gx, gz = mx - px, mz - pz
+                    local dBoat = math.sqrt(gx * gx + gz * gz)
+                    -- STRICT FORWARD CONE: gap itself MUST lie within +/-44 deg in front of goalDir!
+                    -- (Prevents picking random gaps 141 deg behind the boat or pulling back to lower danger!)
+                    local fwdDot = (dBoat > 1) and ((gx / dBoat) * goalDirX + (gz / dBoat) * goalDirZ) or -1
+                    if dBoat >= 80 and dBoat <= 2100 and fwdDot >= 0.72 then
                         if (nx * goalDirX + nz * goalDirZ) < 0 then nx, nz = -nx, -nz end
                         if Map3D.CheckHullClear(mx, mz, math.atan2(-nx, -nz), profile, 4) then
                             gates[#gates + 1] = {
                                 x = mx, z = mz,
                                 ax = a.x + ux * a.r, az = a.z + uz * a.r,
                                 bx = b.x - ux * b.r, bz = b.z - uz * b.r,
-                                nx = nx, nz = nz, width = gap, dist = dBoat,
-                                score = align * 120 + math.min(gap, 200) * 0.4 - dBoat * 0.04 + ((a.big or b.big) and 55 or 0),
+                                nx = nx, nz = nz, width = gap, dist = dBoat, fwdDot = fwdDot,
+                                score = fwdDot * 160 + align * 90 + math.min(gap, 200) * 0.35 - dBoat * 0.045 + ((a.big or b.big) and 45 or 0),
                             }
                         end
                     end
@@ -1342,10 +1346,40 @@ local function runAStar(sx, sz, goalDirX, goalDirZ, targetDist, profile, snap, e
     return smooth, totalDist, reached, expanded, totalDist / straight
 end
 
+-- True Pure-Pursuit point sampler along the active polyline route
+local function samplePurePursuit(pos, path, lookDist)
+    if not path or #path < 2 then return nil, nil end
+    local px, pz = pos.X, pos.Z
+    local accum = 0
+    for i = 2, #path do
+        local a, b = path[i - 1], path[i]
+        local sx, sz = (i == 2) and px or a.x, (i == 2) and pz or a.z
+        local dx, dz = b.x - sx, b.z - sz
+        local segLen = math.sqrt(dx * dx + dz * dz)
+        if segLen > 1 then
+            if accum + segLen >= lookDist then
+                local rem = math.max(lookDist - accum, 0)
+                local t = math.clamp(rem / segLen, 0, 1)
+                local tx, tz = sx + dx * t, sz + dz * t
+                local ox, oz = tx - px, tz - pz
+                local od = math.sqrt(ox * ox + oz * oz)
+                if od > 1 then return ox / od, oz / od end
+            end
+            accum = accum + segLen
+        end
+    end
+    local last = path[#path]
+    local dx, dz = last.x - px, last.z - pz
+    local d = math.sqrt(dx * dx + dz * dz)
+    if d > 1 then return dx / d, dz / d end
+    return nil, nil
+end
+
 function Map3D.PlanRoute(startPos, goalDirX, goalDirZ, profile, snap, extraMargin, opts)
     opts = type(opts) == "table" and opts or {}
     local now = os.clock()
     local includeCam = (opts.includeCam ~= false)
+    local lookDist = math.clamp((tonumber(opts.speed) or 145) * 1.45, 160, 420)
 
     -- Override heading with active clicked Waypoint if present!
     local targetDist = nil
@@ -1364,13 +1398,9 @@ function Map3D.PlanRoute(startPos, goalDirX, goalDirZ, profile, snap, extraMargi
     if dm > 0.001 then goalDirX, goalDirZ = goalDirX / dm, goalDirZ / dm else goalDirX, goalDirZ = 0, -1 end
 
     local dot = goalDirX * State.LastTargetDirX + goalDirZ * State.LastTargetDirZ
-    if not opts.force and goalKey == State.LastGoalKey and (now - State.RouteAt) < ASTAR_REPLAN_SEC and dot > 0.95 and #State.Route >= 2 then
-        for i = 2, #State.Route do
-            local wp = State.Route[i]
-            local dx, dz = wp.x - startPos.X, wp.z - startPos.Z
-            local d = math.sqrt(dx * dx + dz * dz)
-            if d >= 100 then return dx / d, dz / d, State.Route end
-        end
+    if not opts.force and goalKey == State.LastGoalKey and (now - State.RouteAt) < ASTAR_REPLAN_SEC and dot > 0.96 and #State.Route >= 2 then
+        local rx, rz = samplePurePursuit(startPos, State.Route, lookDist)
+        if rx and rz then return rx, rz, State.Route end
         return goalDirX, goalDirZ, State.Route
     end
 
@@ -1378,13 +1408,37 @@ function Map3D.PlanRoute(startPos, goalDirX, goalDirZ, profile, snap, extraMargi
     State.RouteAt = now
     State.LastTargetDirX, State.LastTargetDirZ, State.LastGoalKey = goalDirX, goalDirZ, goalKey
 
+    -- Always compute forward-cone gap gates for visual display
     local gates = findNavigableGaps(startPos, goalDirX, goalDirZ, profile, snap)
+
+    -- FAST STRAIGHT-LINE FIRST: if the direct corridor ahead is completely clear,
+    -- NEVER detour sideways toward random rock gaps!
+    local checkLen = math.min(targetDist or 1850, 1850)
+    local endX, endZ = startPos.X + goalDirX * checkLen, startPos.Z + goalDirZ * checkLen
+    if hasLOS(startPos.X, startPos.Z, endX, endZ, profile, snap, extraMargin, includeCam, false) then
+        local straightPath = {
+            { x = startPos.X, z = startPos.Z },
+            { x = startPos.X + goalDirX * (checkLen * 0.5), z = startPos.Z + goalDirZ * (checkLen * 0.5) },
+            { x = endX, z = endZ },
+        }
+        State.Route = straightPath
+        State.RouteMode = "Direct"
+        State.RouteDist = targetDist or checkLen
+        State.RouteBlocked = false
+        State.RouteNodesVisited = 0
+        State.RouteComputeMs = (os.clock() - t0) * 1000
+        return goalDirX, goalDirZ, straightPath
+    end
+
+    -- Straight path IS blocked -> run Pass 1 (Wide A*)
     local p1, d1, ok1, exp1, detour1 = runAStar(startPos.X, startPos.Z, goalDirX, goalDirZ, targetDist, profile, snap, extraMargin, includeCam, ASTAR_WIDE_STEP, ASTAR_WIDE_HALF, ASTAR_WIDE_EXPAND, false)
     local bestPath, bestDist, bestOk, bestExp, mode = p1, d1, ok1, exp1, "Wide"
 
-    if (not ok1) or detour1 > 1.24 or (#gates > 0 and gates[1].dist < 1400) then
+    -- Only run Pass 2 (Gap-Threading A*) if Pass 1 is blocked or sharply detoured
+    -- AND only aim through a forward-cone gate (fwdDot >= 0.72)!
+    if (not ok1) or detour1 > 1.26 then
         local gDirX, gDirZ = goalDirX, goalDirZ
-        if #gates > 0 and gates[1].dist < 1300 then
+        if #gates > 0 and gates[1].dist < 1400 and (gates[1].fwdDot or 0) >= 0.72 then
             local g = gates[1]
             local tx, tz = g.x - startPos.X, g.z - startPos.Z
             local gm = math.sqrt(tx * tx + tz * tz)
@@ -1411,12 +1465,8 @@ function Map3D.PlanRoute(startPos, goalDirX, goalDirZ, profile, snap, extraMargi
     State.RouteNodesVisited = bestExp
     State.RouteComputeMs = (os.clock() - t0) * 1000
 
-    for i = 2, #bestPath do
-        local wp = bestPath[i]
-        local dx, dz = wp.x - startPos.X, wp.z - startPos.Z
-        local d = math.sqrt(dx * dx + dz * dz)
-        if d >= 100 then return dx / d, dz / d, bestPath end
-    end
+    local rx, rz = samplePurePursuit(startPos, bestPath, lookDist)
+    if rx and rz then return rx, rz, bestPath end
     return goalDirX, goalDirZ, bestPath
 end
 
@@ -1883,9 +1933,9 @@ function Map3D.Render()
     local lm = math.sqrt(lx * lx + lz * lz)
     if lm > 0.001 then lx, lz = lx / lm, lz / lm else lx, lz = 0, -1 end
 
-    -- Compute live route (always respects clicked Waypoint!)
-    if State.Layers.route and ((not nav) or (now - (nav.at or 0)) > 0.7 or State.Waypoint) then
-        pcall(Map3D.PlanRoute, pos, lx, lz, live.profile, snap, 22, { includeCam = true })
+    -- SINGLE SOURCE OF TRUTH: while AutoSail is driving, NEVER overwrite State.Route from Render()!
+    if State.Layers.route and ((not nav) or (now - (nav.at or 0)) > 1.2) then
+        pcall(Map3D.PlanRoute, pos, lx, lz, live.profile, snap, 22, { includeCam = true, speed = live.speed })
     end
 
     local pools, dyn, wm = State.Pools, State.Dynamic, State.WorldModel
@@ -2229,18 +2279,21 @@ function Map3D.Render()
         for i = 2, #route do
             if rSegIdx >= POOL_LIMITS.routeSegs then break end
             local a, b = route[i - 1], route[i]
-            local segCol = dangerRouteColor((a.x + b.x) * 0.5, (a.z + b.z) * 0.5, false, isRev)
+            -- Always anchor segment 1 right at the boat's real live position (0, 30, 0)!
+            local ax = (i == 2) and ox or a.x
+            local az = (i == 2) and oz or a.z
+            local segCol = dangerRouteColor((ax + b.x) * 0.5, (az + b.z) * 0.5, false, isRev)
             rSegIdx = rSegIdx + 1
             local segP = pools.routeSegs[rSegIdx]
             segP.Color = segCol
-            setBeam(segP, a.x - ox, 30, a.z - oz, b.x - ox, 30, b.z - oz, 12.5)
-            local segLen = math.sqrt((b.x - a.x)^2 + (b.z - a.z)^2)
+            setBeam(segP, ax - ox, 30, az - oz, b.x - ox, 30, b.z - oz, 13)
+            local segLen = math.sqrt((b.x - ax)^2 + (b.z - az)^2)
             local nChev = math.clamp(math.floor(segLen / 160), 1, 4)
             for c = 1, nChev do
                 if rChIdx >= POOL_LIMITS.routeChevrons then break end
                 local phase = ((now * 0.95 + c / nChev) % 1)
-                local cx = a.x + (b.x - a.x) * phase - ox
-                local cz = a.z + (b.z - a.z) * phase - oz
+                local cx = ax + (b.x - ax) * phase - ox
+                local cz = az + (b.z - az) * phase - oz
                 rChIdx = rChIdx + 1
                 local chev = pools.routeChevrons[rChIdx]
                 chev.Color = isGap and Color3.fromRGB(0, 255, 240) or segCol:Lerp(Color3.new(1, 1, 1), 0.35)

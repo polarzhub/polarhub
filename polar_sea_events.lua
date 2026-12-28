@@ -3177,10 +3177,12 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
     end
 
     -- Open-sea A* tactical routing (fuses SeaFormations + Layout.reefsIn + Waypoint!)
+    local routeDriven = false
     if Config.Map3DUseAStar and (not exitingHarbor or (m3d and m3d.State and m3d.State.Waypoint)) and snap.fallsZone == "Safe" and m3d and type(m3d.PlanRoute) == "function" then
-        local okR, rx, rz = pcall(m3d.PlanRoute, pos, targetX, targetZ, profile, snap, extraMargin, { includeCam = Config.Map3DCamScan })
+        local okR, rx, rz = pcall(m3d.PlanRoute, pos, targetX, targetZ, profile, snap, extraMargin, { includeCam = Config.Map3DCamScan, speed = profile.speed })
         if okR and rx and rz then
             targetX, targetZ = rx, rz
+            routeDriven = true
         end
     end
 
@@ -3292,23 +3294,39 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         end
     end
 
-    -- Pass 1: real Sim.Collision.footprint hull width + effMargin*2
-    local best = centerEv
+    -- Pass 1: Pure-Pursuit fidelity check FIRST!
+    -- If the direct arc straight along the drawn A*/Direct ribbon is safe, FOLLOW IT 1:1!
     local prefWidth = profile.width + effMargin * 2
-    for _, cand in ipairs(NAV_STEER_CANDIDATES) do
-        if cand ~= 0 then
-            local ev = Hazards.Nav.EvaluateArc(cand, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, prefWidth, effMargin, seaLevel, currentLift, openBiasSide)
-            if ev.score > best.score then
-                best = ev
+    local minSafe = profile.stopDist + profile.length * 0.45
+    local best = centerEv
+    local followingRibbon = false
+    if routeDriven then
+        local rx, rz = -lz, lx
+        local pSide = targetX * rx + targetZ * rz
+        local pFwd = targetX * lx + targetZ * lz
+        local directSteer = (pFwd < -0.15) and ((pSide >= 0) and 1 or -1) or math.clamp(pSide * 2.15, -1, 1)
+        local directEv = Hazards.Nav.EvaluateArc(directSteer, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, prefWidth, effMargin, seaLevel, currentLift, 0)
+        if directEv.freeDist >= math.max(minSafe, 260) and directEv.hazCost < 0.85 then
+            best = directEv
+            followingRibbon = true
+        end
+    end
+
+    if not followingRibbon then
+        for _, cand in ipairs(NAV_STEER_CANDIDATES) do
+            if cand ~= 0 then
+                local ev = Hazards.Nav.EvaluateArc(cand, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, prefWidth, effMargin, seaLevel, currentLift, openBiasSide)
+                if ev.score > best.score then
+                    best = ev
+                end
             end
         end
     end
 
     -- Pass 2: tight channel pass (beam + 6st) for narrow rock gaps & bay exits
     -- Also triggers when Pass 1 wants a sharp sideways turn (>=0.42) instead of going straight out the bay!
-    local minSafe = profile.stopDist + profile.length * 0.45
     local tightMode = false
-    if best.freeDist < minSafe or (centerEv.freeRatio < 0.72 and math.abs(best.steer) >= 0.42) then
+    if (not followingRibbon) and (best.freeDist < minSafe or (centerEv.freeRatio < 0.72 and math.abs(best.steer) >= 0.42)) then
         local tightBest = nil
         local tightWidth = profile.width + 6
         for _, cand in ipairs(NAV_STEER_CANDIDATES) do
