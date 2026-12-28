@@ -10,8 +10,6 @@ local UserInputService = game:GetService("UserInputService")
 
 local CommF = ReplicatedStorage:WaitForChild("Remotes", 5) and ReplicatedStorage.Remotes:WaitForChild("CommF_", 5)
 local NetFolder = ReplicatedStorage:WaitForChild("Modules", 5) and ReplicatedStorage.Modules:WaitForChild("Net", 5)
-local RegisterHit = NetFolder and NetFolder:FindFirstChild("RE/RegisterHit")
-local RegisterAttack = NetFolder and NetFolder:FindFirstChild("RE/RegisterAttack")
 local RequestBonusMoment = NetFolder and NetFolder:FindFirstChild("RF/RequestBonusMomentReplication")
 local RequestSecretStories = NetFolder and NetFolder:FindFirstChild("RF/RequestSecretStories")
 local RequestNextRaidHint = NetFolder and NetFolder:FindFirstChild("RF/RequestNextRaidHint")
@@ -37,6 +35,13 @@ local function SafeBuy(action, arg1, arg2, npcName)
 end
 
 local function Notify(title, text, duration)
+	if Polar and type(Polar.Notify) == "function" then
+		Polar.Notify(title or "Polar Hub", text or "", duration or 4, {
+			fallbackSetCore = true,
+			logPrefix = "[Polar Hub]",
+		})
+		return
+	end
 	pcall(function()
 		local PolarUI = getgenv().PolarUI or (getgenv().Polar and getgenv().Polar.UI)
 		if PolarUI and PolarUI.Notify then
@@ -147,6 +152,9 @@ local function HasItem(itemName)
 end
 
 local function EquipToolByName(toolName)
+ if Polar and type(Polar.EquipTool) == "function" then
+  return Polar.EquipTool(toolName, { exactName = true, waitSec = 0 }) ~= nil
+ end
  local bp = LocalPlayer:FindFirstChild("Backpack")
  local char = LocalPlayer.Character
  if not bp or not char then return false end
@@ -187,14 +195,12 @@ local function ExclusiveTargetLock(targetCF, enemyName, timeoutSecs)
  hrp.CFrame = target.HumanoidRootPart.CFrame * CFrame.new(0, 12, 0)
  end
  
- if RegisterHit and RegisterAttack then
- local p = target:FindFirstChild("HumanoidRootPart") or target:FindFirstChild("Head")
- if p then
- pcall(function()
- RegisterAttack:FireServer(0)
- RegisterHit:FireServer(p, {{target, p}})
- end)
- end
+ local combat = (Polar and Polar.Combat) or getgenv().PolarCombat
+ if combat and type(combat.ExecuteAttack) == "function" then
+  local p = combat:GetValidHitPart(target)
+  if p then
+   combat:ExecuteAttack(target, p, { singleTarget = true, range = 60, delay = 0.12 })
+  end
  end
  else
  if Polar.Teleport and Polar.Teleport.To then

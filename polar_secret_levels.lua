@@ -24,8 +24,6 @@ local Net = ReplicatedStorage:WaitForChild("Modules", 10) and ReplicatedStorage.
 local Remotes = ReplicatedStorage:WaitForChild("Remotes", 10)
 local CommF = Remotes and Remotes:FindFirstChild("CommF_")
 
-local RegisterHit = Net and Net:FindFirstChild("RE/RegisterHit")
-local RegisterAttack = Net and Net:FindFirstChild("RE/RegisterAttack")
 local RequestBonusMoment = Net and Net:FindFirstChild("RF/RequestBonusMomentReplication")
 local RequestNextRaidHint = Net and Net:FindFirstChild("RF/RequestNextRaidHint")
 
@@ -45,6 +43,14 @@ getgenv().PolarSecrets = PolarSecrets
 
 -- ==================== SISTEMA DE NOTIFICACIONES (SIN EMOJIS) ====================
 local function Notify(title, desc, duration)
+    local Polar = getgenv().Polar
+    if Polar and type(Polar.Notify) == "function" then
+        Polar.Notify(title or "Polar Secrets", desc or "", duration or 4, {
+            fallbackSetCore = true,
+            logPrefix = "[Polar Secrets]",
+        })
+        return
+    end
     pcall(function()
         local PolarUI = getgenv().PolarUI or (Polar and Polar.UI)
         if PolarUI and PolarUI.Notify then
@@ -120,6 +126,10 @@ local function DisableNoclip()
 end
 
 local function CancelActiveTween()
+    local Polar = getgenv().Polar
+    if Polar and Polar.Teleport and type(Polar.Teleport.Cancel) == "function" then
+        pcall(function() Polar.Teleport:Cancel() end)
+    end
     if ActiveTween then
         pcall(function() ActiveTween:Cancel() end)
         ActiveTween = nil
@@ -199,7 +209,20 @@ local function SafeTeleport(targetCF, customSpeed)
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not hrp or not hum or hum.Health <= 0 then return false end
 
-    -- Manejar saltos entre dimensiones si es necesario
+    -- Delegar al motor central Polar.Teleport manteniendo velocidad custom, snap 12 y Volcano Cave
+    local Polar = getgenv().Polar
+    if Polar and Polar.Teleport and type(Polar.Teleport.To) == "function" then
+        local ok, res = pcall(function()
+            return Polar.Teleport:To(targetCF, {
+                speed = tonumber(customSpeed),
+                snapDist = 12,
+                handleMagmaCave = true,
+            })
+        end)
+        if ok then return res ~= false end
+    end
+
+    -- Respaldo minimo si Polar.Teleport no esta disponible
     HandleDimensionCrossings(targetCF.Position, hrp)
     hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
     if not hrp then return false end
@@ -296,13 +319,20 @@ local function EnsureBuso()
 end
 
 local function EquipBestMeleeOrWeapon(prefType)
+    prefType = prefType or "Melee"
+    local Polar = getgenv().Polar
+    if Polar and type(Polar.EquipTool) == "function" then
+        return Polar.EquipTool(prefType, {
+            allowAny = (prefType == "Any"),
+            allowAnyFallback = true,
+            waitSec = 0.15,
+        })
+    end
     local bp = LocalPlayer:FindFirstChild("Backpack")
     local char = LocalPlayer.Character
     if not bp or not char then return end
     local hum = char:FindFirstChild("Humanoid")
     if not hum then return end
-
-    prefType = prefType or "Melee"
 
     for _, tool in ipairs(char:GetChildren()) do
         if tool:IsA("Tool") and (tool.ToolTip == prefType or prefType == "Any") then
@@ -336,24 +366,34 @@ local function AttackInstance(targetInstance, duration)
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     if not hrp then return end
 
+    local isTerrainSwing = (targetInstance == workspace.Terrain)
     local targetPart = targetInstance
-    if targetInstance:IsA("Model") then
+    if not isTerrainSwing and targetInstance and targetInstance:IsA("Model") then
         targetPart = targetInstance.PrimaryPart or targetInstance:FindFirstChildWhichIsA("BasePart", true)
     end
-    if not targetPart or not targetPart:IsA("BasePart") then return end
+    if not isTerrainSwing and (not targetPart or not targetPart:IsA("BasePart")) then return end
+
+    local Polar = getgenv().Polar
+    local combat = (Polar and Polar.Combat) or getgenv().PolarCombat
 
     while os.clock() - startTime < duration do
         pcall(function()
-            hrp.CFrame = targetPart.CFrame * CFrame.new(0, 0, 4)
-            if RegisterAttack then
-                RegisterAttack:FireServer(0.3)
-            end
-            if RegisterHit then
-                RegisterHit:FireServer(targetPart, { targetPart })
-            end
-            local tool = char:FindFirstChildOfClass("Tool")
-            if tool then
-                tool:Activate()
+            if isTerrainSwing then
+                local tool = char:FindFirstChildOfClass("Tool")
+                if tool then tool:Activate() end
+            else
+                hrp.CFrame = targetPart.CFrame * CFrame.new(0, 0, 4)
+                if combat and type(combat.ExecuteAttack) == "function" then
+                    combat:ExecuteAttack(targetInstance, targetPart, {
+                        singleTarget = true,
+                        allowDeadOrProp = true,
+                        delay = 0.2,
+                        range = 40,
+                    })
+                else
+                    local tool = char:FindFirstChildOfClass("Tool")
+                    if tool then tool:Activate() end
+                end
             end
         end)
         task.wait(0.2)
@@ -375,13 +415,23 @@ local function KillTarget(enemyModel, timeout)
     EquipBestMeleeOrWeapon("Melee")
     EnsureBuso()
 
+    local Polar = getgenv().Polar
+    local combat = (Polar and Polar.Combat) or getgenv().PolarCombat
+
     while enemyModel.Parent and eHum.Health > 0 and (os.clock() - startTime < timeout) do
         pcall(function()
             hrp.CFrame = eHrp.CFrame * CFrame.new(0, 10, 0) * CFrame.Angles(math.rad(-90), 0, 0)
-            if RegisterAttack then RegisterAttack:FireServer(0.2) end
-            if RegisterHit then RegisterHit:FireServer(eHrp, { eHrp }) end
-            local tool = char:FindFirstChildOfClass("Tool")
-            if tool then tool:Activate() end
+            if combat and type(combat.ExecuteAttack) == "function" then
+                local hitPart = combat:GetValidHitPart(enemyModel) or eHrp
+                combat:ExecuteAttack(enemyModel, hitPart, {
+                    singleTarget = true,
+                    delay = 0.15,
+                    range = 40,
+                })
+            else
+                local tool = char:FindFirstChildOfClass("Tool")
+                if tool then tool:Activate() end
+            end
         end)
         task.wait(0.15)
     end

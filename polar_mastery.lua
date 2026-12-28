@@ -31,20 +31,6 @@ pcall(function()
     if NetModule then Net = require(NetModule) end
 end)
 
-local RegisterHit = nil
-local RegisterAttack = nil
-pcall(function()
-    if Net then
-        RegisterHit = Net:RemoteEvent("RegisterHit", true)
-        RegisterAttack = Net:RemoteEvent("RegisterAttack")
-    end
-end)
-
-local GlobalModule = nil
-pcall(function()
-    GlobalModule = require(ReplicatedStorage:WaitForChild("Global", 5))
-end)
-
 local MouseModule = nil
 pcall(function()
     MouseModule = require(ReplicatedStorage:WaitForChild("Mouse", 5))
@@ -64,14 +50,6 @@ local CombatController = nil
 pcall(function()
     CombatController = require(ReplicatedStorage.Controllers:WaitForChild("CombatController", 5))
 end)
-
-local SendHitsToServer = function(...)
-    if GlobalModule and GlobalModule.SendHitsToServer then
-        GlobalModule.SendHitsToServer(...)
-    elseif RegisterHit and RegisterHit.FireServer then
-        RegisterHit:FireServer(...)
-    end
-end
 
 -- ==============================================================================
 -- POLAR MASTERY TABLE SETUP
@@ -289,7 +267,11 @@ local function restoreHoverCharCollisions()
 end
 
 local function clearHoverInstances()
-    if hoverVelocity and hoverVelocity.Parent then
+    local Polar = getgenv().Polar
+    local combat = (Polar and Polar.Combat) or getgenv().PolarCombat
+    if combat and type(combat.ReleaseHover) == "function" then
+        combat:ReleaseHover("mastery")
+    elseif hoverVelocity and hoverVelocity.Parent then
         pcall(function() hoverVelocity:Destroy() end)
     end
     hoverVelocity = nil
@@ -496,16 +478,17 @@ function PolarMastery:StopAll()
         combat.Enabled = false
     end
 
-    pcall(function()
-        local PolarUI = getgenv().PolarUI or (Polar and Polar.UI)
-        if PolarUI and PolarUI.Notify then
-            PolarUI:Notify({
-                Title = "Polar Hub",
-                Content = "Auto Farm deactivated.",
-                Duration = 2
-            })
-        end
-    end)
+    local Polar = getgenv().Polar
+    if Polar and type(Polar.Notify) == "function" then
+        Polar.Notify("Polar Hub", "Auto Farm deactivated.", 2)
+    else
+        pcall(function()
+            local PolarUI = getgenv().PolarUI or (Polar and Polar.UI)
+            if PolarUI and PolarUI.Notify then
+                PolarUI:Notify({ Title = "Polar Hub", Content = "Auto Farm deactivated.", Duration = 2 })
+            end
+        end)
+    end
 end
 
 -- Inmovilizador continuo de NPCs (solo cuando el cliente tiene network ownership real)
@@ -590,28 +573,35 @@ local function updateHoverEngine()
         return
     end
 
-    -- Ancla BodyVelocity cinematico permanente (reafirma MaxForce cada frame contra MovesetClientRunner)
-    if not hoverVelocity or hoverVelocity.Parent ~= root then
-        if hoverVelocity then pcall(function() hoverVelocity:Destroy() end) end
-        hoverVelocity = Instance.new("BodyVelocity")
-        hoverVelocity.Name = "PolarHoverAnchor"
-        hoverVelocity.Parent = root
+    -- Ancla BodyVelocity unificada (reafirma MaxForce cada frame contra MovesetClientRunner)
+    local combat = (Polar and Polar.Combat) or getgenv().PolarCombat
+    if combat and type(combat.AcquireHover) == "function" then
+        hoverVelocity = combat:AcquireHover(root, { owner = "mastery", preventFallState = true })
+    else
+        if not hoverVelocity or hoverVelocity.Parent ~= root then
+            if hoverVelocity then pcall(function() hoverVelocity:Destroy() end) end
+            hoverVelocity = Instance.new("BodyVelocity")
+            hoverVelocity.Name = "PolarHoverAnchor"
+            hoverVelocity.Parent = root
+        end
+        hoverVelocity.MaxForce = Vector3.new(1e9, 1e9, 1e9)
+        hoverVelocity.Velocity = Vector3.zero
     end
-    hoverVelocity.MaxForce = Vector3.new(1e9, 1e9, 1e9)
-    hoverVelocity.Velocity = Vector3.zero
 
     -- Fijacion directa sin oscilacion
     root.CFrame = PolarMastery.TargetHoverCFrame
     root.AssemblyLinearVelocity = Vector3.zero
     root.AssemblyAngularVelocity = Vector3.zero
 
-    -- Prevenir estados de caida libre generados por herramientas de fruta
-    pcall(function()
-        local st = hum:GetState()
-        if st == Enum.HumanoidStateType.Freefall or st == Enum.HumanoidStateType.FallingDown or st == Enum.HumanoidStateType.Ragdoll then
-            hum:ChangeState(Enum.HumanoidStateType.RunningNoPhysics)
-        end
-    end)
+    -- Prevenir estados de caida libre generados por herramientas de fruta (si no lo aplico AcquireHover)
+    if not (combat and type(combat.AcquireHover) == "function") then
+        pcall(function()
+            local st = hum:GetState()
+            if st == Enum.HumanoidStateType.Freefall or st == Enum.HumanoidStateType.FallingDown or st == Enum.HumanoidStateType.Ragdoll then
+                hum:ChangeState(Enum.HumanoidStateType.RunningNoPhysics)
+            end
+        end)
+    end
 end
 
 -- Limpieza y registro de conexiones seguras para recarga en vivo
@@ -692,6 +682,13 @@ function PolarMastery:GetEquippedTool()
 end
 
 function PolarMastery:EquipWeapon(category)
+    local Polar = getgenv().Polar
+    if Polar and type(Polar.EquipTool) == "function" then
+        return Polar.EquipTool(category, {
+            matchWeaponTypeAttr = true,
+            waitSec = 0.15,
+        })
+    end
     local char = LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not hum then return nil end
@@ -722,13 +719,11 @@ function PolarMastery:EquipWeapon(category)
 end
 
 -- ==============================================================================
--- UNIVERSAL M1 ATTACK (NATIVE COMBAT CONTROLLER + FRUIT M1 + SERVER SYNC)
+-- UNIVERSAL M1 ATTACK (DELEGATED TO POLAR.COMBAT WITH MASTERY-SPECIFIC OPTIONS)
 -- ==============================================================================
-local atkMeleeCached = nil
+local GlobalModule = nil
 pcall(function()
-    if filtergc then
-        atkMeleeCached = filtergc("function", {Name = "attackMelee"}, true)
-    end
+    GlobalModule = require(ReplicatedStorage:WaitForChild("Global", 5))
 end)
 
 function PolarMastery:PerformM1(targetMob, targetRoot)
@@ -739,114 +734,27 @@ function PolarMastery:PerformM1(targetMob, targetRoot)
     if (now - (self.LastM1Time or 0)) < minCooldown then return end
     self.LastM1Time = now
 
-    local char = LocalPlayer.Character
-    if not char then return end
-    local hrp = char:FindFirstChild("HumanoidRootPart")
-    if not hrp then return end
-
     local tool = self:GetEquippedTool()
     if not tool then return end
 
     self:SetAimTarget(targetRoot)
 
-    if GlobalModule then
-        GlobalModule.tapCooldown = 0
-        GlobalModule.busy = nil
-        GlobalModule.castTimer = 0
-    end
-    if atkMeleeCached then
-        pcall(debug.setupvalue, atkMeleeCached, 2, false)
-    end
+    local Polar = getgenv().Polar
+    local combat = (Polar and Polar.Combat) or getgenv().PolarCombat
+    if not combat or type(combat.ExecuteAttack) ~= "function" then return end
 
-    local hitPart = targetMob:FindFirstChild("Head") or targetMob:FindFirstChild("UpperTorso") or targetRoot
-    local hits = {}
-    if (targetRoot.Position - hrp.Position).Magnitude <= 55 then
-        table.insert(hits, {targetMob, hitPart})
-    end
-
-    -- 1. Incluir otros NPCs del cluster activo que realmente esten dentro del alcance cuerpo a cuerpo
-    if self.ActiveClusterMobs then
-        for _, cMob in ipairs(self.ActiveClusterMobs) do
-            if #hits >= 6 then break end
-            if cMob ~= targetMob and cMob:IsA("Model") and cMob.Parent then
-                local cHum = cMob:FindFirstChildOfClass("Humanoid")
-                local cRoot = cMob:FindFirstChild("HumanoidRootPart")
-                if cHum and cHum.Health > 0 and cRoot and (cRoot.Position - hrp.Position).Magnitude <= 55 then
-                    local cPart = cMob:FindFirstChild("Head") or cMob:FindFirstChild("UpperTorso") or cRoot
-                    table.insert(hits, {cMob, cPart})
-                end
-            end
-        end
-    end
-
-    -- 2. Escanear enemigos cercanos si hay menos de 4
-    local enemies = workspace:FindFirstChild("Enemies")
-    if enemies and #hits < 4 then
-        for _, otherMob in ipairs(enemies:GetChildren()) do
-            if #hits >= 6 then break end
-            if otherMob ~= targetMob and otherMob:IsA("Model") then
-                local isAlready = false
-                for _, existing in ipairs(hits) do
-                    if existing[1] == otherMob then isAlready = true break end
-                end
-                if not isAlready then
-                    local oHum = otherMob:FindFirstChildOfClass("Humanoid")
-                    local oRoot = otherMob:FindFirstChild("HumanoidRootPart")
-                    if oHum and oHum.Health > 0 and oRoot then
-                        local d = (oRoot.Position - hrp.Position).Magnitude
-                        if d <= 55 then
-                            local oPart = otherMob:FindFirstChild("Head") or otherMob:FindFirstChild("UpperTorso") or oRoot
-                            table.insert(hits, {otherMob, oPart})
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    if #hits == 0 then return end
-
-    self.AttackCombo = ((self.AttackCombo or 1) % 4) + 1
-    local cd = math.max(delay, 0.12)
-    local combo = self.AttackCombo
-
-    -- Despacho mediante CombatUtil/Global con token de sesion v3 (evitar RegisterHit crudo sin v3)
-    pcall(function()
-        if RegisterAttack then RegisterAttack:FireServer(cd, combo) end
-        if GlobalModule and GlobalModule.SendHitsToServer then
-            GlobalModule.SendHitsToServer(hits[1][2], hits)
-        elseif RegisterHit then
-            RegisterHit:FireServer(hits[1][2], hits)
-        end
-    end)
-
-    -- Activacion nativa del arma / M1 de fruta
-    local isFruit = tool.ToolTip == "Blox Fruit" or tool:GetAttribute("WeaponType") == "Demon Fruit"
-    if isFruit then
-        pcall(function()
-            local mousePos = tool:FindFirstChild("MousePos") or tool:FindFirstChild("Mouse")
-            if mousePos and mousePos:IsA("Vector3Value") then
-                mousePos.Value = hitPart.Position
-            end
-            local remFunc = tool:FindFirstChild("RemoteFunction") or tool:FindFirstChildWhichIsA("RemoteFunction")
-            if remFunc then
-                task.spawn(function()
-                    pcall(function() remFunc:InvokeServer("TAP", nil, hitPart.Position) end)
-                end)
-            end
-            local remEvent = tool:FindFirstChild("RemoteEvent") or tool:FindFirstChildWhichIsA("RemoteEvent")
-            if remEvent then remEvent:FireServer(hitPart.Position) end
-            tool:Activate()
-        end)
-    else
-        pcall(function()
-            if VirtualUser then
-                VirtualUser:CaptureController()
-                VirtualUser:ClickButton1(Vector2.new(0, 0))
-            end
-            tool:Activate()
-        end)
-    end
+    local hitPart = combat:GetValidHitPart(targetMob) or targetRoot
+    combat:ExecuteAttack(targetMob, hitPart, {
+        extraMobs = self.ActiveClusterMobs,
+        requireTargetInRange = true,
+        range = 55,
+        maxAoE = 6,
+        delay = delay,
+        noAim = true,
+        useVirtualUser = true,
+        asyncFruitTap = true,
+        skipFruitCas = true,
+    })
 end
 
 -- ==============================================================================
@@ -1460,10 +1368,14 @@ PolarMastery.IsTraveling = false
         PolarMastery.CurrentTarget = nil
         PolarMastery.CurrentTargetRoot = nil
         PolarMastery.CurrentAimPos = nil
-        if hoverVelocity then
+        local Polar = getgenv().Polar
+        local combat = (Polar and Polar.Combat) or getgenv().PolarCombat
+        if combat and type(combat.ReleaseHover) == "function" then
+            combat:ReleaseHover("mastery")
+        elseif hoverVelocity then
             pcall(function() hoverVelocity:Destroy() end)
-            hoverVelocity = nil
         end
+        hoverVelocity = nil
         return
     end
 

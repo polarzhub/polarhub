@@ -455,6 +455,10 @@ function Util.IsAlive()
 end
 
 function Util.Notify(title, desc, duration)
+    if Polar and type(Polar.Notify) == "function" then
+        Polar.Notify(title, desc, duration or 3)
+        return
+    end
     pcall(function()
         local ui = getgenv().PolarUI or (Polar and Polar.UI)
         if ui and type(ui.Notify) == "function" then
@@ -721,6 +725,13 @@ function Util.EquipWeaponByType(weaponType)
     if not char or not hum then return nil end
 
     local wanted = weaponType or Config.WeaponType or "Melee"
+    if Polar and type(Polar.EquipTool) == "function" then
+        return Polar.EquipTool(wanted, {
+            fallbacks = { "Melee", "Sword" },
+            returnCurrentIfMissing = true,
+            waitSec = 0,
+        })
+    end
     local current = char:FindFirstChildOfClass("Tool")
     if current and current.ToolTip == wanted then
         return current
@@ -746,6 +757,9 @@ function Util.EquipWeaponByType(weaponType)
 end
 
 function Util.EquipToolMatching(predicate)
+    if Polar and type(Polar.EquipTool) == "function" then
+        return Polar.EquipTool(predicate, { waitSec = 0 })
+    end
     local char, _, hum = Util.GetCharacter()
     if not char or not hum then return nil end
     local current = char:FindFirstChildOfClass("Tool")

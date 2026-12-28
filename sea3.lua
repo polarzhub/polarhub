@@ -139,6 +139,12 @@ end
 Polar.Functions = Polar.Functions or {}
 
 local function EquipWeaponLocal()
+    if Polar and type(Polar.EquipTool) == "function" then
+        return Polar.EquipTool({ types = { "Melee", "Sword", "Blox Fruit" }, checkCombatChild = true }, {
+            skipIfAnyEquipped = true,
+            waitSec = 0,
+        })
+    end
     local char = LocalPlayer.Character
     if not char then return end
     local hum = char:FindFirstChildOfClass("Humanoid")
@@ -593,7 +599,11 @@ task.spawn(function()
                                     if Polar.Teleport then Polar.Teleport:To(targetCF) end
                                 end
                                 if chalice and chalice:IsA("Tool") then
-                                    pcall(function() myHum:EquipTool(chalice) end)
+                                    if Polar and type(Polar.EquipTool) == "function" then
+                                        Polar.EquipTool(chalice, { forceTool = chalice, waitSec = 0 })
+                                    else
+                                        pcall(function() myHum:EquipTool(chalice) end)
+                                    end
                                 end
                             end
                         end)
@@ -956,15 +966,19 @@ task.spawn(function()
                             local tHrp = targetNpc.HumanoidRootPart
                             local targetHoverCF = tHrp.CFrame * CFrame.new(0, (Polar.Combat and Polar.Combat.HoverHeight) or 12.5, 0)
 
-                            local hoverBv = hrp:FindFirstChild("Polar_PlayerHover")
-                            if not hoverBv then
-                                hoverBv = Instance.new("BodyVelocity")
-                                hoverBv.Name = "Polar_PlayerHover"
-                                hoverBv.MaxForce = Vector3.new(1e9, 1e9, 1e9)
-                                hoverBv.Velocity = Vector3.zero
-                                hoverBv.Parent = hrp
+                            if Polar.Combat and type(Polar.Combat.AcquireHover) == "function" then
+                                Polar.Combat:AcquireHover(hrp, { owner = "sea3" })
                             else
-                                hoverBv.Velocity = Vector3.zero
+                                local hoverBv = hrp:FindFirstChild("Polar_PlayerHover")
+                                if not hoverBv then
+                                    hoverBv = Instance.new("BodyVelocity")
+                                    hoverBv.Name = "Polar_PlayerHover"
+                                    hoverBv.MaxForce = Vector3.new(1e9, 1e9, 1e9)
+                                    hoverBv.Velocity = Vector3.zero
+                                    hoverBv.Parent = hrp
+                                else
+                                    hoverBv.Velocity = Vector3.zero
+                                end
                             end
 
                             local dist = (hrp.Position - targetHoverCF.Position).Magnitude
@@ -1057,11 +1071,13 @@ function Polar.Functions:AutoPullYama()
             end
         end
 
-        if PolarUI and PolarUI.Notify then
-            local msg = interacted and "Triggered Yama SealedKatana interaction." or "Moved to Yama SealedKatana cavern."
-            if okProg and progRes ~= nil then
-                msg = msg .. " Progress: " .. tostring(progRes)
-            end
+        local msg = interacted and "Triggered Yama SealedKatana interaction." or "Moved to Yama SealedKatana cavern."
+        if okProg and progRes ~= nil then
+            msg = msg .. " Progress: " .. tostring(progRes)
+        end
+        if Polar and type(Polar.Notify) == "function" then
+            Polar.Notify("Polar Hub", msg, 4)
+        elseif PolarUI and PolarUI.Notify then
             PolarUI:Notify({ Title = "Polar Hub", Content = msg, Duration = 4 })
         end
     end)
@@ -1242,7 +1258,9 @@ if TabStatus then
                 LabelSelectedBossInfo:SetTitle(tostring(SelectedStatusBoss))
             end
             UpdatePara(LabelSelectedBossInfo, GetBossStatusCard(SelectedStatusBoss))
-            if PolarUI and PolarUI.Notify then
+            if Polar and type(Polar.Notify) == "function" then
+                Polar.Notify("Polar Hub", "Boss status actualizado", 2)
+            elseif PolarUI and PolarUI.Notify then
                 PolarUI:Notify({ Title = "Polar Hub", Content = "Boss status actualizado", Duration = 2 })
             end
         end
@@ -1253,7 +1271,9 @@ if TabStatus then
         Callback = function()
             local bData = (BS and BS.FindBossData(SelectedStatusBoss)) or Polar.Data.Bosses[1]
             if bData and bData.pos then
-                if PolarUI and PolarUI.Notify then
+                if Polar and type(Polar.Notify) == "function" then
+                    Polar.Notify("Polar Hub", "Teleporting to " .. bData.name .. "...", 3)
+                elseif PolarUI and PolarUI.Notify then
                     PolarUI:Notify({ Title = "Polar Hub", Content = "Teleporting to " .. bData.name .. "...", Duration = 3 })
                 end
                 local destCF = CFrame.new(bData.pos + Vector3.new(0, 15, 0))

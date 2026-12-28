@@ -349,6 +349,179 @@ Polar.Data = Polar.Data or {
  ActiveQuestName = nil,
 }
 
+-- ==================== DISPATCHER COMPARTIDO DE NOTIFICACIONES Y EQUIPADO ====================
+-- Polar.Notify(title, text, duration, opts):
+--   opts.fallbackSetCore (bool): usa StarterGui:SetCore si PolarUI.Notify no existe
+--   opts.alsoSetCore (bool): dispara SetCore ademas de PolarUI.Notify
+--   opts.logPrefix (string): imprime en consola con ese prefijo
+function Polar.Notify(title, text, duration, opts)
+ opts = type(opts) == "table" and opts or {}
+ local t = tostring(title or "Polar Hub")
+ local msg = tostring(text or "")
+ local dur = tonumber(duration) or 4
+ local sentUI = false
+ pcall(function()
+  local ui = getgenv().PolarUI or PolarUI or (Polar and Polar.UI)
+  if ui and type(ui.Notify) == "function" then
+   ui:Notify({
+    Title = t,
+    Content = msg,
+    Duration = dur,
+   })
+   sentUI = true
+  end
+ end)
+ if opts.alsoSetCore or (opts.fallbackSetCore and not sentUI) then
+  pcall(function()
+   game:GetService("StarterGui"):SetCore("SendNotification", {
+    Title = t,
+    Text = msg,
+    Duration = dur,
+   })
+  end)
+ end
+ if opts.logPrefix then
+  print(string.format("%s [%s] %s", tostring(opts.logPrefix), t, msg))
+ end
+ return sentUI
+end
+getgenv().PolarNotify = Polar.Notify
+
+-- Polar.EquipTool(spec, opts):
+--   spec:
+--     - string: ToolTip/WeaponType/Name (con opts.exactName = true solo Name)
+--     - function(tool) -> bool: predicado personalizado
+--     - Instance (Tool): usa ese tool directo
+--     - table: { types = {...}, checkCombatChild = bool, allowAny = bool }
+--   opts:
+--     - forceTool (Tool): equipa esa instancia especifica
+--     - exactName (bool): solo coincide tool.Name == spec
+--     - matchWeaponTypeAttr (bool): tambien acepta tool:GetAttribute("WeaponType") == spec
+--     - allowAny (bool): acepta cualquier Tool
+--     - skipIfAnyEquipped (bool): si ya hay un Tool equipado, lo conserva y retorna
+--     - unequipDifferent (bool): desequipa si el Tool actual no coincide
+--     - exclude (table): mapa { [toolName] = true } de nombres a ignorar
+--     - fallbacks (table): lista de ToolTip de respaldo en orden (ej. { "Melee", "Sword" })
+--     - allowAnyFallback (bool): respaldo final a cualquier Tool del Backpack
+--     - returnCurrentIfMissing (bool): devuelve el Tool equipado si no encuentra coincidencia
+--     - waitSec (number): espera fija tras EquipTool
+--     - waitTimeout (number): espera activa hasta tool.Parent == char
+--     - isAliveFn (function): corta waitTimeout si retorna false
+function Polar.EquipTool(spec, opts)
+ opts = type(opts) == "table" and opts or {}
+ local char = LocalPlayer.Character
+ if not char then return nil end
+ local hum = char:FindFirstChildOfClass("Humanoid")
+ if not hum or hum.Health <= 0 then return nil end
+ local backpack = LocalPlayer:FindFirstChild("Backpack")
+
+ local function isExcluded(tool)
+  return opts.exclude and opts.exclude[tool.Name] == true
+ end
+
+ local function matches(tool)
+  if not tool or not tool:IsA("Tool") or isExcluded(tool) then return false end
+  if opts.forceTool then return tool == opts.forceTool end
+  if opts.allowAny then return true end
+  local st = type(spec)
+  if st == "function" then
+   local ok, res = pcall(spec, tool)
+   return ok and res == true
+  elseif st == "userdata" or st == "Instance" then
+   return tool == spec
+  elseif st == "table" then
+   if spec.allowAny then return true end
+   if spec.checkCombatChild and tool:FindFirstChild("Combat") then return true end
+   if spec.types then
+    for _, tt in ipairs(spec.types) do
+     if tool.ToolTip == tt or tool:GetAttribute("WeaponType") == tt then
+      return true
+     end
+    end
+   end
+   return false
+  elseif st == "string" then
+   if opts.exactName then
+    return tool.Name == spec
+   end
+   if spec == "Any" then return true end
+   if spec == "Blox Fruit" then
+    return tool.ToolTip == "Blox Fruit"
+   end
+   if tool.ToolTip == spec then return true end
+   if opts.matchWeaponTypeAttr and (tool.Name == spec or tool:GetAttribute("WeaponType") == spec) then
+    return true
+   end
+   return false
+  end
+  return false
+ end
+
+ local function doEquip(tool)
+  if not tool then return nil end
+  if tool.Parent ~= char then
+   pcall(function() hum:EquipTool(tool) end)
+   if opts.waitTimeout and opts.waitTimeout > 0 then
+    local t0 = os.clock()
+    while tool.Parent ~= char and (os.clock() - t0) < opts.waitTimeout do
+     if opts.isAliveFn and not opts.isAliveFn() then break end
+     task.wait(0.05)
+    end
+   elseif opts.waitSec and opts.waitSec > 0 then
+    task.wait(opts.waitSec)
+   end
+  end
+  return tool
+ end
+
+ local current = char:FindFirstChildOfClass("Tool")
+ if opts.skipIfAnyEquipped and current then
+  return current
+ end
+
+ if opts.forceTool and opts.forceTool:IsA("Tool") then
+  return doEquip(opts.forceTool)
+ end
+
+ if current then
+  if matches(current) then
+   return current
+  elseif opts.unequipDifferent then
+   pcall(function() hum:UnequipTools() end)
+  end
+ end
+
+ if backpack then
+  for _, tool in ipairs(backpack:GetChildren()) do
+   if matches(tool) then
+    return doEquip(tool)
+   end
+  end
+  if opts.fallbacks then
+   for _, fbType in ipairs(opts.fallbacks) do
+    for _, tool in ipairs(backpack:GetChildren()) do
+     if tool:IsA("Tool") and not isExcluded(tool) and tool.ToolTip == fbType then
+      return doEquip(tool)
+     end
+    end
+   end
+  end
+  if opts.allowAnyFallback then
+   for _, tool in ipairs(backpack:GetChildren()) do
+    if tool:IsA("Tool") and not isExcluded(tool) then
+     return doEquip(tool)
+    end
+   end
+  end
+ end
+
+ if opts.returnCurrentIfMissing then
+  return current
+ end
+ return nil
+end
+getgenv().PolarEquipTool = Polar.EquipTool
+
 -- ==============================================================================
 -- POLAR HUB DIAGNOSTICS & SELF-HEALING ARCHITECTURE (FALLBACK IF V2 NOT LOADED)
 -- Real-time validation, Orphan Toggle Detection, Error Logger & Live Telemetry
@@ -373,15 +546,7 @@ function Polar.Diagnostics:LogError(source, err)
   table.remove(self.ErrorLog)
  end
  warn(string.format("[Polar Hub Diagnostics] [%s] Error in [%s]: %s", timestamp, source, tostring(err)))
- pcall(function()
-  if PolarUI and PolarUI.Notify then
-   PolarUI:Notify({
-    Title = "Polar Integrity Alert",
-    Content = string.format("[%s]: %s", source, tostring(err):sub(1, 80)),
-    Duration = 4
-   })
-  end
- end)
+ Polar.Notify("Polar Integrity Alert", string.format("[%s]: %s", source, tostring(err):sub(1, 80)), 4)
 end
 
 function Polar.SafeCall(source, fn, ...)
@@ -996,7 +1161,8 @@ local function RestoreLimbCollision(char, savedMap)
  end
 end
 
-local function MoveDirectly(targetCFrame)
+local function MoveDirectly(targetCFrame, opts)
+ opts = type(opts) == "table" and opts or {}
  if typeof(targetCFrame) == "Vector3" then
   targetCFrame = CFrame.new(targetCFrame)
  end
@@ -1005,10 +1171,11 @@ local function MoveDirectly(targetCFrame)
  local hum = char and char:FindFirstChildOfClass("Humanoid")
  if not hrp or not hum or hum.Health <= 0 then return false end
 
+ local snapDist = tonumber(opts.snapDist) or 15
  local dist = (hrp.Position - targetCFrame.Position).Magnitude
 
- -- Solo hacer TP instantaneo si ya estamos muy cerca (<= 15 studs)
- if dist <= 15 then
+ -- Solo hacer TP instantaneo si ya estamos muy cerca (<= snapDist studs)
+ if dist <= snapDist then
   CancelActiveTween()
   hrp.CFrame = targetCFrame
   hrp.AssemblyLinearVelocity = Vector3.zero
@@ -1062,6 +1229,9 @@ local function MoveDirectly(targetCFrame)
 
  local arrived = false
  local function GetConfiguredTweenSpeed()
+  if opts.speed and tonumber(opts.speed) and tonumber(opts.speed) > 10 then
+   return math.clamp(tonumber(opts.speed), 10, 350)
+  end
   local raw = (Polar.Teleport and Polar.Teleport.TweenSpeed) or getgenv().PolarTweenSpeed or 175
   return math.clamp(tonumber(raw) or 175, 10, 250)
  end
@@ -1624,7 +1794,8 @@ local function MoveViaSea3SurfaceShortcuts(hrp, targetPos)
  return hrp
 end
 
-function Polar.Teleport:To(targetCFrame)
+function Polar.Teleport:To(targetCFrame, opts)
+ opts = type(opts) == "table" and opts or {}
  if typeof(targetCFrame) == "Vector3" then
   targetCFrame = CFrame.new(targetCFrame)
  end
@@ -1633,6 +1804,20 @@ function Polar.Teleport:To(targetCFrame)
  if not hrp then return end
 
  local targetPos = targetCFrame.Position
+
+ -- Volcano Cave interior (opcional, activado por modulos que lo requieren)
+ if opts.handleMagmaCave and targetPos.X < -60000 and hrp.Position.X > -60000 then
+  pcall(function()
+   local netFolder = ReplicatedStorage:FindFirstChild("Modules") and ReplicatedStorage.Modules:FindFirstChild("Net")
+   local elevRemote = netFolder and netFolder:FindFirstChild("RE/MagmaCaveElevatorFade")
+   if elevRemote then
+    elevRemote:FireServer()
+    task.wait(1.2)
+   end
+  end)
+  local cChar = LocalPlayer.Character
+  hrp = (cChar and cChar:FindFirstChild("HumanoidRootPart")) or hrp
+ end
 
  -- Sea 1 Underwater City (X > 50000)
  if targetPos.X > 50000 and hrp.Position.X < 50000 then
@@ -3298,25 +3483,11 @@ local function EquipWeapon(targetHealthPercent)
  weaponToEquip = AutoMasteryItem
  end
 
- local currentTool = char:FindFirstChildOfClass("Tool")
- if currentTool then
- if currentTool.ToolTip == weaponToEquip then
- return
- else
- char.Humanoid:UnequipTools()
- end
- end
- 
- local backpack = LocalPlayer:FindFirstChild("Backpack")
- if backpack then
- for _, tool in ipairs(backpack:GetChildren()) do
- if tool:IsA("Tool") and tool.ToolTip == weaponToEquip and tool.Name ~= "Fishing Rod" then
- char.Humanoid:EquipTool(tool)
- task.wait(0.1)
- return
- end
- end
- end
+ Polar.EquipTool(weaponToEquip, {
+  unequipDifferent = true,
+  exclude = { ["Fishing Rod"] = true },
+  waitSec = 0.1,
+ })
 end
 
 -- ==================== CEREBRO AUTO FARM CENTRAL ====================
@@ -3547,16 +3718,20 @@ task.spawn(function()
  local nHrp = firstNPC:FindFirstChild("HumanoidRootPart")
  local targetCF = nHrp.CFrame * CFrame.new(0, isHuntingBoss and 18 or 12, 0)
  
- -- BodyVelocity permanente para que el jugador flote sin caer jamás por gravedad o M1
- local hoverBv = hrp:FindFirstChild("Polar_PlayerHover")
- if not hoverBv then
- hoverBv = Instance.new("BodyVelocity")
- hoverBv.Name = "Polar_PlayerHover"
- hoverBv.MaxForce = Vector3.new(1e9, 1e9, 1e9)
- hoverBv.Velocity = Vector3.new(0, 0, 0)
- hoverBv.Parent = hrp
+ -- Ancla BodyVelocity unificada para que el jugador flote sin caer ni pelear con otros modulos
+ if Polar.Combat and type(Polar.Combat.AcquireHover) == "function" then
+  Polar.Combat:AcquireHover(hrp, { owner = "core_farm" })
  else
- hoverBv.Velocity = Vector3.new(0, 0, 0)
+  local hoverBv = hrp:FindFirstChild("Polar_PlayerHover")
+  if not hoverBv then
+   hoverBv = Instance.new("BodyVelocity")
+   hoverBv.Name = "Polar_PlayerHover"
+   hoverBv.MaxForce = Vector3.new(1e9, 1e9, 1e9)
+   hoverBv.Velocity = Vector3.new(0, 0, 0)
+   hoverBv.Parent = hrp
+  else
+   hoverBv.Velocity = Vector3.new(0, 0, 0)
+  end
  end
  
  plat.CFrame = targetCF * CFrame.new(0, -3.5, 0)
@@ -3756,20 +3931,7 @@ task.spawn(function()
 
 		if targetMob and targetPart then
 			if combat then
-				combat:ExecuteAttack(targetMob, targetPart)
-			else
-				pcall(function()
-					if GlobalModule then GlobalModule.tapCooldown = 0 end
-					local cd = math.max(delay, 0.12)
-					if RegisterAttack then RegisterAttack:FireServer(cd, FastAttackCombo) end
-					if SendHitsToServer then
-						SendHitsToServer(targetPart, {{targetMob, targetPart}})
-					elseif RegisterHit then
-						RegisterHit:FireServer(targetPart, {{targetMob, targetPart}})
-					end
-					FastAttackCombo = (FastAttackCombo % 4) + 1
-					currentTool:Activate()
-				end)
+				combat:ExecuteAttack(targetMob, targetPart, { delay = delay })
 			end
 		end
 	end
@@ -3981,8 +4143,11 @@ if PolarCombat then
 	getgenv().PolarCombat = PolarCombat
 end
 
--- Cargar motor de Auto Mastery
-local PolarMastery = getgenv().PolarMastery
+-- Cargar motor de Auto Mastery (recarga fresco si PolarForceRemote esta activo)
+local PolarMastery = (not getgenv().PolarForceRemote) and getgenv().PolarMastery or nil
+if not PolarMastery and getgenv().PolarMastery and type(getgenv().PolarMastery.StopAll) == "function" then
+	pcall(function() getgenv().PolarMastery:StopAll() end)
+end
 if not PolarMastery and type(getgenv().PolarLoadScript) == "function" then
 	pcall(function()
 		local ok, res = getgenv().PolarLoadScript("polar_mastery.lua")
@@ -4696,11 +4861,7 @@ task.spawn(function()
  for _, v in ipairs(workspace:GetDescendants()) do
  if v:IsA("Tool") and string.find(string.lower(v.Name), "fruit") and not foundFruits[v] then
  foundFruits[v] = true
- game:GetService("StarterGui"):SetCore("SendNotification", {
- Title = "[FRUTA] ¡FRUTA ENCONTRADA!",
- Text = "Se ha encontrado: " .. v.Name,
- Duration = 10
- })
+ Polar.Notify("[FRUTA] ¡FRUTA ENCONTRADA!", "Se ha encontrado: " .. v.Name, 10, { alsoSetCore = true })
  SendDiscordNotification("[FRUTA] ¡FRUTA ENCONTRADA!", "Se ha detectado una fruta libre en el mapa.", {
  {name = "Nombre de la Fruta", value = v.Name, inline = true},
  {name = "Servidor (JobId)", value = "`" .. tostring(game.JobId) .. "`", inline = true},

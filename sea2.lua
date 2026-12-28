@@ -70,6 +70,12 @@ end
 -- ==================== MEJORAS DE AUTOMATIZACIÓN SEA 2 ====================
 
 local function EquipWeaponLocal()
+    if Polar and type(Polar.EquipTool) == "function" then
+        return Polar.EquipTool({ types = { "Melee", "Sword" }, checkCombatChild = true }, {
+            skipIfAnyEquipped = true,
+            waitSec = 0,
+        })
+    end
     local char = game.Players.LocalPlayer.Character
     if not char then return end
     local hum = char:FindFirstChildOfClass("Humanoid")

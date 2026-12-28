@@ -260,6 +260,10 @@ local function isAlive()
 end
 
 local function notify(title, desc, duration)
+    if Polar and type(Polar.Notify) == "function" then
+        Polar.Notify(title, desc, duration or 3)
+        return
+    end
     pcall(function()
         local ui = getgenv().PolarUI or (Polar and Polar.UI)
         if ui and type(ui.Notify) == "function" then
@@ -514,6 +518,10 @@ end
 -- HOVER & MOVEMENT SAFETY
 -- ==============================================================================
 local function releaseHover()
+    local combat = (Polar and Polar.Combat) or getgenv().PolarCombat
+    if combat and type(combat.ReleaseHover) == "function" then
+        combat:ReleaseHover("tree_farm")
+    end
     if State.HoverBV then
         pcall(function() State.HoverBV:Destroy() end)
         State.HoverBV = nil
@@ -531,6 +539,12 @@ end
 
 local function applyHover(hrp)
     if not Config.UseHover or not hrp or not hrp.Parent then return end
+    local combat = (Polar and Polar.Combat) or getgenv().PolarCombat
+    if combat and type(combat.AcquireHover) == "function" then
+        State.HoverBV = combat:AcquireHover(hrp, { owner = "tree_farm" })
+        State.HoverPart = hrp
+        return
+    end
     if State.HoverBV and State.HoverBV.Parent == hrp then
         State.HoverBV.Velocity = Vector3.zero
         return
@@ -976,10 +990,14 @@ function TreeFarm.EnsureSkullGuitarEquipped()
 
     if tool then
         if tool.Parent ~= char then
-            pcall(function() hum:EquipTool(tool) end)
-            local waitStart = os.clock()
-            while isAlive() and tool.Parent ~= char and (os.clock() - waitStart) < 0.8 do
-                task.wait(0.05)
+            if Polar and type(Polar.EquipTool) == "function" then
+                Polar.EquipTool(tool, { forceTool = tool, waitTimeout = 0.8, isAliveFn = isAlive })
+            else
+                pcall(function() hum:EquipTool(tool) end)
+                local waitStart = os.clock()
+                while isAlive() and tool.Parent ~= char and (os.clock() - waitStart) < 0.8 do
+                    task.wait(0.05)
+                end
             end
         end
         if tool.Parent == char then
@@ -1148,8 +1166,12 @@ local function performFallbackAttack(entry, aimPos, targetPart)
     local category = entry.category
 
     if tool.Parent ~= char then
-        pcall(function() hum:EquipTool(tool) end)
-        task.wait(0.12)
+        if Polar and type(Polar.EquipTool) == "function" then
+            Polar.EquipTool(tool, { forceTool = tool, waitSec = 0.12 })
+        else
+            pcall(function() hum:EquipTool(tool) end)
+            task.wait(0.12)
+        end
     end
     if tool.Parent ~= char then return false end
 
