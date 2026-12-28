@@ -309,6 +309,7 @@ local State = {
         SkillIdx = 0,
         LastSkillAt = 0,
         LastBusoAt = 0,
+        LockedModel = nil,
         LastStatus = "Idle",
     },
     ActiveIslandTask = false,
@@ -4230,8 +4231,11 @@ end
 
 function Combat.GetEnemyInfo(model, category)
     if not model or not model.Parent then return nil end
-    -- Skip dead/sinking SeaBeasts (Update 31 SeaBeastPose attribute)
-    if category == "SeaBeast" and model:GetAttribute("Act") == "Death" then return nil end
+    -- Skip dead/sinking entities (Update 31 Act attribute) and invulnerable ForceField targets in Enemies
+    if category ~= "Ship" and model:GetAttribute("Act") == "Death" then return nil end
+    if (category == "Terrorshark" or category == "Shark" or category == "FishCrew") and model:FindFirstChildOfClass("ForceField") then
+        return nil
+    end
 
     local hum = model:FindFirstChildOfClass("Humanoid")
     local hp = 0
@@ -4260,10 +4264,13 @@ function Combat.GetEnemyInfo(model, category)
         part = model:FindFirstChild("Head") or model:FindFirstChild("ModelHitbox", true) or model:FindFirstChild("UpperTorso") or model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
     end
     if not part then return nil end
+    -- CombatUtil:GetAttackAngle checks target.HumanoidRootPart (used for ValidateFrontHits weapons like Sanguine Art)
+    local aimPart = model:FindFirstChild("HumanoidRootPart") or part
 
     return {
         model = model,
         part = part,
+        aimPart = aimPart,
         pos = part.Position,
         category = category,
         name = model.Name,
@@ -4541,9 +4548,10 @@ function Combat.FindAllTargets(maxRange)
     local enemies = workspace:FindFirstChild("Enemies")
     if enemies then
         for _, mob in ipairs(enemies:GetChildren()) do
-            if mob:IsA("Model") then
-                local name = mob.Name
-                if Config.HuntTerrorshark and string.find(name, "Terrorshark", 1, true) then
+            if mob:IsA("Model") and mob:GetAttribute("IsBoat") ~= true then
+                local lname = string.lower(mob.Name)
+                local isTerror = string.find(lname, "terrorshark", 1, true) ~= nil or string.find(lname, "terror shark", 1, true) ~= nil
+                if Config.HuntTerrorshark and isTerror then
                     local info = Combat.GetEnemyInfo(mob, "Terrorshark")
                     if info then
                         -- Engage dodge watchers immediately on detection (before AttackTarget's first tick!)
@@ -4551,9 +4559,9 @@ function Combat.FindAllTargets(maxRange)
                         Combat.WatchTerrorsharkAnimator(mob)
                         consider(info, 2)
                     end
-                elseif Config.HuntSharksPiranhas and (string.find(name, "Piranha", 1, true) or (string.find(name, "Shark", 1, true) and not string.find(name, "Terrorshark", 1, true))) then
+                elseif Config.HuntSharksPiranhas and (not isTerror) and (string.find(lname, "piranha", 1, true) or string.find(lname, "shark", 1, true)) then
                     consider(Combat.GetEnemyInfo(mob, "Shark"), 3)
-                elseif Config.HuntFishCrew and string.find(name, "Fish Crew", 1, true) then
+                elseif Config.HuntFishCrew and string.find(lname, "fish crew", 1, true) then
                     consider(Combat.GetEnemyInfo(mob, "FishCrew"), 3)
                 end
             end
@@ -4572,6 +4580,7 @@ function Combat.FindAllTargets(maxRange)
         end
     end
 
+    local locked = State.CombatDodge.LockedModel
     table.sort(targets, function(a, b)
         if a.priority ~= b.priority then
             return a.priority < b.priority
@@ -4582,6 +4591,12 @@ function Combat.FindAllTargets(maxRange)
                 return a.hp < b.hp
             end
         end
+        -- Hysteresis keeps focus on the active Shark/Piranha/Terrorshark instead of oscillating every 0.04s tick
+        if locked and a.category == b.category and (a.model == locked or b.model == locked) then
+            if math.abs(a.dist - b.dist) <= 65 then
+                return a.model == locked
+            end
+        end
         return a.dist < b.dist
     end)
 
@@ -4589,8 +4604,11 @@ function Combat.FindAllTargets(maxRange)
 end
 
 function Combat.AttackTarget(info)
-    local char, hrp = Util.GetCharacter()
+    local char, hrp, hum = Util.GetCharacter()
     if not char or not hrp or not info or not info.pos then return end
+    if hum and hum.Sit then
+        Boat.Dismount()
+    end
 
     Combat.StartDodgeWatchers()
     if info.category == "Terrorshark" then
@@ -4604,12 +4622,16 @@ function Combat.AttackTarget(info)
     end
 
     local waterY = Util.GetWaterHeight(info.pos.X, info.pos.Z)
-    local targetY = math.max(info.pos.Y, waterY)
+    -- Allow descending slightly below water surface when Sharks/Piranhas/Terrorsharks dive so M1s stay in range
+    local minTargetY = (info.category == "Shark") and (waterY - 12)
+        or ((info.category == "Terrorshark") and (waterY - 8) or waterY)
+    local targetY = math.max(info.pos.Y, minTargetY)
     local now = os.clock()
 
     -- Multi-threat dodge fusion (Terrorshark telegraphs + ALL nearby SeaBeasts in Rumbling Waters!)
     local sbThreat = Combat.EvaluateSeaBeastThreat(hrp.Position)
     local d = State.CombatDodge
+    d.LockedModel = info.model
     local dodging = false
     local dodgeH, dodgeSide, dodgeOrbit, dodgeOrigin, dodgeReason = 0, 0, false, info.pos, "OK"
 
@@ -4636,14 +4658,15 @@ function Combat.AttackTarget(info)
         dodgeReason = sbThreat.reason
     end
 
-    -- Short velocity lead keeps hover glued over fast-moving Terrorsharks instead of lagging into SafeMoveTo!
+    -- Short velocity lead keeps hover glued over fast-moving Terrorsharks, Sharks & Piranhas!
     local leadPos = info.pos
-    if info.category == "Terrorshark" and info.part and info.part:IsA("BasePart") then
+    if (info.category == "Terrorshark" or info.category == "Shark") and info.part and info.part:IsA("BasePart") then
         local v = info.part.AssemblyLinearVelocity
         local hv = Vector3.new(v.X, 0, v.Z)
         if hv.Magnitude > 6 then
+            local maxLead = (info.category == "Terrorshark") and 28 or 22
             local lead = hv * 0.08
-            if lead.Magnitude > 28 then lead = lead.Unit * 28 end
+            if lead.Magnitude > maxLead then lead = lead.Unit * maxLead end
             leadPos = Vector3.new(info.pos.X + lead.X, info.pos.Y, info.pos.Z + lead.Z)
         end
     end
@@ -4666,7 +4689,10 @@ function Combat.AttackTarget(info)
         end
     end
 
-    -- Compute hover/dodge target position (linked directly to Polar.Combat:MaintainHover & Polar.Teleport!)
+    local aimPart = (needFrontAngle and info.aimPart and info.aimPart.Parent) and info.aimPart or info.part
+    local aimPos = (aimPart and aimPart:IsA("BasePart")) and aimPart.Position or info.pos
+
+    -- Compute hover/dodge target position (linked directly to Polar.Combat:AcquireHover & MaintainHover!)
     local desiredPos
     if dodging then
         local baseY = math.max(waterY, targetY) + dodgeH
@@ -4683,30 +4709,46 @@ function Combat.AttackTarget(info)
         desiredPos = Vector3.new(leadPos.X + latDir.X * dodgeSide, baseY, leadPos.Z + latDir.Z * dodgeSide)
         d.LastStatus = "Dodge: " .. tostring(dodgeReason)
     else
-        -- Safe M1 sweet spot: Terrorshark >=34st above Head clears upward lunge while staying inside 72st Melee range!
-        local safeH = (info.category == "SeaBeast") and math.min(Config.HoverHeight, 24)
-            or ((info.category == "Terrorshark") and math.max(Config.HoverHeight, 34) or Config.HoverHeight)
-        -- For ValidateFrontHits weapons (Sanguine Art / Divine Art), add small 16st horizontal stand-off
-        -- so attack angle stays strictly < 74.5 deg (1.3 rad) even under flat XZ comparison!
+        -- Safe M1 sweet spot:
+        --   Terrorshark: >=34st (capped at 38st) clears upward lunge inside Melee range
+        --   Shark/Piranha: <=18st (matches core.lua's 16.5st farm distance!)
+        --   FishCrew: <=20st | SeaBeast: <=24st
+        local safeH = Config.HoverHeight
+        if info.category == "SeaBeast" then
+            safeH = math.min(Config.HoverHeight, 24)
+        elseif info.category == "Terrorshark" then
+            safeH = math.clamp(Config.HoverHeight, 34, 38)
+        elseif info.category == "Shark" then
+            safeH = math.min(Config.HoverHeight, 18)
+        elseif info.category == "FishCrew" then
+            safeH = math.min(Config.HoverHeight, 20)
+        end
+        -- For ValidateFrontHits weapons (Sanguine Art / Divine Art), add compact horizontal stand-off
+        -- so CombatUtil:GetAttackAngle stays strictly < 74.5 deg (1.3 rad) while staying close in melee range!
         local offX, offZ = 0, 0
         if needFrontAngle then
             local hd = Vector3.new(hrp.Position.X - leadPos.X, 0, hrp.Position.Z - leadPos.Z)
             local hu = (hd.Magnitude > 1) and hd.Unit or Vector3.new(0, 0, 1)
-            local stand = math.clamp(safeH * 0.6, 14, 24)
+            local stand = math.clamp(safeH * 0.5, 8, 18)
             offX, offZ = hu.X * stand, hu.Z * stand
         end
         desiredPos = Vector3.new(leadPos.X + offX, targetY + safeH, leadPos.Z + offZ)
         d.LastStatus = "Atacando: " .. tostring(info.name)
     end
 
-    local desiredCF = CFrame.lookAt(desiredPos, info.pos)
+    local desiredCF = CFrame.lookAt(desiredPos, aimPos)
     if Polar.Combat and type(Polar.Combat.MaintainHover) == "function" then
         local dist = (hrp.Position - desiredPos).Magnitude
         if dist > 95 then
             Util.SafeMoveTo(desiredCF)
         elseif not dodging and not needFrontAngle and info.part and math.abs(desiredPos.X - info.part.Position.X) < 1 and math.abs(desiredPos.Z - info.part.Position.Z) < 1 then
-            pcall(Polar.Combat.MaintainHover, Polar.Combat, info.part, math.max(desiredPos.Y - info.part.Position.Y, 16))
+            pcall(Polar.Combat.MaintainHover, Polar.Combat, info.part, math.max(desiredPos.Y - info.part.Position.Y, 16), { owner = "sea_events", preventFallState = true })
         else
+            -- Always hold the shared BodyVelocity anchor + TargetHoverCFrame (prevents falling into sea during Sanguine Art / lead / dodge ticks)
+            Polar.Combat.TargetHoverCFrame = desiredCF
+            if type(Polar.Combat.AcquireHover) == "function" then
+                pcall(Polar.Combat.AcquireHover, Polar.Combat, hrp, { owner = "sea_events", preventFallState = true })
+            end
             pcall(function()
                 hrp.CFrame = desiredCF
                 hrp.AssemblyLinearVelocity = Vector3.zero
@@ -4717,27 +4759,30 @@ function Combat.AttackTarget(info)
         Util.SafeMoveTo(desiredCF)
     end
 
-    -- Direct link to Polar's main combat engine with preservePitch + noAim (fixes ValidateFrontHits!)
+    -- Direct link to Polar's main combat engine (same cadence as core.lua farm, full 25Hz hover/dodge!)
     if Polar.Combat and info.part then
         local atkRange = (info.category == "SeaBeast") and 115 or 72
         local actualDist = (hrp.Position - info.part.Position).Magnitude
         local dodgeAge = now - (d.DodgeStartedAt or now)
         local safeToSwing = (not dodging) or (dodgeH < 95 and dodgeAge >= 0.45)
+        local atkDelay = (Polar.Combat.FastAttackDelay) or 0.10
         pcall(function()
-            Polar.Combat:SetAimTarget(info.part, { preservePitch = true })
+            Polar.Combat:SetAimTarget(aimPart, { preservePitch = true })
             if safeToSwing and actualDist <= atkRange then
                 Polar.Combat:ExecuteAttack(info.model, info.part, {
                     includeSeaBeasts = true,
                     range = atkRange,
                     maxAoE = 10,
                     noAim = true,
+                    delay = atkDelay,
+                    minCooldown = math.max(atkDelay, 0.08),
                 })
             end
         end)
     end
 
-    -- Smart cooldown-aware skill burst (skip while actively dodging so CastKey never freezes escape ticks)
-    if not dodging and Config.UseSkills and Polar.Combat and type(Polar.Combat.CastKey) == "function" and info.part then
+    -- Skills are restricted ONLY to NPC Ships (no MovesetClientRunner tapCooldown=10s / busy locks on creatures!)
+    if not dodging and Config.UseSkills and info.category == "Ship" and Polar.Combat and type(Polar.Combat.CastKey) == "function" and info.part then
         if (now - (d.LastSkillAt or 0)) >= 0.35 then
             local tool = char:FindFirstChildOfClass("Tool")
             local keys = { "Z", "X", "C", "V" }
@@ -8791,6 +8836,7 @@ task.spawn(function()
                 Combat.AttackTarget(target)
             elseif State.ActiveCombat then
                 State.ActiveCombat = false
+                State.CombatDodge.LockedModel = nil
                 Util.CancelMovement()
                 if Config.ReturnToBoat or Config.AutoReboard then
                     local ownBoat = Boat.FindOwnBoat()
@@ -9417,7 +9463,7 @@ local function BuildUI()
         end,
     })
     local combatOptMap = {
-        ["Usar Skills"] = "UseSkills",
+        ["Usar Skills (Barcos)"] = "UseSkills",
         ["Auto Dodge Terror"] = "AutoDodgeTerrorshark",
         ["Auto Dodge SB"] = "AutoDodgeSeaBeast",
         ["Volver al Barco"] = "ReturnToBoat",
@@ -9429,7 +9475,7 @@ local function BuildUI()
     SecFarm:AddDropdown({
         Name = "Opciones Combate",
         Multi = true,
-        Options = { "Usar Skills", "Auto Dodge Terror", "Auto Dodge SB", "Volver al Barco", "Auto Torreta", "Broadside Volley" },
+        Options = { "Usar Skills (Barcos)", "Auto Dodge Terror", "Auto Dodge SB", "Volver al Barco", "Auto Torreta", "Broadside Volley" },
         Default = combatOptDef,
         Callback = function(sel)
             for lbl, cfgK in pairs(combatOptMap) do Config[cfgK] = sel[lbl] == true end
