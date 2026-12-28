@@ -2986,11 +2986,16 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         end
     end
 
-    -- Reverse / Pivot recovery (controlled 0.55s pulse, checks stern wall & aligns toward HarborPath!)
-    local revThresh = math.min(profile.stopDist + profile.length * 0.22, math.max(profile.bowOffset + 18, 95))
-    if Config.NavAutoReverse and (best.freeDist < revThresh or now < nav.ReverseUntil) then
+    -- Track HarborPath heading alignment (used for 3-point turns & preventing reverse/forward ping-pong)
+    local pathFwdDot = lx * targetX + lz * targetZ
+    local pathSideDot = targetX * (-lz) + targetZ * lx
+
+    -- Reverse / Pivot 3-point turn recovery (keeps turning toward HarborPath until truly cleared/aligned!)
+    local revEnter = math.min(profile.stopDist + profile.length * 0.22, math.max(profile.bowOffset + 18, 95))
+    local revExitDist = math.max(revEnter + 95, profile.bowOffset + 125, 220)
+    local need3Point = (exitingHarbor and nav.HarborPath and #nav.HarborPath > 0 and pathFwdDot < 0.35 and best.freeDist < revExitDist)
+    if Config.NavAutoReverse and (best.freeDist < revEnter or need3Point or now < nav.ReverseUntil) then
         if now >= nav.ReverseUntil then
-            -- Never slam blindly backwards into a dock/wall behind the stern
             local sternVec = Vector3.new(-lx * (profile.sternOffset + 45), 0, -lz * (profile.sternOffset + 45))
             local sternHit = workspace:Raycast(Vector3.new(pos.X, seaLevel + 10, pos.Z), sternVec, rayParams)
             local canBack = (not sternHit) or (sternHit.Distance > profile.sternOffset + 12)
@@ -3000,17 +3005,18 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
             local dR = rR and rR.Distance or 200
             local bu = Boat.GetBoatUtil()
             local isServerBoat = (bu and type(bu.isServerBoat) == "function" and bu.isServerBoat(boat)) or (boat:GetAttribute("ServerSim") == true)
-            -- When HarborPath exists, pivot directly toward the HarborPath waypoint side!
+            -- Always pivot toward HarborPath WP side during harbor escape (prevents spinning backward!)
             if exitingHarbor and nav.HarborPath and #nav.HarborPath > 0 then
-                local sideDot = targetX * (-lz) + targetZ * lx
-                nav.ReverseSteer = isServerBoat and ((sideDot >= 0) and 1 or -1) or ((sideDot >= 0) and -1 or 1)
+                nav.ReverseSteer = isServerBoat and ((pathSideDot >= 0) and 1 or -1) or ((pathSideDot >= 0) and -1 or 1)
             elseif isServerBoat then
                 nav.ReverseSteer = (dR >= dL) and 1 or -1
             else
                 nav.ReverseSteer = (dL >= dR) and 1 or -1
             end
+            -- Lock CommitSide to the SAME direction so Forward finishes the turn instead of undoing it!
+            nav.CommitSide = isServerBoat and nav.ReverseSteer or -nav.ReverseSteer
+            nav.CommitUntil = now + 1.4
             nav.ReverseUntil = canBack and (now + 0.55) or 0
-            -- If stern is blocked too, creep forward while pivoting hard toward target!
             if not canBack then
                 nav.LastSteer = nav.ReverseSteer
                 nav.LastThrottle = 0.25
@@ -3029,7 +3035,7 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
                     status = "Pivote salida",
                 }
             end
-        elseif best.freeDist > (profile.stopDist + profile.length * 0.75) then
+        elseif best.freeDist >= revExitDist and (not exitingHarbor or pathFwdDot >= 0.55) then
             nav.ReverseUntil = 0
         end
         if now < nav.ReverseUntil then
@@ -3050,6 +3056,15 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
                 gap = best.gap,
                 status = "Reversa",
             }
+        end
+    end
+
+    -- When following HarborPath and severely misaligned (>50 deg) with safe forward clearance,
+    -- turn decisively toward the waypoint instead of hugging a dead-end wall in the opposite direction!
+    if exitingHarbor and nav.HarborPath and #nav.HarborPath > 0 and pathFwdDot < 0.65 and best.freeDist >= revEnter then
+        local wantSide = (pathSideDot >= 0) and 1 or -1
+        if (best.steer * wantSide) < 0 then
+            best.steer = wantSide * 0.88
         end
     end
 
