@@ -1705,15 +1705,25 @@ local function EnterSubmergedViaTiki()
  if IsSea3SubmergedPos(cHrp.Position) then return true end
  if not Net then return false end
 
- local okAsk, killedTiki = pcall(function()
-  return Net:RemoteFunction("SubmarineWorkerSpeak"):InvokeServer("AskKilledTikiBoss")
- end)
- if not (okAsk and killedTiki == true) then return false end
+ local killedTikiBoss = false
+ if Polar.Travel and type(Polar.Travel.GetUnlockState) == "function" then
+  killedTikiBoss = (Polar.Travel.GetUnlockState(false).killedTikiBoss == true)
+ else
+  local okAsk, resAsk = pcall(function()
+   return Net:RemoteFunction("SubmarineWorkerSpeak"):InvokeServer("AskKilledTikiBoss")
+  end)
+  killedTikiBoss = (okAsk and resAsk == true)
+ end
+ if not killedTikiBoss then return false end
 
  local swCF = (Polar.World and Polar.World.FindNPC and Polar.World:FindNPC("Submarine Worker"))
   or CFrame.new(-16269.4, 24.0, 1371.7)
  if (cHrp.Position - swCF.Position).Magnitude > 2200 then
-  TrySea3BoatCastlePortal(cHrp, swCF.Position)
+  if Polar.Travel and type(Polar.Travel.RunSurfaceShortcuts) == "function" then
+   Polar.Travel.RunSurfaceShortcuts(cHrp, swCF.Position, { allowSubmarine = false })
+  else
+   TrySea3BoatCastlePortal(cHrp, swCF.Position)
+  end
   cChar = LocalPlayer.Character
   cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
  end
@@ -1770,28 +1780,603 @@ local function EnterSubmergedViaTiki()
  return false
 end
 
-local function MoveViaSea3SurfaceShortcuts(hrp, targetPos)
+local function MoveViaSea3SurfaceShortcuts(hrp, targetPos, opts)
  if not hrp or not targetPos then return hrp end
- if IsSea3SubmergedPos(hrp.Position) or IsSea3SubmergedPos(targetPos) then return hrp end
-
+ if Polar.Travel and type(Polar.Travel.RunSurfaceShortcuts) == "function" then
+  return Polar.Travel.RunSurfaceShortcuts(hrp, targetPos, opts)
+ end
  TrySea3BoatCastlePortal(hrp, targetPos)
  local cChar = LocalPlayer.Character
- hrp = (cChar and cChar:FindFirstChild("HumanoidRootPart")) or hrp
+ return (cChar and cChar:FindFirstChild("HumanoidRootPart")) or hrp
+end
 
- local remDist = (hrp.Position - targetPos).Magnitude
- local swCF = (Polar.World and Polar.World.FindNPC and Polar.World:FindNPC("Submarine Worker"))
-  or CFrame.new(-16269.4, 24.0, 1371.7)
- if remDist > 5500 and (hrp.Position - swCF.Position).Magnitude <= 2200 then
-  local pickName, pickCost = PickBestSubmarineDestination(targetPos)
-  if pickName and (remDist - pickCost) > 3500 then
-   if EnterSubmergedViaTiki() then
-    ExitSubmergedViaSubmarine(targetPos)
-    local aChar = LocalPlayer.Character
-    hrp = (aChar and aChar:FindFirstChild("HumanoidRootPart")) or hrp
+-- ==================== GLOBAL SEA 3 SMART TRAVEL ROUTER (Polar.Travel) ====================
+-- Unifies:
+--   1. Boat Castle MapTeleportA (Castle <-> Hydra/Waterfall, requestEntrance, DefeatedIndraTrueForm)
+--   2. Boat Castle MapTeleportB (Castle <-> Mansion/Turtle, requestEntrance, DefeatedIndraTrueForm)
+--   3. Boat Castle MapTeleportC (Castle <-> Tiki Outpost, BoatCastleTeleporters RF, isUnlocked)
+--   4. Submarine Worker (Tiki <-> Submerged Island, AskKilledTikiBoss)
+--   5. Submarine Worker2 (Submerged Island -> 15 Sea 3 islands, SubmarineTransportation RF)
+-- Automatically chains 1-hop / 2-hop portals and submarine rides via shortest-time Dijkstra.
+Polar.Travel = Polar.Travel or {}
+getgenv().PolarTravel = Polar.Travel
+
+do
+ local Travel = Polar.Travel
+ Travel.Enabled = (Travel.Enabled ~= false)
+ Travel.MinSaveSeconds = Travel.MinSaveSeconds or 5.0
+ Travel.PortalOverheadSec = 2.6
+ Travel.SubDiveOverheadSec = 6.5
+ Travel.SubExitOverheadSec = 3.5
+ Travel.LastRoute = Travel.LastRoute or nil
+
+ local CACHE_TTL = 120
+ local SUB_CACHE_TTL = 60
+ local _unlockCache = { checkedAt = 0, indra = false, tikiC = false, killedTikiBoss = false }
+ local _subLocCache = { checkedAt = 0, list = nil }
+ local _portalCooldown = {}
+
+ -- Verified Sea 3 anchor coordinates (live Hitbox / NPC pivot always preferred when loaded)
+ local FALLBACK_NODES = {
+  CastleHub = Vector3.new(-5084.73, 318.50, -3155.86),
+  CastleA = Vector3.new(-5060.41, 318.50, -3193.22),
+  CastleB = Vector3.new(-5027.03, 318.50, -3206.70),
+  CastleCEntry = Vector3.new(-5097.13, 318.50, -3178.40),
+  CastleCPivot = Vector3.new(-5084.73, 318.50, -3155.86),
+  HydraA = Vector3.new(5661.53, 1013.38, -334.96),
+  MansionB = Vector3.new(-12463.87, 374.91, -7551.17),
+  TikiCEntry = Vector3.new(-16799.10, 84.30, 291.10),
+  TikiCPivot = Vector3.new(-16813.40, 61.60, 304.90),
+  SubWorkerSurface = Vector3.new(-16269.40, 24.00, 1371.70),
+  SubWorkerUnderwater = Vector3.new(11427.92, -2156.36, 9726.24),
+  SubmergedLanding = Vector3.new(10780.64, -2088.41, 9260.45),
+ }
+
+ -- Live-verified 15 destinations returned by SubmarineTransportation:GetAvailableLocations (PlaceVersion 478)
+ local DEFAULT_SUB_STOPS = {
+  { name = "Tiki Outpost", price = 0, pos = Vector3.new(-16456.46, 530.25, 436.23) },
+  { name = "Sea Castle", price = 10000, pos = Vector3.new(-5502.18, 323.67, -2863.46) },
+  { name = "Haunted Castle", price = 10000, pos = Vector3.new(-9515.00, 149.19, 5534.05) },
+  { name = "Turtle Center", price = 10000, pos = Vector3.new(-12007.98, 339.16, -9178.58) },
+  { name = "Turtle Mansion", price = 10000, pos = Vector3.new(-12538.42, 339.39, -7817.07) },
+  { name = "Turtle Mountain", price = 10000, pos = Vector3.new(-12856.61, 852.75, -10715.23) },
+  { name = "Turtle Entrance", price = 10000, pos = Vector3.new(-10163.96, 340.29, -8320.77) },
+  { name = "Port", price = 15000, pos = Vector3.new(-342.43, 23.83, 5547.35) },
+  { name = "Hydra Town", price = 20000, pos = Vector3.new(5288.62, 1011.65, 392.43) },
+  { name = "Hydra Arena", price = 20000, pos = Vector3.new(5020.95, 174.09, -2011.19) },
+  { name = "Great Tree", price = 20000, pos = Vector3.new(4345.09, 575.05, -6159.00) },
+  { name = "Cake Land", price = 20000, pos = Vector3.new(-2098.97, 76.39, -12128.36) },
+  { name = "Ice Cream Land", price = 20000, pos = Vector3.new(-917.55, 63.36, -10858.70) },
+  { name = "Peanut Land", price = 20000, pos = Vector3.new(-2037.80, 13.65, -9948.20) },
+  { name = "Chocolate Land", price = 20000, pos = Vector3.new(379.14, 130.21, -12720.84) },
+ }
+
+ local function isSea3Active()
+  if game.PlaceId == 7449423635 or game.PlaceId == 107567784013444 or game.PlaceId == 100117331123089 then
+   return true
+  end
+  local map = workspace:FindFirstChild("Map")
+  if map and (map:FindFirstChild("Boat Castle") or map:FindFirstChild("TikiOutpost") or map:FindFirstChild("Submerged Island")) then
+   return true
+  end
+  local wsMap = workspace:GetAttribute("MAP")
+  return wsMap == "Sea3"
+ end
+
+ local function getBeli()
+  local d = LocalPlayer and LocalPlayer:FindFirstChild("Data")
+  local b = d and d:FindFirstChild("Beli")
+  return b and (tonumber(b.Value) or 0) or 0
+ end
+
+ local function getTweenSpeed()
+  local raw = (Polar.Teleport and Polar.Teleport.TweenSpeed) or getgenv().PolarTweenSpeed or 175
+  return math.clamp(tonumber(raw) or 175, 40, 350)
+ end
+
+ local function getLivePortalPos(parentName, portalName, wantPivot, fallbackPos)
+  local map = workspace:FindFirstChild("Map")
+  local parent = map and map:FindFirstChild(parentName)
+  local model = parent and parent:FindFirstChild(portalName)
+  if model and model:IsA("Model") then
+   if wantPivot then
+    local piv = model:GetAttribute("Pivot")
+    if typeof(piv) == "CFrame" then return piv.Position, model end
+   end
+   local hb = model:FindFirstChild("Hitbox")
+   if hb and hb:IsA("BasePart") then return hb.Position, model end
+  end
+  return fallbackPos, nil
+ end
+
+ local function getLiveSubNpcPos(npcName, fallbackPos)
+  local wsNpcs = workspace:FindFirstChild("NPCs")
+  local n = wsNpcs and wsNpcs:FindFirstChild(npcName)
+  if n then
+   local ok, p = pcall(function() return n:GetPivot().Position end)
+   if ok and typeof(p) == "Vector3" then return p, n end
+  end
+  local rsNpcs = ReplicatedStorage:FindFirstChild("NPCs")
+  local rn = rsNpcs and rsNpcs:FindFirstChild(npcName)
+  if rn then
+   local ok, p = pcall(function() return rn:GetPivot().Position end)
+   if ok and typeof(p) == "Vector3" then return p, nil end
+  end
+  return fallbackPos, nil
+ end
+
+ local function getLiveAnchors()
+  local castleA, castleAModel = getLivePortalPos("Boat Castle", "MapTeleportA", false, FALLBACK_NODES.CastleA)
+  local castleB, castleBModel = getLivePortalPos("Boat Castle", "MapTeleportB", false, FALLBACK_NODES.CastleB)
+  local castleC, castleCModel = getLivePortalPos("Boat Castle", "MapTeleportC", false, FALLBACK_NODES.CastleCEntry)
+  local castleCPiv = getLivePortalPos("Boat Castle", "MapTeleportC", true, FALLBACK_NODES.CastleCPivot)
+  local hydraA, hydraAModel = getLivePortalPos("Waterfall", "MapTeleportA", false, FALLBACK_NODES.HydraA)
+  local mansionB, mansionBModel = getLivePortalPos("Turtle", "MapTeleportB", false, FALLBACK_NODES.MansionB)
+  local tikiC, tikiCModel = getLivePortalPos("TikiOutpost", "MapTeleportC", false, FALLBACK_NODES.TikiCEntry)
+  local tikiCPiv = getLivePortalPos("TikiOutpost", "MapTeleportC", true, FALLBACK_NODES.TikiCPivot)
+  local subSurf = getLiveSubNpcPos("Submarine Worker", FALLBACK_NODES.SubWorkerSurface)
+  local subUnder = getLiveSubNpcPos("Submarine Worker2", FALLBACK_NODES.SubWorkerUnderwater)
+  return {
+   CastleA = castleA, CastleAModel = castleAModel,
+   CastleB = castleB, CastleBModel = castleBModel,
+   CastleC = castleC, CastleCModel = castleCModel, CastleCPiv = castleCPiv,
+   HydraA = hydraA, HydraAModel = hydraAModel,
+   MansionB = mansionB, MansionBModel = mansionBModel,
+   TikiC = tikiC, TikiCModel = tikiCModel, TikiCPiv = tikiCPiv,
+   SubWorkerSurface = subSurf,
+   SubWorkerUnderwater = subUnder,
+  }
+ end
+
+ function Travel.IsSubmergedPos(pos)
+  return IsSea3SubmergedPos(pos)
+ end
+
+ function Travel.GetUnlockState(forceRefresh)
+  local now = os.clock()
+  if not forceRefresh and _unlockCache.checkedAt > 0 and (now - _unlockCache.checkedAt) < CACHE_TTL then
+   return _unlockCache
+  end
+  if not isSea3Active() then return _unlockCache end
+  _unlockCache.checkedAt = now
+  if not _unlockCache.indra and CommF then
+   local okU, u = pcall(function() return CommF:InvokeServer("GetUnlockables") end)
+   if okU and type(u) == "table" and u.DefeatedIndraTrueForm == true then
+    _unlockCache.indra = true
    end
   end
+  if not _unlockCache.tikiC and Net then
+   local okC, info = pcall(function()
+    return Net:RemoteFunction("BoatCastleTeleporters"):InvokeServer("GetInfo", "MapTeleportC")
+   end)
+   if okC and type(info) == "table" and info.isUnlocked == true then
+    _unlockCache.tikiC = true
+    _sea3PortalLockCache["MapTeleportC"] = true
+   end
+  end
+  if not _unlockCache.killedTikiBoss and Net then
+   local okK, k = pcall(function()
+    return Net:RemoteFunction("SubmarineWorkerSpeak"):InvokeServer("AskKilledTikiBoss")
+   end)
+   if okK and k == true then
+    _unlockCache.killedTikiBoss = true
+   end
+  end
+  return _unlockCache
  end
- return hrp
+
+ function Travel.GetSubmarineLocations(forceRefresh)
+  local now = os.clock()
+  if not forceRefresh and _subLocCache.list and (now - _subLocCache.checkedAt) < SUB_CACHE_TTL then
+   return _subLocCache.list
+  end
+  local parsed = {}
+  if Net and isSea3Active() then
+   local ok, avail = pcall(function()
+    return Net:RemoteFunction("SubmarineTransportation"):InvokeServer("GetAvailableLocations")
+   end)
+   if ok and type(avail) == "table" then
+    for k, entry in pairs(avail) do
+     local locName = type(entry) == "table" and (entry.Name or entry.Location or entry.Id) or (type(k) == "string" and k or tostring(entry))
+     local price = type(entry) == "table" and (tonumber(entry.TransportationPrice) or 0) or 0
+     local endLoc = type(entry) == "table" and entry.EndLocation or nil
+     local endPos = nil
+     if typeof(endLoc) == "CFrame" then
+      endPos = endLoc.Position
+     elseif typeof(endLoc) == "Vector3" then
+      endPos = endLoc
+     end
+     if locName and endPos and string.lower(locName) ~= "submerged island" then
+      table.insert(parsed, { name = locName, price = price, pos = endPos })
+     end
+    end
+   end
+  end
+  if #parsed > 0 then
+   _subLocCache.list = parsed
+   _subLocCache.checkedAt = now
+   return parsed
+  end
+  return DEFAULT_SUB_STOPS
+ end
+
+ function Travel.PlanRoute(fromPos, toPos, opts)
+  opts = type(opts) == "table" and opts or {}
+  if not fromPos or not toPos or not isSea3Active() then
+   return { mode = "direct", totalSec = 0, directSec = 0, savedSec = 0, totalBeli = 0, steps = {}, summary = "Directo" }
+  end
+  local speed = opts.speed or getTweenSpeed()
+  local fromSub = IsSea3SubmergedPos(fromPos)
+  local toSub = IsSea3SubmergedPos(toPos)
+  local directSec = (not fromSub and not toSub) and ((fromPos - toPos).Magnitude / speed) or math.huge
+  local allowSub = (opts.allowSubmarine ~= false)
+  local maxBeli = opts.maxBeli or getBeli()
+  local unlocks = Travel.GetUnlockState(false)
+  local anchors = getLiveAnchors()
+  local now = os.clock()
+
+  local function portalReady(key)
+   local exp = _portalCooldown[key]
+   return not exp or now >= exp
+  end
+
+  -- Build compact graph nodes:
+  -- 1 = START, 2 = END, 3 = CastleA, 4 = CastleB, 5 = CastleC, 6 = HydraA, 7 = MansionB,
+  -- 8 = TikiC, 9 = SubSurf, 10 = SubUnder, 11.. = Submarine surface landing stops
+  local nodes = {
+   { id = "START", pos = fromPos, sub = fromSub },
+   { id = "END", pos = toPos, sub = toSub },
+   { id = "CastleA", pos = anchors.CastleA, sub = false },
+   { id = "CastleB", pos = anchors.CastleB, sub = false },
+   { id = "CastleC", pos = anchors.CastleC, piv = anchors.CastleCPiv, sub = false },
+   { id = "HydraA", pos = anchors.HydraA, sub = false },
+   { id = "MansionB", pos = anchors.MansionB, sub = false },
+   { id = "TikiC", pos = anchors.TikiC, piv = anchors.TikiCPiv, sub = false },
+   { id = "SubSurf", pos = anchors.SubWorkerSurface, sub = false },
+   { id = "SubUnder", pos = anchors.SubWorkerUnderwater, sub = true },
+  }
+  local subStops = Travel.GetSubmarineLocations(false)
+  local stopNodeIdx = {}
+  for _, st in ipairs(subStops) do
+   if st.price <= maxBeli then
+    table.insert(nodes, { id = "SubStop:" .. st.name, pos = st.pos, sub = false, stop = st })
+    stopNodeIdx[st.name] = #nodes
+   end
+  end
+
+  local nCount = #nodes
+  local adj = {}
+  for i = 1, nCount do adj[i] = {} end
+  local function addEdge(u, v, sec, beli, kind, meta)
+   table.insert(adj[u], { to = v, cost = sec + (beli * 0.00015), sec = sec, beli = beli, kind = kind, meta = meta })
+  end
+
+  -- Walk/tween edges only within same vertical domain (surface <-> surface, submerged <-> submerged)
+  for i = 1, nCount do
+   for j = i + 1, nCount do
+    if nodes[i].sub == nodes[j].sub then
+     local dSec = (nodes[i].pos - nodes[j].pos).Magnitude / speed
+     addEdge(i, j, dSec, 0, "move")
+     addEdge(j, i, dSec, 0, "move")
+    end
+   end
+  end
+
+  -- Free Castle portal edges (MapTeleportA, MapTeleportB, MapTeleportC)
+  local pCost = Travel.PortalOverheadSec
+  if unlocks.indra and portalReady("MapTeleportA") then
+   addEdge(3, 6, pCost, 0, "portal_req", { name = "MapTeleportA", dest = anchors.HydraA, srcName = "Boat Castle", label = "Castle -> Hydra (Portal A)" })
+   addEdge(6, 3, pCost, 0, "portal_req", { name = "MapTeleportA", dest = anchors.CastleA, srcName = "Waterfall", label = "Hydra -> Castle (Portal A)" })
+  end
+  if unlocks.indra and portalReady("MapTeleportB") then
+   addEdge(4, 7, pCost, 0, "portal_req", { name = "MapTeleportB", dest = anchors.MansionB, srcName = "Boat Castle", label = "Castle -> Mansion (Portal B)" })
+   addEdge(7, 4, pCost, 0, "portal_req", { name = "MapTeleportB", dest = anchors.CastleB, srcName = "Turtle", label = "Mansion -> Castle (Portal B)" })
+  end
+  if unlocks.tikiC and portalReady("MapTeleportC") then
+   addEdge(5, 8, pCost, 0, "portal_c", { name = "MapTeleportC", dest = anchors.TikiCPiv, srcName = "Boat Castle", label = "Castle -> Tiki (Portal C)" })
+   addEdge(8, 5, pCost, 0, "portal_c", { name = "MapTeleportC", dest = anchors.CastleCPiv, srcName = "TikiOutpost", label = "Tiki -> Castle (Portal C)" })
+  end
+
+  -- Submarine edges (Tiki -> Submerged Island, Submerged Island -> 15 stops)
+  if allowSub and unlocks.killedTikiBoss and portalReady("SubEnter") then
+   addEdge(9, 10, Travel.SubDiveOverheadSec, 0, "sub_enter", { label = "Tiki -> Submerged (Submarino)" })
+  end
+  if allowSub and (fromSub or unlocks.killedTikiBoss) then
+   for _, st in ipairs(subStops) do
+    local sIdx = stopNodeIdx[st.name]
+    if sIdx then
+     addEdge(10, sIdx, Travel.SubExitOverheadSec, st.price, "sub_exit", {
+      locName = st.name,
+      price = st.price,
+      dest = st.pos,
+      label = "Submerged -> " .. st.name .. (st.price > 0 and (" ($" .. tostring(st.price) .. ")") or " (Gratis)"),
+     })
+    end
+   end
+  end
+
+  -- Dijkstra from 1 (START) to 2 (END)
+  local dist, secArr, beliArr, prev, prevEdge, visited = {}, {}, {}, {}, {}, {}
+  for i = 1, nCount do dist[i] = math.huge; secArr[i] = math.huge; beliArr[i] = 0 end
+  dist[1] = 0; secArr[1] = 0
+
+  for _ = 1, nCount do
+   local u, best = nil, math.huge
+   for i = 1, nCount do
+    if not visited[i] and dist[i] < best then
+     best = dist[i]
+     u = i
+    end
+   end
+   if not u or u == 2 then break end
+   visited[u] = true
+   for _, e in ipairs(adj[u]) do
+    local nd = dist[u] + e.cost
+    if nd < dist[e.to] then
+     dist[e.to] = nd
+     secArr[e.to] = secArr[u] + e.sec
+     beliArr[e.to] = beliArr[u] + e.beli
+     prev[e.to] = u
+     prevEdge[e.to] = e
+    end
+   end
+  end
+
+  if dist[2] == math.huge then
+   return { mode = "unreachable", totalSec = math.huge, directSec = directSec, savedSec = 0, totalBeli = 0, steps = {}, summary = "Sin ruta" }
+  end
+
+  local rawSteps, cur = {}, 2
+  while cur and cur ~= 1 do
+   local e = prevEdge[cur]
+   local u = prev[cur]
+   if e and e.kind ~= "move" then
+    table.insert(rawSteps, 1, {
+     kind = e.kind,
+     fromPos = nodes[u].pos,
+     toPos = nodes[cur].pos,
+     sec = e.sec,
+     beli = e.beli,
+     meta = e.meta,
+    })
+   end
+   cur = u
+  end
+
+  local totalSec = secArr[2]
+  local savedSec = (directSec < math.huge) and (directSec - totalSec) or 0
+  if (not fromSub and not toSub) and (#rawSteps == 0 or savedSec < (opts.minSaveSec or Travel.MinSaveSeconds)) then
+   return { mode = "direct", totalSec = directSec, directSec = directSec, savedSec = 0, totalBeli = 0, steps = {}, summary = "Directo" }
+  end
+
+  local labels = {}
+  local mode = "direct"
+  if #rawSteps > 0 then
+   local hasSub, hasPortal = false, false
+   for _, st in ipairs(rawSteps) do
+    table.insert(labels, st.meta and st.meta.label or st.kind)
+    if st.kind == "sub_enter" or st.kind == "sub_exit" then hasSub = true end
+    if st.kind == "portal_req" or st.kind == "portal_c" then hasPortal = true end
+   end
+   if hasSub and hasPortal then mode = "hybrid_portal_sub"
+   elseif hasSub then mode = "submarine"
+   elseif #rawSteps > 1 then mode = "multi_portal"
+   else mode = "portal" end
+  end
+
+  return {
+   mode = mode,
+   totalSec = totalSec,
+   directSec = directSec,
+   savedSec = math.max(0, savedSec),
+   totalBeli = beliArr[2],
+   steps = rawSteps,
+   summary = (#labels > 0) and table.concat(labels, " -> ") or "Directo",
+  }
+ end
+
+ function Travel.ExplainRoute(fromPos, toPos, opts)
+  local plan = Travel.PlanRoute(fromPos, toPos, opts)
+  return string.format("%s | %.1fs (ahorra %.1fs, $%d)", plan.summary, plan.totalSec, plan.savedSec, plan.totalBeli), plan
+ end
+
+ local function execRequestEntrancePortal(step)
+  local cChar = LocalPlayer.Character
+  local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
+  if not cHrp or not CommF then return false end
+  local meta = step.meta or {}
+  local destVec = meta.dest or step.toPos
+
+  -- Move to source portal Hitbox first (AnimateEntrance enforces proximity/non-busy/non-seated)
+  if (cHrp.Position - step.fromPos).Magnitude > 16 then
+   MoveDirectly(CFrame.new(step.fromPos))
+  end
+  cChar = LocalPlayer.Character
+  cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
+  if not cHrp or (cHrp.Position - step.fromPos).Magnitude > 40 then return false end
+
+  cHrp.CFrame = CFrame.new(step.fromPos)
+  cHrp.AssemblyLinearVelocity = Vector3.zero
+  task.wait(0.15)
+  local ok, ret = pcall(function()
+   return CommF:InvokeServer("requestEntrance", destVec)
+  end)
+  if ok and typeof(ret) == "Vector3" then
+   cHrp.CFrame = CFrame.new(ret)
+   cHrp.AssemblyLinearVelocity = Vector3.zero
+   task.wait(0.25)
+   return true
+  end
+  -- Briefly back off this portal on rejection so we don't stall on cooldown/lock
+  if meta.name then _portalCooldown[meta.name] = os.clock() + 20 end
+  return false
+ end
+
+ local function execBoatCastlePortalC(step)
+  local cChar = LocalPlayer.Character
+  local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
+  if not cHrp or not Net then return false end
+  local meta = step.meta or {}
+  local destVec = meta.dest or step.toPos
+
+  if (cHrp.Position - step.fromPos).Magnitude > 16 then
+   MoveDirectly(CFrame.new(step.fromPos))
+  end
+  cChar = LocalPlayer.Character
+  cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
+  if not cHrp or (cHrp.Position - step.fromPos).Magnitude > 40 then return false end
+
+  local srcModel = nil
+  for _ = 1, 8 do
+   local refreshed = {}
+   pcall(function() refreshed = CollectionService:GetTagged("BoatCastleTeleporter") end)
+   for _, m in ipairs(refreshed) do
+    if m.Name == "MapTeleportC" then
+     local mCF = GetBoatCastleEntryCF(m)
+     if mCF and (mCF.Position - cHrp.Position).Magnitude <= 90 then
+      srcModel = m
+      break
+     end
+    end
+   end
+   if srcModel then break end
+   task.wait(0.15)
+  end
+  if not srcModel then
+   _portalCooldown["MapTeleportC"] = os.clock() + 15
+   return false
+  end
+
+  local srcCF = GetBoatCastleEntryCF(srcModel) or CFrame.new(step.fromPos)
+  cHrp.CFrame = srcCF
+  cHrp.AssemblyLinearVelocity = Vector3.zero
+  task.wait(0.15)
+  local tpOk, tpRes = pcall(function()
+   return Net:RemoteFunction("BoatCastleTeleporters"):InvokeServer("InitiateTeleport", srcModel)
+  end)
+  if tpOk and tpRes then
+   cHrp.CFrame = CFrame.new(destVec)
+   cHrp.AssemblyLinearVelocity = Vector3.zero
+   task.wait(0.25)
+   return true
+  end
+  _portalCooldown["MapTeleportC"] = os.clock() + 15
+  return false
+ end
+
+ local function execSubmarineExitStop(locName)
+  if not Net or not locName then return false end
+  local cChar = LocalPlayer.Character
+  local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
+  if not cHrp or not IsSea3SubmergedPos(cHrp.Position) then return false end
+
+  local sw2Pos = getLiveSubNpcPos("Submarine Worker2", FALLBACK_NODES.SubWorkerUnderwater)
+  if (cHrp.Position - sw2Pos).Magnitude > 14 then
+   MoveDirectly(CFrame.new(sw2Pos + Vector3.new(0, 2, 3)))
+  end
+  cChar = LocalPlayer.Character
+  cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
+  if not cHrp or not IsSea3SubmergedPos(cHrp.Position) then return cHrp ~= nil end
+  if (cHrp.Position - sw2Pos).Magnitude > 26 then return false end
+
+  sw2Pos = getLiveSubNpcPos("Submarine Worker2", sw2Pos)
+  cHrp.CFrame = CFrame.new(sw2Pos + Vector3.new(0, 2, 3))
+  cHrp.AssemblyLinearVelocity = Vector3.zero
+  task.wait(0.2)
+
+  local left = false
+  for attempt = 1, 2 do
+   local okT, resT = pcall(function()
+    return Net:RemoteFunction("SubmarineTransportation"):InvokeServer("InitiateTeleport", locName)
+   end)
+   if okT and (type(resT) == "table" or resT == true) then
+    left = true
+    break
+   end
+   if attempt == 1 then
+    cHrp.CFrame = CFrame.new(sw2Pos + Vector3.new(0, 2, 3))
+    cHrp.AssemblyLinearVelocity = Vector3.zero
+    task.wait(0.3)
+   end
+  end
+  if not left then
+   pcall(function() Net:RemoteFunction("SubmarineWorkerSpeak"):InvokeServer("LeaveAbnormally") end)
+   pcall(function() Net:RemoteFunction("SubmarineTransportation"):InvokeServer("LeaveAbnormally") end)
+  end
+  for _ = 1, 12 do
+   task.wait(0.25)
+   local aChar = LocalPlayer.Character
+   local aHrp = aChar and aChar:FindFirstChild("HumanoidRootPart")
+   if aHrp and not IsSea3SubmergedPos(aHrp.Position) then
+    aHrp.AssemblyLinearVelocity = Vector3.zero
+    return true
+   end
+  end
+  return false
+ end
+
+ function Travel.ExecutePlan(plan)
+  if not plan or type(plan.steps) ~= "table" or #plan.steps == 0 then
+   return false
+  end
+  Travel.LastRoute = {
+   at = os.time(),
+   mode = plan.mode,
+   summary = plan.summary,
+   savedSec = plan.savedSec,
+   totalBeli = plan.totalBeli,
+  }
+  local anyOk = false
+  for _, step in ipairs(plan.steps) do
+   local ok = false
+   if step.kind == "portal_req" then
+    ok = execRequestEntrancePortal(step)
+   elseif step.kind == "portal_c" then
+    ok = execBoatCastlePortalC(step)
+   elseif step.kind == "sub_enter" then
+    ok = EnterSubmergedViaTiki()
+    if not ok then _portalCooldown["SubEnter"] = os.clock() + 20 end
+   elseif step.kind == "sub_exit" then
+    ok = execSubmarineExitStop(step.meta and step.meta.locName or "Tiki Outpost")
+   end
+   if not ok then
+    break
+   end
+   anyOk = true
+  end
+  return anyOk
+ end
+
+ function Travel.RunSurfaceShortcuts(hrp, targetPos, opts)
+  if not Travel.Enabled or not hrp or not targetPos or not isSea3Active() then
+   return hrp
+  end
+  local plan = Travel.PlanRoute(hrp.Position, targetPos, opts)
+  if #plan.steps > 0 then
+   Travel.ExecutePlan(plan)
+   local cChar = LocalPlayer.Character
+   return (cChar and cChar:FindFirstChild("HumanoidRootPart")) or hrp
+  end
+  return hrp
+ end
+
+ function Travel.ExitSubmergedSmart(targetPos, opts)
+  if not isSea3Active() then
+   return ExitSubmergedViaSubmarine(targetPos)
+  end
+  local cChar = LocalPlayer.Character
+  local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
+  if not cHrp or not IsSea3SubmergedPos(cHrp.Position) then return false end
+  local plan = Travel.PlanRoute(cHrp.Position, targetPos, opts)
+  if #plan.steps > 0 and plan.steps[1].kind == "sub_exit" then
+   if Travel.ExecutePlan(plan) then
+    local aChar = LocalPlayer.Character
+    local aHrp = aChar and aChar:FindFirstChild("HumanoidRootPart")
+    return aHrp ~= nil and not IsSea3SubmergedPos(aHrp.Position)
+   end
+  end
+  return ExitSubmergedViaSubmarine(targetPos)
+ end
 end
 
 function Polar.Teleport:To(targetCFrame, opts)
@@ -2048,6 +2633,8 @@ function Polar.Teleport:To(targetCFrame, opts)
  end
 
  -- Sea 3 Submerged Island: mantener cargado en Workspace y usar Submarino con proximidad real al NPC
+ local _humNow = char:FindFirstChildOfClass("Humanoid")
+ local _canUseShortcuts = (not opts.noShortcuts) and (not _humNow or not _humNow.Sit)
  if IsSea3SubmergedPos(targetPos) then
   EnsureSubmergedMapLoaded()
   if not IsSea3SubmergedPos(hrp.Position) then
@@ -2060,7 +2647,9 @@ function Polar.Teleport:To(targetCFrame, opts)
    end
   end
  elseif IsSea3SubmergedPos(hrp.Position) and not IsSea3SubmergedPos(targetPos) then
-  local exited = ExitSubmergedViaSubmarine(targetPos)
+  local exited = (Polar.Travel and type(Polar.Travel.ExitSubmergedSmart) == "function")
+   and Polar.Travel.ExitSubmergedSmart(targetPos, opts)
+   or ExitSubmergedViaSubmarine(targetPos)
   local aChar = LocalPlayer.Character
   hrp = (aChar and aChar:FindFirstChild("HumanoidRootPart")) or hrp
   if (not exited) or (not hrp) or IsSea3SubmergedPos(hrp.Position) then
@@ -2069,12 +2658,12 @@ function Polar.Teleport:To(targetCFrame, opts)
   end
  end
 
- -- Sea 3 BoatCastleTeleporters & Tiki Submarine shortcut: optimizar viajes largos en superficie
- if (not IsSea3SubmergedPos(hrp.Position)) and (not IsSea3SubmergedPos(targetPos)) and (not IsSea3BeautifulDomainPos(hrp.Position)) and (not IsSea3BeautifulDomainPos(targetPos)) then
-  hrp = MoveViaSea3SurfaceShortcuts(hrp, targetPos)
+ -- Sea 3 global smart router: Castle Portals A/B/C (0 Beli, 1-hop/2-hop) & Tiki Submarine shortcut
+ if _canUseShortcuts and (not IsSea3SubmergedPos(hrp.Position)) and (not IsSea3SubmergedPos(targetPos)) and (not IsSea3BeautifulDomainPos(hrp.Position)) and (not IsSea3BeautifulDomainPos(targetPos)) then
+  hrp = MoveViaSea3SurfaceShortcuts(hrp, targetPos, opts)
  end
 
- return MoveDirectly(targetCFrame)
+ return MoveDirectly(targetCFrame, opts)
 end
 
 function Polar.Teleport:ToIsland(islandName)
