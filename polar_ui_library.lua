@@ -187,6 +187,7 @@ local TabMeta = {
     ["Server Hop"]   = { icon = "rbxassetid://82115431450716",  width = 105 },
     ["Misc"]         = { icon = "rbxassetid://137985950260873", width = 65 },
     ["Sea Event"]    = { icon = "rbxassetid://115481449706054", width = 93 },
+    ["Sea Events"]   = { icon = "rbxassetid://115481449706054", width = 98 },
     ["Dungeon"]      = { icon = "rbxassetid://104575804564229", width = 88 },
     ["Trials"]       = { icon = "rbxassetid://138575837887336", width = 68 }
 }
@@ -1725,6 +1726,9 @@ function PolarUI:MakeWindow(config)
     tabScroll.ScrollBarImageTransparency = 1
     tabScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
     tabScroll.AutomaticCanvasSize = Enum.AutomaticSize.X
+    tabScroll.ScrollingDirection = Enum.ScrollingDirection.X
+    tabScroll.ScrollingEnabled = true
+    tabScroll.ElasticBehavior = Enum.ElasticBehavior.WhenScrollable
     tabScroll.ZIndex = 206
     tabScroll.Parent = tabBar
 
@@ -1733,6 +1737,19 @@ function PolarUI:MakeWindow(config)
     tabLayout.Padding = UDim.new(0, 4)
     tabLayout.SortOrder = Enum.SortOrder.LayoutOrder
     tabLayout.Parent = tabScroll
+
+    -- Explicit CanvasSize sync + vertical wheel -> horizontal scroll for reliable scrolling past Misc
+    local function syncTabCanvas()
+        tabScroll.CanvasSize = UDim2.new(0, math.max(0, tabLayout.AbsoluteContentSize.X + 14), 0, 0)
+    end
+    tabLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncTabCanvas)
+    tabScroll.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseWheel then
+            local maxX = math.max(0, tabLayout.AbsoluteContentSize.X + 14 - tabScroll.AbsoluteSize.X)
+            local nextX = math.clamp(tabScroll.CanvasPosition.X - (input.Position.Z * 56), 0, maxX)
+            tabScroll.CanvasPosition = Vector2.new(nextX, 0)
+        end
+    end)
 
     -- 6. Main Content Area ({0, 5}, {0, 70}, Size {0, 500}, {0, 255})
     local contentFrame = Instance.new("Frame")
@@ -1793,8 +1810,11 @@ function PolarUI:MakeTab(tabConfig)
     local isFirstTab = (next(self.TabFrames) == nil)
 
     -- Tab Button (GothamBold 14px)
+    self._TabOrderCounter = (self._TabOrderCounter or 0) + 1
+    local explicitOrder = type(tabConfig) == "table" and tonumber(tabConfig.LayoutOrder) or nil
     local btn = Instance.new("TextButton")
     btn.Name = "TabBtn_" .. tabTitle
+    btn.LayoutOrder = explicitOrder or (self._TabOrderCounter * 10)
     btn.Size = UDim2.new(0, tabWidth, 0, 24)
     btn.BackgroundTransparency = 1
     btn.BorderSizePixel = 0

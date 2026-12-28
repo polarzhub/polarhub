@@ -5568,7 +5568,39 @@ local function BuildUI()
         return
     end
 
-    local Tab = Window:MakeTab({ Title = "Sea Events" })
+    local Tab = Window:MakeTab({ Title = "Sea Event", LayoutOrder = 35 })
+    -- Place Sea Event cleanly at 4th tab (after Home, Stats, Status) even on older PolarUI builds
+    pcall(function()
+        local ordered = {
+            ["Home"] = 10,
+            ["Stats"] = 20,
+            ["Status"] = 30,
+            ["Sea Event"] = 35,
+            ["Shop"] = 40,
+            ["Quest Farm"] = 50,
+            ["Teleport"] = 60,
+            ["Combat PvP"] = 70,
+            ["Server Hop"] = 80,
+            ["Misc"] = 90,
+        }
+        if type(Window.TabFrames) == "table" then
+            for name, data in pairs(Window.TabFrames) do
+                if data and data.Btn and ordered[name] then
+                    data.Btn.LayoutOrder = ordered[name]
+                end
+            end
+        elseif Tab and Tab.Btn then
+            Tab.Btn.LayoutOrder = 35
+        end
+        if Window.TabScroll then
+            Window.TabScroll.CanvasPosition = Vector2.new(0, 0)
+            Window.TabScroll.ScrollingDirection = Enum.ScrollingDirection.X
+            local layout = Window.TabScroll:FindFirstChildOfClass("UIListLayout")
+            if layout then
+                Window.TabScroll.CanvasSize = UDim2.new(0, math.max(0, layout.AbsoluteContentSize.X + 14), 0, 0)
+            end
+        end
+    end)
     Polar.TabSeaEvents = Tab
     getgenv().PolarTabSeaEvents = Tab
 
