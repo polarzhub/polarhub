@@ -1876,8 +1876,13 @@ function Hazards.Nav.GetBoatProfile(boat, root, tel)
     end
 
     -- SPEED_DECAY = 40, REVERSE_DIVISOR = 1.4 (from verified Modules.Boats.Config)
+    -- Scale lookahead generously with speed & turn radius so giant walls & small rocks are dodged EARLY!
     local stopDist = (horizSpeed * horizSpeed) / (2 * 56) + cached.length * 0.35
-    local lookahead = math.clamp(math.max(cached.length * 2.5 + 140, horizSpeed * 2.7 + stopDist + cached.bowOffset * 0.6), 280, 1500)
+    local lookahead = math.clamp(
+        math.max(cached.length * 4.5 + 320, horizSpeed * 6.5 + stopDist + effTurnR * 1.4 + cached.bowOffset * 0.6),
+        750,
+        1850
+    )
 
     return {
         width = cached.width,
@@ -2244,7 +2249,8 @@ function Hazards.Nav.SnapshotObstacles(boat, pos, lookahead, profile)
         fallsToRim = math.huge,
     }
     local px, pz = pos.X, pos.Z
-    local queryR = lookahead + profile.length + 420
+    -- Far horizon query for pure-math SeaFormations OBBs (catches giant walls 2,500st+ ahead!)
+    local queryR = math.max(lookahead, 1850) + profile.length + 750
 
     -- 1. SeaMap shoreline gradient (critical for Tiki Outpost where SeaChart.Isles is empty!)
     local sm = Hazards.Nav.GetSeaMap()
@@ -2404,21 +2410,27 @@ function Hazards.Nav.ScorePointSoftCost(px, pz, snap, profile, extraMargin, star
     local hardBlock = false
     local hw = profile.halfWidth
 
-    -- Exact OBB SeaFormations collision & soft cushion (oriented rock walls & arches!)
+    -- Exact OBB SeaFormations collision & proactive cushion (giant walls vs small rocks!)
+    local inHarbor = (startToShore ~= nil and startToShore < 320)
     local minObb = math.huge
     for _, fp in ipairs(snap.footprints) do
-        -- Fast bounding-circle reject before OBB math
         local dx, dz = px - fp.x, pz - fp.z
         local reach = (fp.reach or math.max(fp.halfX, fp.halfZ) * 1.42)
-        local maxCheck = reach + hw + extraMargin + 95
+        local isGiant = (reach >= 180)
+        local softPad = inHarbor and 60 or (isGiant and 255 or 145)
+        local hardPad = inHarbor and 6 or (isGiant and math.max(extraMargin, 18) + 28 or math.max(extraMargin, 14) + 18)
+        local maxCheck = reach + hw + extraMargin + softPad + 15
         if (dx * dx + dz * dz) <= (maxCheck * maxCheck) then
             local d = Hazards.Nav.FootprintDist(px, pz, fp)
             if d < minObb then minObb = d end
-            if d <= (hw + math.max(extraMargin * 0.5, 6)) then
+            local softR = hw + extraMargin + softPad
+            if d <= (hw + hardPad) then
                 hardBlock = true
-                cost = cost + 6.5
-            elseif d < (hw + extraMargin + 85) then
-                cost = cost + 1.8 * (1 - d / (hw + extraMargin + 85))
+                cost = cost + 7.5
+            elseif d < softR then
+                local u = 1 - (d / math.max(softR, 1))
+                -- Stronger smooth quadratic push so the boat curves early & avoids wall-scraping!
+                cost = cost + (isGiant and 3.6 or 2.8) * (u * u * 0.65 + u * 0.35)
             end
         end
     end
@@ -2551,7 +2563,11 @@ end
 
 function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, profile, snap, rayParams, boxWidth, extraMargin, seaLevel, currentLift, openBiasSide)
     local lookahead = profile.lookahead
-    local segs = (lookahead >= 650) and 5 or 4
+    -- Keep harbor sweeps nimble while open-sea lookahead reaches up to 1,850st
+    if snap.toShore and snap.toShore < 320 then
+        lookahead = math.min(lookahead, 680)
+    end
+    local segs = (lookahead >= 1100) and 6 or ((lookahead >= 650) and 5 or 4)
     local segLen = lookahead / segs
     local turnR = math.max(profile.turnRadius, 36)
     local kappa = (steerCmd * 0.92) / turnR
@@ -2608,6 +2624,22 @@ function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, p
         traveled = traveled + segLen
     end
 
+    -- Proactive FAR-HORIZON pure-math OBB scan (+650st beyond Blockcast horizon, zero extra raycasts!)
+    -- Starts gentle dodging 10-15 seconds ahead of giant sea walls & rock clusters!
+    if freeDist >= lookahead and (not snap.toShore or snap.toShore >= 320) and #snap.footprints > 0 then
+        local ex, ez = cx, cz
+        for k = 1, 3 do
+            ex = ex + fx * 220
+            ez = ez + fz * 220
+            local fCost, fHard = Hazards.Nav.ScorePointSoftCost(ex, ez, snap, profile, extraMargin, nil)
+            hazCost = hazCost + fCost * (0.75 - k * 0.14)
+            if fHard then
+                hazCost = hazCost + (2.4 - k * 0.4)
+                break
+            end
+        end
+    end
+
     local avgX, avgZ = (fx + lx) * 0.5, (fz + lz) * 0.5
     local am = math.sqrt(avgX * avgX + avgZ * avgZ)
     if am > 0.001 then avgX, avgZ = avgX / am, avgZ / am end
@@ -2616,7 +2648,7 @@ function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, p
     local freeRatio = math.clamp(freeDist / lookahead, 0, 1)
     -- Critical DWA fix: blocked arcs cannot coast on high target alignment into a wall!
     local alignWeight = (freeRatio >= 0.92) and 2.15 or (2.15 * freeRatio * freeRatio)
-    local smoothPenalty = math.abs(steerCmd - State.Nav.LastSteer) * ((freeRatio >= 0.90) and 0.28 or 0.08)
+    local smoothPenalty = math.abs(steerCmd - State.Nav.LastSteer) * ((freeRatio >= 0.90 and hazCost < 0.15) and 0.24 or 0.10)
     local cruiseBonus = (Config.CruiseSmoothSteer and math.abs(steerCmd) <= 0.28 and freeRatio > 0.96 and hazCost < 0.05) and 0.35 or 0
     local commitBonus = 0
     if os.clock() < State.Nav.CommitUntil and State.Nav.CommitSide ~= 0 then
@@ -2629,7 +2661,7 @@ function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, p
         escapeBonus = 0.55 * math.abs(steerCmd)
     end
 
-    local score = (freeRatio * 4.6) + (align * alignWeight) - (hazCost * 0.72) - smoothPenalty + cruiseBonus + commitBonus + escapeBonus
+    local score = (freeRatio * 4.6) + (align * alignWeight) - (hazCost * 0.78) - smoothPenalty + cruiseBonus + commitBonus + escapeBonus
     return {
         steer = steerCmd,
         score = score,
@@ -3134,6 +3166,8 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         status = (steer >= 0) and "Rodeando muro (Der)" or "Rodeando muro (Izq)"
     elseif centerEv.freeRatio < 0.90 or (math.abs(steer) >= 0.35 and (best.hazCost > 0.2 or best.freeRatio < 0.95)) then
         status = (steer >= 0) and "Esquiva Der" or "Esquiva Izq"
+    elseif centerEv.hazCost >= 0.22 and math.abs(steer) >= 0.10 then
+        status = (steer >= 0) and "Anticipa Der" or "Anticipa Izq"
     elseif openStraight and Config.CruiseSmoothSteer then
         status = "Cruise OK"
     end
