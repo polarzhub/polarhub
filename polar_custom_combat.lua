@@ -35,7 +35,7 @@ PolarCombat.__index = PolarCombat
 
 -- State & Configuration
 PolarCombat.Enabled = false
-PolarCombat.FastAttackDelay = 0.10
+PolarCombat.FastAttackDelay = 0
 PolarCombat.HoverHeight = 16.5
 PolarCombat.Combo = 1
 PolarCombat.LastAttackTime = 0
@@ -44,6 +44,18 @@ PolarCombat.CurrentTargetPart = nil
 PolarCombat.TargetHoverCFrame = nil
 PolarCombat.IsBusyWithSkills = false
 PolarCombat.AimTargetPos = nil
+PolarCombat._tapInFlight = setmetatable({}, { __mode = "k" })
+PolarCombat._lastTapAt = setmetatable({}, { __mode = "k" })
+PolarCombat._lastActivateAt = setmetatable({}, { __mode = "k" })
+PolarCombat._clusterCache = nil
+PolarCombat._lastAtkMeleeScan = 0
+
+local ALLOW_PROP_OPTS = { allowAnyBasePart = true }
+local DEFAULT_VISUAL_COOLDOWN = 0.12
+local CLUSTER_CACHE_TTL = 0.035
+local FRUIT_TAP_INTERVAL = 0.035
+local WeaponDataModule = nil
+local weaponFrontHitsCache = {}
 
 -- Remotes & Modules Resolution
 local NetModule = ReplicatedStorage:WaitForChild("Modules", 5) and ReplicatedStorage.Modules:WaitForChild("Net", 5)
@@ -66,6 +78,38 @@ pcall(function()
         atkMeleeCached = filtergc("function", {Name = "attackMelee"}, true)
     end
 end)
+
+local function needsFrontPitch(tool)
+    if not tool then return false end
+    local wName = tool:GetAttribute("WeaponName") or tool.Name
+    local cached = weaponFrontHitsCache[wName]
+    if cached ~= nil then return cached end
+    if not WeaponDataModule then
+        local mods = ReplicatedStorage:FindFirstChild("Modules")
+        local wdInst = mods and mods:FindFirstChild("WeaponData")
+        if wdInst then
+            local ok, m = pcall(require, wdInst)
+            if ok and type(m) == "table" then
+                WeaponDataModule = m
+            end
+        end
+    end
+    local needs = false
+    if WeaponDataModule then
+        local pure = string.lower(string.gsub(wName, "%s", ""))
+        local wd = WeaponDataModule[wName] or WeaponDataModule[pure]
+        if wd and wd.ValidateFrontHits == true then
+            needs = true
+        end
+    end
+    weaponFrontHitsCache[wName] = needs
+    return needs
+end
+
+local function setMouseModuleTarget(aimPos, targetPart)
+    MouseModule.Hit = CFrame.new(aimPos)
+    MouseModule.Target = targetPart
+end
 
 -- Whitelist Limbs (Blox Fruits CombatUtil u124 Table + ModelHitbox for SeaBeasts/M1HitRegistry)
 local VALID_LIMBS = {
@@ -108,10 +152,7 @@ function PolarCombat:SetAimTarget(targetPart, opts)
     self.AimTargetPos = aimPos
 
     if MouseModule and type(MouseModule) == "table" then
-        pcall(function()
-            MouseModule.Hit = CFrame.new(aimPos)
-            MouseModule.Target = targetPart
-        end)
+        pcall(setMouseModuleTarget, aimPos, targetPart)
     end
 
     local char = LocalPlayer.Character
@@ -125,7 +166,7 @@ function PolarCombat:SetAimTarget(targetPart, opts)
 
     local root = char and char:FindFirstChild("HumanoidRootPart")
     if root then
-        if opts and opts.preservePitch then
+        if (opts and opts.preservePitch) or needsFrontPitch(tool) then
             if (aimPos - root.Position).Magnitude > 0.25 then
                 root.CFrame = CFrame.lookAt(root.Position, aimPos)
             end
@@ -141,6 +182,16 @@ function PolarCombat:ResetDebounces()
         GlobalModule.tapCooldown = 0
         GlobalModule.busy = nil
         GlobalModule.castTimer = 0
+    end
+    if not atkMeleeCached and filtergc then
+        local now = os.clock()
+        if (now - (self._lastAtkMeleeScan or 0)) >= 2.0 then
+            self._lastAtkMeleeScan = now
+            local ok, fn = pcall(filtergc, "function", {Name = "attackMelee"}, true)
+            if ok and fn then
+                atkMeleeCached = fn
+            end
+        end
     end
     if atkMeleeCached then
         pcall(debug.setupvalue, atkMeleeCached, 2, false)
@@ -291,6 +342,166 @@ end
 -- ==============================================================================
 -- PURE UNCONSTRAINED ATTACK DISPATCH (ZERO COMBATCONTROLLER RELIANCE)
 -- ==============================================================================
+local function resolveAttackCluster(self, targetMob, hitPart, hrpPos, aoeRange, opts)
+    if opts.singleTarget then
+        return { {targetMob, hitPart} }
+    end
+
+    local maxAoE = opts.maxAoE or 6
+    local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    if hrp and (hrp:FindFirstChild("Buddha") or hrp:FindFirstChild("Buddha2")) then
+        maxAoE = math.max(maxAoE, 10)
+    end
+
+    local now = os.clock()
+    local includeSeaBeasts = opts.includeSeaBeasts == true
+    local cache = self._clusterCache
+    if cache
+        and (now - cache.at) < CLUSTER_CACHE_TTL
+        and cache.targetMob == targetMob
+        and cache.hitPart == hitPart
+        and cache.range == aoeRange
+        and cache.maxAoE == maxAoE
+        and cache.includeSeaBeasts == includeSeaBeasts
+        and cache.extraMobs == opts.extraMobs
+    then
+        local allAlive = true
+        for i = 2, #cache.list do
+            local pair = cache.list[i]
+            local m, p = pair[1], pair[2]
+            if not m or not m.Parent or not p or not p.Parent then
+                allAlive = false
+                break
+            end
+        end
+        if allAlive then
+            return cache.list
+        end
+    end
+
+    local cluster = { {targetMob, hitPart} }
+    local seen = { [targetMob] = true }
+
+    local function tryAdd(otherMob, checkHp)
+        if not otherMob or seen[otherMob] or not otherMob.Parent or not otherMob:IsA("Model") or #cluster >= maxAoE then
+            return
+        end
+        local oHum = otherMob:FindFirstChildOfClass("Humanoid")
+        local isDeadAttr = otherMob:GetAttribute("Act") == "Death"
+        local alive = (not isDeadAttr) and ((not checkHp) or (oHum and oHum.Health > 0) or (not oHum and (tonumber(otherMob:GetAttribute("Health")) or 0) > 0))
+        if alive then
+            local oPart = self:GetValidHitPart(otherMob)
+            if oPart and (oPart.Position - hrpPos).Magnitude <= aoeRange then
+                seen[otherMob] = true
+                cluster[#cluster + 1] = {otherMob, oPart}
+            end
+        end
+    end
+
+    if opts.extraMobs then
+        for _, cMob in ipairs(opts.extraMobs) do
+            tryAdd(cMob, true)
+        end
+    end
+
+    local enemies = workspace:FindFirstChild("Enemies")
+    if enemies then
+        for _, otherMob in ipairs(enemies:GetChildren()) do
+            tryAdd(otherMob, true)
+        end
+    end
+
+    if includeSeaBeasts then
+        local seaBeasts = workspace:FindFirstChild("SeaBeasts")
+        if seaBeasts then
+            for _, sb in ipairs(seaBeasts:GetChildren()) do
+                tryAdd(sb, false)
+            end
+        end
+    end
+
+    self._clusterCache = {
+        at = now,
+        targetMob = targetMob,
+        hitPart = hitPart,
+        range = aoeRange,
+        maxAoE = maxAoE,
+        includeSeaBeasts = includeSeaBeasts,
+        extraMobs = opts.extraMobs,
+        list = cluster,
+    }
+    return cluster
+end
+
+local function dispatchServerHits(cd, combo, hitPart, cluster, skipRegisterAttack)
+    if RegisterAttack and not skipRegisterAttack then
+        RegisterAttack:FireServer(cd, combo)
+    end
+    if GlobalModule and GlobalModule.SendHitsToServer then
+        GlobalModule.SendHitsToServer(hitPart, cluster)
+    elseif RegisterHit then
+        RegisterHit:FireServer(hitPart, cluster)
+    end
+end
+
+local function fireFruitTapAsync(combat, remFunc, pos)
+    pcall(remFunc.InvokeServer, remFunc, "TAP", nil, pos)
+    combat._tapInFlight[remFunc] = nil
+end
+
+local function dispatchToolPulse(combat, tool, hitPart, isFruit, opts, now)
+    local visualCd = opts.alwaysActivate and 0 or (opts.visualCooldown or DEFAULT_VISUAL_COOLDOWN)
+    local allowVisual = (now - (combat._lastActivateAt[tool] or 0)) >= visualCd
+
+    if isFruit then
+        local pos = hitPart.Position
+        local mousePos = tool:FindFirstChild("MousePos") or tool:FindFirstChild("Mouse")
+        if mousePos and mousePos:IsA("Vector3Value") then
+            mousePos.Value = pos
+        end
+        local remEvent = tool:FindFirstChild("RemoteEvent") or tool:FindFirstChildWhichIsA("RemoteEvent")
+        if remEvent then
+            remEvent:FireServer(pos)
+        end
+        local remFunc = tool:FindFirstChild("RemoteFunction") or tool:FindFirstChildWhichIsA("RemoteFunction")
+        if remFunc then
+            if opts.asyncFruitTap ~= false then
+                -- Keep Fruit TAP invokes non-blocking and non-stacking under frame-rate combat loops
+                if not combat._tapInFlight[remFunc] and (now - (combat._lastTapAt[remFunc] or 0)) >= FRUIT_TAP_INTERVAL then
+                    combat._tapInFlight[remFunc] = true
+                    combat._lastTapAt[remFunc] = now
+                    task.spawn(fireFruitTapAsync, combat, remFunc, pos)
+                end
+            else
+                remFunc:InvokeServer("TAP", nil, pos)
+            end
+        end
+        if allowVisual then
+            combat._lastActivateAt[tool] = now
+            if not opts.skipFruitCas and GlobalModule and GlobalModule.casFunc then
+                local u15 = {
+                    KeyCode = Enum.KeyCode.G,
+                    UserInputState = Enum.UserInputState.Begin,
+                    Position = UserInputService:GetMouseLocation(),
+                    Changed = tool.Deactivated
+                }
+                GlobalModule.casFunc("DevilFruit", Enum.UserInputState.Begin, u15, Enum.KeyCode.G)
+            end
+            tool:Activate()
+        end
+    elseif allowVisual then
+        combat._lastActivateAt[tool] = now
+        if opts.useVirtualUser then
+            local vu = game:GetService("VirtualUser")
+            if vu then
+                vu:CaptureController()
+                vu:ClickButton1(Vector2.zero)
+            end
+        end
+        tool:Activate()
+    end
+end
+
 function PolarCombat:ExecuteAttack(targetMob, targetHitPart, opts)
     opts = type(opts) == "table" and opts or {}
     if not targetMob or not targetMob.Parent then return false end
@@ -304,11 +515,11 @@ function PolarCombat:ExecuteAttack(targetMob, targetHitPart, opts)
     if not tool then return false end
 
     local now = os.clock()
-    if opts.minCooldown and (now - (self.LastAttackTime or 0)) < opts.minCooldown then
+    if opts.minCooldown and opts.minCooldown > 0 and (now - (self.LastAttackTime or 0)) < opts.minCooldown then
         return false
     end
 
-    local hitPart = targetHitPart or self:GetValidHitPart(targetMob, { allowAnyBasePart = opts.allowDeadOrProp })
+    local hitPart = targetHitPart or self:GetValidHitPart(targetMob, opts.allowDeadOrProp and ALLOW_PROP_OPTS or nil)
     if not hitPart then return false end
 
     local aoeRange = opts.range or 55
@@ -320,7 +531,7 @@ function PolarCombat:ExecuteAttack(targetMob, targetHitPart, opts)
 
     -- 1. Silent aim at hit part (salvo que el llamador ya haya aplicado su propio aim)
     if not opts.noAim then
-        self:SetAimTarget(hitPart)
+        self:SetAimTarget(hitPart, opts)
     end
 
     -- 2. Clear debounces
@@ -329,115 +540,19 @@ function PolarCombat:ExecuteAttack(targetMob, targetHitPart, opts)
     -- 3. Check weapon category
     local isFruit = tool.ToolTip == "Blox Fruit" or tool:GetAttribute("WeaponType") == "Demon Fruit"
 
-    -- 4. Advance attack combo
+    -- 4. Advance attack combo without imposing an artificial swing cooldown floor
     self.Combo = ((self.Combo or 1) % 4) + 1
     local combo = opts.comboOverride or self.Combo
-    local delay = opts.delay or self.FastAttackDelay or 0.10
-    local cd = opts.attackCd or math.max(delay, 0.12)
+    local cd = (opts.attackCd ~= nil) and opts.attackCd or 0
 
-    -- 5. Collect clustered enemies (optional priority extraMobs & SeaBeasts / M1HitRegistry)
-    local cluster = { {targetMob, hitPart} }
-    local seen = { [targetMob] = true }
-    if not opts.singleTarget then
-        local maxAoE = opts.maxAoE or 6
-        local isBuddha = hrp:FindFirstChild("Buddha") or hrp:FindFirstChild("Buddha2")
-        if isBuddha then maxAoE = math.max(maxAoE, 10) end
+    -- 5. Resolve AoE cluster (cached briefly to prevent per-frame Enemies traversal overhead)
+    local cluster = resolveAttackCluster(self, targetMob, hitPart, hrp.Position, aoeRange, opts)
 
-        local function tryAdd(otherMob, checkHp)
-            if not otherMob or seen[otherMob] or not otherMob.Parent or not otherMob:IsA("Model") or #cluster >= maxAoE then
-                return
-            end
-            local oHum = otherMob:FindFirstChildOfClass("Humanoid")
-            local isDeadAttr = otherMob:GetAttribute("Act") == "Death"
-            local alive = (not isDeadAttr) and ((not checkHp) or (oHum and oHum.Health > 0) or (not oHum and (tonumber(otherMob:GetAttribute("Health")) or 0) > 0))
-            if alive then
-                local oPart = self:GetValidHitPart(otherMob)
-                if oPart and (oPart.Position - hrp.Position).Magnitude <= aoeRange then
-                    seen[otherMob] = true
-                    table.insert(cluster, {otherMob, oPart})
-                end
-            end
-        end
+    -- 6. Dispatch Hits to Server through CombatUtil/Global session token v3 (every frame at max throughput)
+    pcall(dispatchServerHits, cd, combo, hitPart, cluster, opts.skipRegisterAttack)
 
-        if opts.extraMobs then
-            for _, cMob in ipairs(opts.extraMobs) do
-                tryAdd(cMob, true)
-            end
-        end
-
-        local enemies = workspace:FindFirstChild("Enemies")
-        if enemies then
-            for _, otherMob in ipairs(enemies:GetChildren()) do
-                tryAdd(otherMob, true)
-            end
-        end
-
-        if opts.includeSeaBeasts then
-            local seaBeasts = workspace:FindFirstChild("SeaBeasts")
-            if seaBeasts then
-                for _, sb in ipairs(seaBeasts:GetChildren()) do
-                    tryAdd(sb, false)
-                end
-            end
-        end
-    end
-
-    -- 6. Dispatch Hits to Server through CombatUtil/Global session token v3 (never raw RegisterHit without v3)
-    pcall(function()
-        if RegisterAttack and not opts.skipRegisterAttack then
-            RegisterAttack:FireServer(cd, combo)
-        end
-        if GlobalModule and GlobalModule.SendHitsToServer then
-            GlobalModule.SendHitsToServer(hitPart, cluster)
-        elseif RegisterHit then
-            RegisterHit:FireServer(hitPart, cluster)
-        end
-    end)
-
-    -- 7. Trigger Tool Activation / Fruit TAP
-    if isFruit then
-        pcall(function()
-            local mousePos = tool:FindFirstChild("MousePos") or tool:FindFirstChild("Mouse")
-            if mousePos and mousePos:IsA("Vector3Value") then
-                mousePos.Value = hitPart.Position
-            end
-            if not opts.skipFruitCas and GlobalModule and GlobalModule.casFunc then
-                local u15 = {
-                    KeyCode = Enum.KeyCode.G,
-                    UserInputState = Enum.UserInputState.Begin,
-                    Position = UserInputService:GetMouseLocation(),
-                    Changed = tool.Deactivated
-                }
-                GlobalModule.casFunc("DevilFruit", Enum.UserInputState.Begin, u15, Enum.KeyCode.G)
-            end
-            local remFunc = tool:FindFirstChild("RemoteFunction") or tool:FindFirstChildWhichIsA("RemoteFunction")
-            if remFunc then
-                if opts.asyncFruitTap then
-                    task.spawn(function()
-                        pcall(function() remFunc:InvokeServer("TAP", nil, hitPart.Position) end)
-                    end)
-                else
-                    remFunc:InvokeServer("TAP", nil, hitPart.Position)
-                end
-            end
-            local remEvent = tool:FindFirstChild("RemoteEvent") or tool:FindFirstChildWhichIsA("RemoteEvent")
-            if remEvent then
-                remEvent:FireServer(hitPart.Position)
-            end
-            tool:Activate()
-        end)
-    else
-        pcall(function()
-            if opts.useVirtualUser then
-                local vu = game:GetService("VirtualUser")
-                if vu then
-                    vu:CaptureController()
-                    vu:ClickButton1(Vector2.zero)
-                end
-            end
-            tool:Activate()
-        end)
-    end
+    -- 7. Trigger non-blocking Fruit TAP + smooth cosmetic Tool Activation
+    pcall(dispatchToolPulse, self, tool, hitPart, isFruit, opts, now)
 
     return true
 end

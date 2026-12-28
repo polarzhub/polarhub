@@ -377,6 +377,7 @@ local function AttackInstance(targetInstance, duration)
     local combat = (Polar and Polar.Combat) or getgenv().PolarCombat
 
     while os.clock() - startTime < duration do
+        local atkDelay = 0.1
         pcall(function()
             if isTerrainSwing then
                 local tool = char:FindFirstChildOfClass("Tool")
@@ -384,10 +385,11 @@ local function AttackInstance(targetInstance, duration)
             else
                 hrp.CFrame = targetPart.CFrame * CFrame.new(0, 0, 4)
                 if combat and type(combat.ExecuteAttack) == "function" then
+                    atkDelay = (combat.FastAttackDelay ~= nil) and combat.FastAttackDelay or 0
                     combat:ExecuteAttack(targetInstance, targetPart, {
                         singleTarget = true,
                         allowDeadOrProp = true,
-                        delay = 0.2,
+                        delay = atkDelay,
                         range = 40,
                     })
                 else
@@ -396,7 +398,13 @@ local function AttackInstance(targetInstance, duration)
                 end
             end
         end)
-        task.wait(0.2)
+        if isTerrainSwing then
+            task.wait(0.2)
+        elseif atkDelay > 0 then
+            task.wait(atkDelay)
+        else
+            RunService.Heartbeat:Wait()
+        end
     end
 end
 
@@ -419,13 +427,14 @@ local function KillTarget(enemyModel, timeout)
     local combat = (Polar and Polar.Combat) or getgenv().PolarCombat
 
     while enemyModel.Parent and eHum.Health > 0 and (os.clock() - startTime < timeout) do
+        local atkDelay = (combat and combat.FastAttackDelay ~= nil) and combat.FastAttackDelay or 0
         pcall(function()
             hrp.CFrame = eHrp.CFrame * CFrame.new(0, 10, 0) * CFrame.Angles(math.rad(-90), 0, 0)
             if combat and type(combat.ExecuteAttack) == "function" then
                 local hitPart = combat:GetValidHitPart(enemyModel) or eHrp
                 combat:ExecuteAttack(enemyModel, hitPart, {
                     singleTarget = true,
-                    delay = 0.15,
+                    delay = atkDelay,
                     range = 40,
                 })
             else
@@ -433,7 +442,11 @@ local function KillTarget(enemyModel, timeout)
                 if tool then tool:Activate() end
             end
         end)
-        task.wait(0.15)
+        if atkDelay > 0 then
+            task.wait(atkDelay)
+        else
+            RunService.Heartbeat:Wait()
+        end
     end
 
     return (not enemyModel.Parent or eHum.Health <= 0)

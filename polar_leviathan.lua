@@ -2102,14 +2102,14 @@ function CombatStep.StepOnce()
 
         -- Optional M1 fallback (disabled by default: 0 M1HitRegistry tags on Leviathan template)
         if Config.UseM1Fallback and actualDist <= (Config.MaxM1Range or 95) then
-            local atkDelay = Polar.Combat.FastAttackDelay or 0.10
+            local atkDelay = (Polar.Combat.FastAttackDelay ~= nil) and Polar.Combat.FastAttackDelay or 0
             pcall(Polar.Combat.ExecuteAttack, Polar.Combat, target.model, target.part, {
                 includeSeaBeasts = true,
                 range = Config.MaxM1Range or 95,
                 maxAoE = 10,
                 noAim = true,
                 delay = atkDelay,
-                minCooldown = math.max(atkDelay, 0.08),
+                minCooldown = atkDelay,
             })
         end
     end

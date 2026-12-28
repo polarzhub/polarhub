@@ -171,8 +171,8 @@ local function ExclusiveTargetLock(targetCF, enemyName, timeoutSecs)
  timeoutSecs = timeoutSecs or 90
  getgenv().PolarFastAttackEnabled = true
  
- local timeout = 0
- while timeout < timeoutSecs do
+ local startClock = os.clock()
+ while (os.clock() - startClock) < timeoutSecs do
  local char = LocalPlayer.Character
  local hrp = char and char:FindFirstChild("HumanoidRootPart")
  if not hrp then break end
@@ -196,11 +196,17 @@ local function ExclusiveTargetLock(targetCF, enemyName, timeoutSecs)
  end
  
  local combat = (Polar and Polar.Combat) or getgenv().PolarCombat
+ local atkDelay = (combat and combat.FastAttackDelay ~= nil) and combat.FastAttackDelay or 0
  if combat and type(combat.ExecuteAttack) == "function" then
   local p = combat:GetValidHitPart(target)
   if p then
-   combat:ExecuteAttack(target, p, { singleTarget = true, range = 60, delay = 0.12 })
+   combat:ExecuteAttack(target, p, { singleTarget = true, range = 60, delay = atkDelay })
   end
+ end
+ if atkDelay > 0 then
+  task.wait(atkDelay)
+ else
+  RunService.Heartbeat:Wait()
  end
  else
  if Polar.Teleport and Polar.Teleport.To then
@@ -208,13 +214,11 @@ local function ExclusiveTargetLock(targetCF, enemyName, timeoutSecs)
  else
  hrp.CFrame = targetCF
  end
- task.wait(1)
+ task.wait(0.4)
  if not Polar.World or not Polar.World:IsEnemyAlive(enemyName) then
  break
  end
  end
- task.wait(0.4)
- timeout = timeout + 1
  end
  
  getgenv().PolarFastAttackEnabled = false

@@ -95,7 +95,7 @@ PolarMastery.GunKeys = {"Z", "X"}
 PolarMastery.BringMonster = true
 PolarMastery.BringRadius = 250
 PolarMastery.HoverHeight = 16.5
-PolarMastery.FastAttackDelay = 0.10
+PolarMastery.FastAttackDelay = 0
 PolarMastery.PosMethod = "Above"
 
 -- Boss Farm
@@ -196,13 +196,45 @@ function PolarMastery:SetAimTarget(targetRoot)
         end
     end
 
-    -- Orientación horizontal segura: solo aplicar si la distancia horizontal > 1.5 studs
+    -- Orientación segura: 3D pitch para ValidateFrontHits (Sanguine/Divine Art) o horizontal para el resto
     local root = char and char:FindFirstChild("HumanoidRootPart")
     if root then
-        local deltaX = aimPos.X - root.Position.X
-        local deltaZ = aimPos.Z - root.Position.Z
-        if (deltaX * deltaX + deltaZ * deltaZ) > 2.25 then
-            root.CFrame = CFrame.lookAt(root.Position, Vector3.new(aimPos.X, root.Position.Y, aimPos.Z))
+        local frontPitch = false
+        if tool then
+            self._frontPitchCache = self._frontPitchCache or {}
+            local wName = tool:GetAttribute("WeaponName") or tool.Name
+            local cached = self._frontPitchCache[wName]
+            if cached == nil then
+                if not self._weaponDataMod then
+                    local mods = ReplicatedStorage:FindFirstChild("Modules")
+                    local wdInst = mods and mods:FindFirstChild("WeaponData")
+                    if wdInst then
+                        local ok, mod = pcall(require, wdInst)
+                        if ok and type(mod) == "table" then
+                            self._weaponDataMod = mod
+                        end
+                    end
+                end
+                if self._weaponDataMod then
+                    local wd = self._weaponDataMod[wName] or self._weaponDataMod[string.lower(string.gsub(wName, "%s", ""))]
+                    cached = wd and wd.ValidateFrontHits == true or false
+                else
+                    cached = false
+                end
+                self._frontPitchCache[wName] = cached
+            end
+            frontPitch = cached
+        end
+        if frontPitch then
+            if (aimPos - root.Position).Magnitude > 0.25 then
+                root.CFrame = CFrame.lookAt(root.Position, aimPos)
+            end
+        else
+            local deltaX = aimPos.X - root.Position.X
+            local deltaZ = aimPos.Z - root.Position.Z
+            if (deltaX * deltaX + deltaZ * deltaZ) > 2.25 then
+                root.CFrame = CFrame.lookAt(root.Position, Vector3.new(aimPos.X, root.Position.Y, aimPos.Z))
+            end
         end
     end
 end
@@ -631,10 +663,31 @@ table.insert(PolarMastery._Connections, RunService.Stepped:Connect(function()
     end
 end))
 
--- Heartbeat: CFrame solid lock y estabilización posterior
+-- Heartbeat: CFrame solid lock, estabilización posterior y pulso M1 a frecuencia nativa de frames
+local function pulseHeartbeatM1()
+    local isActive = PolarMastery.AutoBones or PolarMastery.AutoFarm or PolarMastery.AutoFarmBoss or PolarMastery.AutoKillAllBosses
+    if not isActive or PolarMastery.IsTraveling or PolarMastery.IsBusyWithSkills then return end
+    local Polar = getgenv().Polar
+    if Polar and Polar.Teleport and (Polar.Teleport.IsTeleporting or Polar.Teleport.IsTraveling) then return end
+    local targetMob = PolarMastery.CurrentTarget
+    local tRoot = PolarMastery.CurrentTargetRoot
+    if not targetMob or not targetMob.Parent or not tRoot or not tRoot.Parent then return end
+    if (unhittableUntil[targetMob] or 0) > os.clock() then return end
+    local tHum = targetMob:FindFirstChildOfClass("Humanoid")
+    if not tHum or tHum.Health <= 0 then return end
+    if PolarMastery.EnableMastery and tHum.MaxHealth > 0 then
+        local hpPct = (tHum.Health / tHum.MaxHealth) * 100
+        if hpPct <= (PolarMastery.HealthMobThreshold or 25) and (os.clock() - (PolarMastery.LastSkillBurstAttempt or 0)) >= 1.2 then
+            return
+        end
+    end
+    PolarMastery:PerformM1(targetMob, tRoot)
+end
+
 table.insert(PolarMastery._Connections, RunService.Heartbeat:Connect(function()
     pcall(updateHoverEngine)
     pcall(stabilizeClusterMobs)
+    pcall(pulseHeartbeatM1)
 end))
 
 -- RenderStepped: Sincronización continua de Mouse Virtual interno
@@ -729,9 +782,8 @@ end)
 function PolarMastery:PerformM1(targetMob, targetRoot)
     if not targetMob or not targetRoot then return end
     local now = os.clock()
-    local delay = self.FastAttackDelay or 0.10
-    local minCooldown = math.max(0.04, delay * 0.5)
-    if (now - (self.LastM1Time or 0)) < minCooldown then return end
+    local delay = (self.FastAttackDelay ~= nil) and self.FastAttackDelay or 0
+    if delay > 0 and (now - (self.LastM1Time or 0)) < delay then return end
     self.LastM1Time = now
 
     local tool = self:GetEquippedTool()
@@ -1314,13 +1366,15 @@ local function engageCombatTarget(targetMob, root, clusterName, useClustering)
     end
 
     local hoverY = PolarMastery.HoverHeight or 16.5
-    local desiredHover = CFrame.new(PolarMastery.ClusterCenterPos + Vector3.new(0, hoverY, 0))
+    local hoverPos = PolarMastery.ClusterCenterPos + Vector3.new(0, hoverY, 0)
+    local desiredHover = (hoverY > 0.25) and CFrame.lookAt(hoverPos, PolarMastery.ClusterCenterPos) or CFrame.new(hoverPos)
     local distToTarget = (root.Position - desiredHover.Position).Magnitude
     if distToTarget > 6 then
         PolarMastery:TeleportTo(desiredHover)
         if not targetMob.Parent or tHum.Health <= 0 then return end
         PolarMastery.ClusterCenterPos = tRoot.Position
-        desiredHover = CFrame.new(PolarMastery.ClusterCenterPos + Vector3.new(0, hoverY, 0))
+        hoverPos = PolarMastery.ClusterCenterPos + Vector3.new(0, hoverY, 0)
+        desiredHover = (hoverY > 0.25) and CFrame.lookAt(hoverPos, PolarMastery.ClusterCenterPos) or CFrame.new(hoverPos)
         distToTarget = (root.Position - desiredHover.Position).Magnitude
     end
     PolarMastery.TargetHoverCFrame = desiredHover
@@ -1652,7 +1706,6 @@ local curSession = PolarMastery._CombatSessionId
 
 task.spawn(function()
     while PolarMastery._CombatSessionId == curSession do
-        task.wait(PolarMastery.FastAttackDelay or 0.10)
         PolarMastery._LoopTicks = (PolarMastery._LoopTicks or 0) + 1
         local isActive = PolarMastery.AutoBones or PolarMastery.AutoFarm or PolarMastery.AutoFarmBoss or PolarMastery.AutoKillAllBosses
         if isActive then
@@ -1662,6 +1715,9 @@ task.spawn(function()
                 PolarMastery._LastStepErr = tostring(err)
                 warn("[PolarMastery] Step error: " .. tostring(err))
             end
+            -- Mantener resolucion de mision/objetivo a 25Hz mientras Heartbeat pulsa M1 cada frame
+            local delay = (PolarMastery.FastAttackDelay ~= nil) and PolarMastery.FastAttackDelay or 0
+            task.wait(math.max(delay, 0.04))
         else
             pcall(function()
                 clearHoverInstances()
@@ -1669,6 +1725,7 @@ task.spawn(function()
                     releaseAllTrackedMobs()
                 end
             end)
+            task.wait(0.15)
         end
     end
 end)

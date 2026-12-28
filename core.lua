@@ -4528,7 +4528,17 @@ local FastAttackCombo = 1
 
 task.spawn(function()
 	while getgenv()._PolarCoreSessionId == myCoreSession do
-		local anyFarmActive = (AutoFarmEnabled and getgenv().PolarAutoFarmEnabled ~= false) or getgenv().PolarAutoFarmBossEnabled or getgenv().PolarAutoFarmAllBossesEnabled or getgenv().PolarAutoSaberExpertEnabled or getgenv().PolarAutoMobLeaderEnabled or AutoFarmNearestEnabled or getgenv().PolarAutoBonesEnabled or getgenv().PolarAutoDoughKingEnabled or getgenv().PolarAutoTyrant
+		local anyNamedFarmActive = (AutoFarmEnabled and getgenv().PolarAutoFarmEnabled ~= false)
+			or getgenv().PolarAutoFarmBossEnabled
+			or getgenv().PolarAutoFarmAllBossesEnabled
+			or getgenv().PolarAutoSaberExpertEnabled
+			or getgenv().PolarAutoMobLeaderEnabled
+		local anyFarmActive = anyNamedFarmActive
+			or AutoFarmNearestEnabled
+			or getgenv().PolarAutoBonesEnabled
+			or getgenv().PolarAutoDoughKingEnabled
+			or getgenv().PolarAutoTyrant
+			or getgenv().PolarFastAttackEnabled
 
 		-- DECONFLICTION: If PolarMastery is active, it handles M1 and skill attacks exclusively
 		if getgenv().PolarMastery and (getgenv().PolarMastery.AutoBones or getgenv().PolarMastery.AutoFarm or getgenv().PolarMastery.AutoFarmBoss or getgenv().PolarMastery.AutoKillAllBosses) then
@@ -4537,18 +4547,26 @@ task.spawn(function()
 		end
 
 		if not anyFarmActive then
-			task.wait(0.3)
+			task.wait(0.25)
 			continue
 		end
 
 		local combat = (Polar and Polar.Combat) or getgenv().PolarCombat
-		local delay = (combat and combat.FastAttackDelay) or (getgenv().PolarMastery and getgenv().PolarMastery.FastAttackDelay) or 0.10
-		task.wait(delay)
+		local pm = getgenv().PolarMastery
+		local delay = 0
+		if combat and combat.FastAttackDelay ~= nil then
+			delay = combat.FastAttackDelay
+		elseif pm and pm.FastAttackDelay ~= nil then
+			delay = pm.FastAttackDelay
+		end
 
 		local char = LocalPlayer.Character
 		local hrp = char and char:FindFirstChild("HumanoidRootPart")
 		local hum = GetValidHumanoid(char)
-		if not hrp or not hum or hum.Health <= 0 then continue end
+		if not hrp or not hum or hum.Health <= 0 then
+			task.wait(0.05)
+			continue
+		end
 
 		-- 1. Auto-Equipar Arma Válida (Melee, Sword, Blox Fruit)
 		local currentTool = char:FindFirstChildOfClass("Tool")
@@ -4559,17 +4577,19 @@ task.spawn(function()
 		end
 
 		if not currentTool or not validWeapons[currentTool.ToolTip] or currentTool.Name == "Fishing Rod" then
+			task.wait(0.05)
 			continue
 		end
 
-		local targetEnemyName = GetCurrentTargetEnemyName()
+		local filterByName = anyNamedFarmActive and not AutoFarmNearestEnabled
+		local targetEnemyName = filterByName and GetCurrentTargetEnemyName() or nil
 		local targetMob = nil
 		local targetPart = nil
 		local minDist = FastAttackRange
 
 		if enemiesFolder then
 			for _, npc in ipairs(enemiesFolder:GetChildren()) do
-				if not AutoFarmNearestEnabled and targetEnemyName and targetEnemyName ~= "NearestNPC" and targetEnemyName ~= "Searching Bosses..." and not MatchEnemyName(npc.Name, targetEnemyName) then
+				if filterByName and targetEnemyName and targetEnemyName ~= "NearestNPC" and targetEnemyName ~= "Searching Bosses..." and not MatchEnemyName(npc.Name, targetEnemyName) then
 					continue
 				end
 
@@ -4596,6 +4616,13 @@ task.spawn(function()
 			if combat then
 				combat:ExecuteAttack(targetMob, targetPart, { delay = delay })
 			end
+			if delay > 0 then
+				task.wait(delay)
+			else
+				RunService.Heartbeat:Wait()
+			end
+		else
+			task.wait(0.04)
 		end
 	end
 end)
@@ -4868,9 +4895,9 @@ SecMainFarm:AddSlider({
 
 Polar.Registry:BindSlider(SecMainFarm, {
 	Name = "Fast Attack Delay",
-	Min = 0.05,
+	Min = 0.00,
 	Max = 0.25,
-	Default = (PolarMastery and PolarMastery.FastAttackDelay) or 0.10,
+	Default = (PolarMastery and PolarMastery.FastAttackDelay ~= nil and PolarMastery.FastAttackDelay) or 0.00,
 	Step = 0.01,
 	Decimals = 2,
 	Suffix = "s",

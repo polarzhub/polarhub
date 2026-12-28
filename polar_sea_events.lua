@@ -303,6 +303,8 @@ local State = {
     PatrolAngle = 0,
     WaterPad = nil,
     ActiveCombat = false,
+    FastCombatTarget = nil,
+    LastFastCombatAt = 0,
     CombatDodge = {
         ActiveUntil = 0,
         Reason = "Ninguno",
@@ -4724,6 +4726,7 @@ function Combat.AttackTarget(info)
     end
 
     if d.Retreating then
+        State.FastCombatTarget = nil
         local skyY = math.max(waterY, info.pos.Y) + (Config.RetreatSkyHeight or 360)
         local away = Vector3.new(hrp.Position.X - info.pos.X, 0, hrp.Position.Z - info.pos.Z)
         local awayDir = (away.Magnitude > 1) and away.Unit or Vector3.new(1, 0, 0)
@@ -4880,14 +4883,14 @@ function Combat.AttackTarget(info)
         Util.SafeMoveTo(desiredCF)
     end
 
-    -- Direct link to Polar's main combat engine (same cadence as core.lua farm, full 25Hz hover/dodge!)
+    -- Direct link to Polar's main combat engine (25Hz hover/dodge + native Heartbeat M1 pulse!)
     if Polar.Combat and info.part then
         local atkRange = (info.category == "SeaBeast") and 115 or 72
         local actualDist = (hrp.Position - info.part.Position).Magnitude
         local dodgeAge = now - (d.DodgeStartedAt or now)
         local minSwingWait = (Config.AutoDodgeTerrorsharkFull == true or sbThreat ~= nil) and 0.45 or 0.12
         local safeToSwing = (not dodging) or (dodgeH < 95 and dodgeAge >= minSwingWait)
-        local atkDelay = (Polar.Combat.FastAttackDelay) or 0.10
+        local atkDelay = (Polar.Combat.FastAttackDelay ~= nil) and Polar.Combat.FastAttackDelay or 0
         pcall(function()
             Polar.Combat:SetAimTarget(aimPart, { preservePitch = true })
             if safeToSwing and actualDist <= atkRange then
@@ -4897,10 +4900,21 @@ function Combat.AttackTarget(info)
                     maxAoE = 10,
                     noAim = true,
                     delay = atkDelay,
-                    minCooldown = math.max(atkDelay, 0.08),
+                    minCooldown = atkDelay,
                 })
+                State.FastCombatTarget = {
+                    model = info.model,
+                    part = info.part,
+                    aimPart = aimPart,
+                    range = atkRange,
+                    expiresAt = now + 0.12,
+                }
+            else
+                State.FastCombatTarget = nil
             end
         end)
+    else
+        State.FastCombatTarget = nil
     end
 
     -- Skills are restricted ONLY to NPC Ships (no MovesetClientRunner tapCooldown=10s / busy locks on creatures!)
@@ -4922,6 +4936,41 @@ function Combat.AttackTarget(info)
             end
         end
     end
+end
+
+function Combat.PulseFastCombat()
+    if not Util.IsAlive() or not State.ActiveCombat or State.CombatDodge.Retreating then
+        State.FastCombatTarget = nil
+        return
+    end
+    local targetInfo = State.FastCombatTarget
+    if not targetInfo then return end
+    local now = os.clock()
+    if now > targetInfo.expiresAt or not targetInfo.model or not targetInfo.model.Parent or not targetInfo.part or not targetInfo.part.Parent then
+        State.FastCombatTarget = nil
+        return
+    end
+    if not Polar.Combat then return end
+    local atkDelay = (Polar.Combat.FastAttackDelay ~= nil) and Polar.Combat.FastAttackDelay or 0
+    if atkDelay > 0 and (now - (State.LastFastCombatAt or 0)) < atkDelay then
+        return
+    end
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hrp or not hum or hum.Health <= 0 then return end
+    if (hrp.Position - targetInfo.part.Position).Magnitude > targetInfo.range then return end
+    State.LastFastCombatAt = now
+    local aimP = (targetInfo.aimPart and targetInfo.aimPart.Parent) and targetInfo.aimPart or targetInfo.part
+    Polar.Combat:SetAimTarget(aimP, { preservePitch = true })
+    Polar.Combat:ExecuteAttack(targetInfo.model, targetInfo.part, {
+        includeSeaBeasts = true,
+        range = targetInfo.range,
+        maxAoE = 10,
+        noAim = true,
+        delay = atkDelay,
+        minCooldown = atkDelay,
+    })
 end
 
 -- ==============================================================================
@@ -8764,6 +8813,7 @@ local function FullStopAll()
     Config.IntelEnabled = false
 
     State.ActiveCombat = false
+    State.FastCombatTarget = nil
     State.ActiveIslandTask = false
     Combat.StopDodgeWatchers()
     if Polar.Combat and type(Polar.Combat.ReleaseHover) == "function" then
@@ -8961,6 +9011,7 @@ task.spawn(function()
                 Combat.AttackTarget(target)
             elseif State.ActiveCombat then
                 State.ActiveCombat = false
+                State.FastCombatTarget = nil
                 State.CombatDodge.LockedModel = nil
                 State.CombatDodge.Retreating = false
                 State.CombatDodge.TerrorNearbyAt = 0
@@ -8981,6 +9032,13 @@ task.spawn(function()
         task.wait(waitSec)
     end
 end)
+
+-- 2.2 Frame-rate combat strike pulse while in Sea Events combat range (keeps radar/dodge decoupled at 25Hz)
+table.insert(State.Connections, RunService.Heartbeat:Connect(function()
+    if State.ActiveCombat and State.FastCombatTarget then
+        pcall(Combat.PulseFastCombat)
+    end
+end))
 
 -- 2.5 Dedicated Autonomous Shipwright Repair loop (never starved by Combat/Sail)
 task.spawn(function()
