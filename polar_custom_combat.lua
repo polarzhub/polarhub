@@ -492,8 +492,10 @@ function PolarCombat:CastKey(key, holdSeconds, targetRoot, opts)
                 local startTime = os.clock()
                 while (os.clock() - startTime) < duration do
                     if targetRoot and targetRoot.Parent then
-                        self:SetAimTarget(targetRoot)
-                        self:MaintainHover(targetRoot, self.HoverHeight)
+                        self:SetAimTarget(targetRoot, opts)
+                        if not opts.noHover then
+                            self:MaintainHover(targetRoot, self.HoverHeight)
+                        end
                     end
                     task.wait(0.05)
                 end

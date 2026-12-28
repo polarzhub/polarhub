@@ -4202,8 +4202,10 @@ function Combat.AttackTarget(info)
         end
     end
 
+    -- Equip target weapon first so ValidateFrontHits reads the active tool on the same tick
+    local curTool = Util.EquipWeaponByType(Config.WeaponType) or char:FindFirstChildOfClass("Tool")
+
     -- Detect real WeaponData.ValidateFrontHits (true on Sanguine Art & Divine Art!)
-    local curTool = char:FindFirstChildOfClass("Tool")
     local needFrontAngle = false
     if curTool then
         local wdMod = Util.SafeRequire("WeaponData", function()
@@ -4269,8 +4271,6 @@ function Combat.AttackTarget(info)
         Util.SafeMoveTo(desiredCF)
     end
 
-    Util.EquipWeaponByType(Config.WeaponType)
-
     -- Direct link to Polar's main combat engine with preservePitch + noAim (fixes ValidateFrontHits!)
     if Polar.Combat and info.part then
         local atkRange = (info.category == "SeaBeast") and 115 or 72
@@ -4290,8 +4290,8 @@ function Combat.AttackTarget(info)
         end)
     end
 
-    -- Smart cooldown-aware skill burst (noHover=true prevents CastKey from yanking you down into Vortex/Beam!)
-    if Config.UseSkills and Polar.Combat and type(Polar.Combat.CastKey) == "function" and info.part then
+    -- Smart cooldown-aware skill burst (skip while actively dodging so CastKey never freezes escape ticks)
+    if not dodging and Config.UseSkills and Polar.Combat and type(Polar.Combat.CastKey) == "function" and info.part then
         if (now - (d.LastSkillAt or 0)) >= 0.35 then
             local tool = char:FindFirstChildOfClass("Tool")
             local keys = { "Z", "X", "C", "V" }
