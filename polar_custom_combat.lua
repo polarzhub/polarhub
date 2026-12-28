@@ -249,7 +249,8 @@ function PolarCombat:ExecuteAttack(targetMob, targetHitPart, opts)
         for _, otherMob in ipairs(folder:GetChildren()) do
             if otherMob ~= targetMob and otherMob:IsA("Model") and #cluster < maxAoE then
                 local oHum = otherMob:FindFirstChildOfClass("Humanoid")
-                local alive = (not checkHp) or (oHum and oHum.Health > 0) or (not oHum and (tonumber(otherMob:GetAttribute("Health")) or 0) > 0)
+                local isDeadAttr = otherMob:GetAttribute("Act") == "Death"
+                local alive = (not isDeadAttr) and ((not checkHp) or (oHum and oHum.Health > 0) or (not oHum and (tonumber(otherMob:GetAttribute("Health")) or 0) > 0))
                 if alive then
                     local oPart = self:GetValidHitPart(otherMob)
                     if oPart and (oPart.Position - hrp.Position).Magnitude <= aoeRange then
@@ -370,8 +371,12 @@ function PolarCombat:CastKey(key, holdSeconds, targetRoot)
     end)
 end
 
--- Stepped collision disable during combat
-RunService.Stepped:Connect(function()
+-- Stepped collision disable during combat (disconnect previous connection on hot-reload)
+if getgenv()._PolarCombatSteppedConn then
+    pcall(function() getgenv()._PolarCombatSteppedConn:Disconnect() end)
+    getgenv()._PolarCombatSteppedConn = nil
+end
+getgenv()._PolarCombatSteppedConn = RunService.Stepped:Connect(function()
     if PolarCombat.TargetHoverCFrame then
         local char = LocalPlayer.Character
         if char then

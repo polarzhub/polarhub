@@ -3951,8 +3951,11 @@ getgenv().PolarBuyItem = BuyItem
 if setidentity then pcall(setidentity, 8) end
 if setthreadidentity then pcall(setthreadidentity, 8) end
 
--- Cargar motor unconstrained de combate
-local PolarCombat = getgenv().PolarCombat
+-- Cargar motor de combate (recarga fresco si PolarForceRemote esta activo)
+local PolarCombat = (not getgenv().PolarForceRemote) and getgenv().PolarCombat or nil
+if not PolarCombat and getgenv().PolarCombat and type(getgenv().PolarCombat.ReleaseHover) == "function" then
+	pcall(function() getgenv().PolarCombat:ReleaseHover() end)
+end
 if not PolarCombat and type(getgenv().PolarLoadScript) == "function" then
 	pcall(function()
 		local ok, res = getgenv().PolarLoadScript("polar_custom_combat.lua")
