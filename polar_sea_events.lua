@@ -175,8 +175,8 @@ local Config = {
     AutoPerfectRelease = true,
     RepairMode = "Auto (Minigame Perfect)",
     RepairTargetMode = "Mi Barco",
-    RepairThreshold = 75,
-    RepairStopAt = 99,
+    RepairThreshold = 95,
+    RepairStopAt = 100,
     RepairPauseSail = true,
     RepairOriginalMaxHP = false,
     AutoRefillPlanks = false,
@@ -296,6 +296,8 @@ local State = {
     LastAutoPerfectSwingStart = 0,
     RepairNoPlankUntil = 0,
     RepairNoProgressSwings = 0,
+    RepairReqFails = 0,
+    RepairTetherConn = nil,
     RepairLastWarn = 0,
     RepairStats = {
         perfect = 0,
@@ -2219,12 +2221,47 @@ function Support.GetBoatHealthExtended(boat)
 end
 
 function Support.GetTargetBoatForRepair()
+    local _, hrp = Util.GetCharacter()
+    local myPos = hrp and hrp.Position or Vector3.zero
+
+    -- 1. If a hammer is already summoned, always target the exact boat it is bound to
+    local existingHammer = Support.FindHammerInstance()
+    if existingHammer then
+        local bv = existingHammer:FindFirstChild("Boat")
+        if bv and bv:IsA("ObjectValue") and bv.Value and bv.Value.Parent then
+            return bv.Value
+        end
+    end
+
+    -- 2. Driven boat takes top priority
+    local driven = Boat.GetDrivenBoat()
+    if driven and not Boat.IsNpcShip(driven) then
+        return driven
+    end
+
+    -- 3. Any non-NPC boat we are physically standing inside right now (even friend's/unowned)
+    local boatsFolder = workspace:FindFirstChild("Boats")
+    local insideFn = Support.GetInsideShipCheck()
+    if boatsFolder and hrp and insideFn then
+        for _, model in ipairs(boatsFolder:GetChildren()) do
+            if model:IsA("Model") and not Boat.IsNpcShip(model) then
+                local okIn, isIn = pcall(insideFn, hrp.Position, model)
+                if okIn and isIn == true then
+                    local hp, maxHp, origMax = Support.GetBoatHealthExtended(model)
+                    local refMax = Config.RepairOriginalMaxHP and origMax or maxHp
+                    if Config.RepairTargetMode == "Barco Aliado Cercano" or (refMax > 0 and hp > 0 and hp < refMax) then
+                        return model
+                    end
+                end
+            end
+        end
+    end
+
+    -- 4. Own boat
     local own = Boat.FindOwnBoat()
     if Config.RepairTargetMode ~= "Barco Aliado Cercano" then
         return own
     end
-    local _, hrp = Util.GetCharacter()
-    local myPos = hrp and hrp.Position or Vector3.zero
     if own then
         local hp, maxHp, origMax = Support.GetBoatHealthExtended(own)
         local refMax = Config.RepairOriginalMaxHP and origMax or maxHp
@@ -2232,9 +2269,10 @@ function Support.GetTargetBoatForRepair()
             return own
         end
     end
-    local boatsFolder = workspace:FindFirstChild("Boats")
+
+    -- 5. Nearest damaged non-NPC boat within 300st
     if not boatsFolder then return own end
-    local best, bestDist = nil, 180
+    local best, bestDist = nil, 300
     for _, model in ipairs(boatsFolder:GetChildren()) do
         if model:IsA("Model") and not Boat.IsNpcShip(model) then
             local hp, maxHp, origMax = Support.GetBoatHealthExtended(model)
@@ -2252,6 +2290,89 @@ function Support.GetTargetBoatForRepair()
         end
     end
     return best or own
+end
+
+function Support.ResolveMarkerWorldPos(hammerInst)
+    if hammerInst and hammerInst.Parent then
+        local mObj = hammerInst:FindFirstChild("Marker")
+        local mVal = mObj and mObj.Value
+        if mVal and mVal.Parent then
+            if mVal:IsA("Attachment") then
+                return mVal.WorldPosition, mVal
+            elseif mVal:IsA("BasePart") then
+                return mVal.Position, mVal
+            end
+        end
+    end
+    local wo = workspace:FindFirstChild("_WorldOrigin")
+    local wm = wo and wo:FindFirstChild("MiniGameMarker")
+    if wm and wm:IsA("BasePart") and wm.Position.Y > -500 then
+        return wm.Position, wm
+    end
+    return nil, nil
+end
+
+function Support.StopMarkerTether()
+    if State.RepairTetherConn then
+        pcall(function() State.RepairTetherConn:Disconnect() end)
+        State.RepairTetherConn = nil
+    end
+end
+
+function Support.StartMarkerTether(boat, hammerInst)
+    Support.StopMarkerTether()
+    local insideFn = Support.GetInsideShipCheck()
+    local function isInside(pos)
+        if not insideFn then
+            local p = Util.GetModelPivotPos(boat)
+            return p ~= nil and (pos - p).Magnitude <= 80
+        end
+        local ok, res = pcall(insideFn, pos, boat)
+        return ok and res == true
+    end
+    local function computeStandPos(mPos)
+        local cands = {
+            mPos + Vector3.new(0, 1.8, 0),
+            mPos + Vector3.new(0, 0.5, 0),
+            mPos,
+        }
+        for _, c in ipairs(cands) do
+            if isInside(c) then return c end
+        end
+        local helm = Boat.GetHelm(boat)
+        if helm then
+            local toward = helm.Position - mPos
+            if toward.Magnitude > 0.5 then
+                local nudged = mPos + toward.Unit * math.min(toward.Magnitude, 3.0) + Vector3.new(0, 1.5, 0)
+                if isInside(nudged) then return nudged end
+            end
+        end
+        return mPos + Vector3.new(0, 1.6, 0)
+    end
+
+    State.RepairTetherConn = RunService.Heartbeat:Connect(function()
+        if not Util.IsAlive() or not State.ActiveRepair or not hammerInst or not hammerInst.Parent or not boat or not boat.Parent then
+            Support.StopMarkerTether()
+            return
+        end
+        if hammerInst:GetAttribute("MiniGameEnabled") ~= true then
+            return
+        end
+        local _, hrp, hum = Util.GetCharacter()
+        if not hrp or not hum then return end
+        local livePos = Support.ResolveMarkerWorldPos(hammerInst)
+        if not livePos then return end
+        if (hrp.Position - livePos).Magnitude > 3.2 then
+            local target = computeStandPos(livePos)
+            Boat.StripBodyMovers(hrp)
+            pcall(function()
+                hum.Jump = false
+                hrp.CFrame = CFrame.new(target)
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                hrp.AssemblyAngularVelocity = Vector3.zero
+            end)
+        end
+    end)
 end
 
 function Support.UpdateMiniGameText(hammerInst, modeLabel)
@@ -2394,7 +2515,7 @@ function Support.EnsureOnBoatDeck(boat, hrp, hum, markerWorldPos, waitForModePol
         task.wait(0.25)
     end
 
-    -- Always snap directly onto/across the boat deck for <= 160st (avoids Polar.Teleport BodyVelocity
+    -- Always snap directly onto/across the boat deck for <= 250st (avoids Polar.Teleport BodyVelocity
     -- which can push player out of boat bounds and trigger RepairHammer Cleanup!)
     local function snapTo(targetPos)
         Util.CancelMovement()
@@ -2413,11 +2534,11 @@ function Support.EnsureOnBoatDeck(boat, hrp, hum, markerWorldPos, waitForModePol
 
     local function moveNear(targetPos, maxSnapDist)
         local d = (hrp.Position - targetPos).Magnitude
-        if d <= (maxSnapDist or 160) then
+        if d <= (maxSnapDist or 250) then
             snapTo(targetPos)
         else
             Util.SafeMoveTo(CFrame.new(targetPos))
-            task.wait(0.2)
+            task.wait(0.25)
             Boat.StripBodyMovers(hrp)
         end
     end
@@ -2425,8 +2546,8 @@ function Support.EnsureOnBoatDeck(boat, hrp, hum, markerWorldPos, waitForModePol
     -- Prefer minigame marker spot on deck if provided
     if markerWorldPos then
         local candidates = {
-            markerWorldPos + Vector3.new(0, 2.2, 0),
-            markerWorldPos + Vector3.new(0, 0.8, 0),
+            markerWorldPos + Vector3.new(0, 1.8, 0),
+            markerWorldPos + Vector3.new(0, 0.5, 0),
             markerWorldPos,
         }
         local chosen = nil
@@ -2441,19 +2562,19 @@ function Support.EnsureOnBoatDeck(boat, hrp, hum, markerWorldPos, waitForModePol
             if helm then
                 local toward = helm.Position - markerWorldPos
                 if toward.Magnitude > 0.5 then
-                    local nudged = markerWorldPos + toward.Unit * math.min(toward.Magnitude, 3.0) + Vector3.new(0, 2.0, 0)
+                    local nudged = markerWorldPos + toward.Unit * math.min(toward.Magnitude, 3.0) + Vector3.new(0, 1.5, 0)
                     if isInside(nudged) then chosen = nudged end
                 end
             end
         end
         if not chosen then
-            chosen = markerWorldPos + Vector3.new(0, 2.0, 0)
+            chosen = markerWorldPos + Vector3.new(0, 1.6, 0)
         end
 
         local moved = false
-        if (hrp.Position - markerWorldPos).Magnitude > 4.0 then
+        if (hrp.Position - markerWorldPos).Magnitude > 3.2 then
             pcall(function() hum.Jump = false end)
-            moveNear(chosen, 180)
+            moveNear(chosen, 250)
             moved = true
         else
             pcall(function()
@@ -2466,11 +2587,11 @@ function Support.EnsureOnBoatDeck(boat, hrp, hum, markerWorldPos, waitForModePol
         if moved or waitForModePoll then
             local rsCtrl = Support.GetRepairShipController()
             local waitStart = os.clock()
-            local minWait = moved and 0.24 or 0.06
-            local maxWait = waitForModePoll and 0.65 or 0.28
+            local minWait = moved and 0.26 or 0.08
+            local maxWait = waitForModePoll and 0.85 or 0.35
             while Util.IsAlive() and (os.clock() - waitStart) < maxWait do
                 -- Keep player glued to live rocking marker position so ServerSim waves never push them out
-                if (hrp.Position - markerWorldPos).Magnitude > 4.2 then
+                if (hrp.Position - markerWorldPos).Magnitude > 3.2 then
                     snapTo(chosen)
                 end
                 if (os.clock() - waitStart) >= minWait then
@@ -2481,19 +2602,21 @@ function Support.EnsureOnBoatDeck(boat, hrp, hum, markerWorldPos, waitForModePol
                 task.wait(0.03)
             end
         end
-        return isInside(hrp.Position) or (hrp.Position - markerWorldPos).Magnitude <= 12
+        return isInside(hrp.Position) or (hrp.Position - markerWorldPos).Magnitude <= 14
     end
 
     if isInside(hrp.Position) then
         return true
     end
 
-    -- Fallback: move onto deck near helm or pivot (snap directly when <= 180st)
+    -- Fallback: move onto deck near helm or pivot (snap directly when <= 250st)
+    State.RepairStats.status = "Subiendo al barco..."
     local helm = Boat.GetHelm(boat)
-    local deckPos = (helm and (helm.Position + Vector3.new(0, 4.5, 0))) or (boat:GetPivot() * CFrame.new(0, 5.5, 0)).Position
+    local deckPos = (helm and (helm.Position + Vector3.new(0, 4.0, 0))) or (boat:GetPivot() * CFrame.new(0, 5.5, 0)).Position
     pcall(function() hum.Jump = false end)
-    moveNear(deckPos, 180)
-    task.wait(0.22)
+    moveNear(deckPos, 250)
+    -- Give server time to confirm character is inside ship bounds before RequestHammer!
+    task.wait(0.35)
     return isInside(hrp.Position)
 end
 
@@ -2508,9 +2631,10 @@ function Support.EnsureHammerOut(boat, profile)
                 pcall(function() cleanup:FireServer() end)
             end
             Support.DisconnectHammerNet()
-            task.wait(0.18)
+            task.wait(0.22)
         else
             Support.AttachHammerNet(existing)
+            State.RepairReqFails = 0
             return existing
         end
     end
@@ -2524,49 +2648,75 @@ function Support.EnsureHammerOut(boat, profile)
     end
 
     -- Verified Update 31 summon protocol from Controllers.UI.SubclassTool (docId: 1440)
+    -- Retry up to 3 times with short wait so dismount / server bounds replicate cleanly
     local sc = Support.GetSubclassController()
+    local subRF = Util.GetRemoteFunction("SubclassAction")
     local okReq = false
-    if sc and type(sc.UseSubclass) == "function" then
-        local ok, res = pcall(function() return sc:UseSubclass({ Action = "RequestHammer" }) end)
-        okReq = ok and res == true
-    end
-    if not okReq then
-        local subRF = Util.GetRemoteFunction("SubclassAction")
-        if subRF then
-            local ok, res = pcall(function() return subRF:InvokeServer("RequestHammer", nil) end)
-            okReq = ok and res == true
+    local lastMsg = nil
+    for attempt = 1, 3 do
+        if not Util.IsAlive() then return nil end
+        State.RepairStats.status = string.format("Sacando martillo (%d/3)...", attempt)
+        if sc and type(sc.UseSubclass) == "function" then
+            local ok, res, msg = pcall(function() return sc:UseSubclass({ Action = "RequestHammer" }) end)
+            if ok and res == true then
+                okReq = true
+                break
+            end
+            if ok and type(msg) == "string" and msg ~= "" then lastMsg = msg end
         end
+        if not okReq and subRF then
+            local ok, res, msg = pcall(function() return subRF:InvokeServer("RequestHammer", nil) end)
+            if ok and res == true then
+                okReq = true
+                break
+            end
+            if ok and type(msg) == "string" and msg ~= "" then lastMsg = msg end
+        end
+        -- Hammer might have appeared even if return value was false/nil
+        local check = Support.FindHammerInstance()
+        if check then
+            okReq = true
+            break
+        end
+        task.wait(0.32)
     end
 
     if not okReq then
-        State.RepairStats.status = "Sin martillo/cooldown"
+        State.RepairReqFails = (State.RepairReqFails or 0) + 1
+        local reasonTxt = lastMsg and ("No salio martillo: " .. tostring(lastMsg)) or ("Sin martillo (" .. tostring(State.RepairReqFails) .. "/6)")
+        State.RepairStats.status = reasonTxt
+        if lastMsg then Support.WarnOnce(reasonTxt) end
         return nil
     end
 
     local waitStart = os.clock()
-    while Util.IsAlive() and (os.clock() - waitStart) < 1.8 do
+    while Util.IsAlive() and (os.clock() - waitStart) < 2.5 do
         local h = Support.FindHammerInstance()
         if h then
             Support.AttachHammerNet(h)
-            -- Wait briefly for Boat & Marker ObjectValues to finish replicating before first swing
+            State.RepairReqFails = 0
+            -- Wait for Boat & Marker ObjectValues to finish replicating before first swing
             local repStart = os.clock()
-            while Util.IsAlive() and h.Parent and (os.clock() - repStart) < 0.8 do
+            while Util.IsAlive() and h.Parent and (os.clock() - repStart) < 1.2 do
                 local bv = h:FindFirstChild("Boat")
-                local mv = h:FindFirstChild("Marker")
-                if bv and bv.Value ~= nil and (h:GetAttribute("MiniGameCanBeEnabled") ~= true or (mv and mv.Value ~= nil)) then
+                local mPos = Support.ResolveMarkerWorldPos(h)
+                if bv and bv.Value ~= nil and (h:GetAttribute("MiniGameCanBeEnabled") ~= true or h:GetAttribute("MiniGameEnabled") ~= true or mPos ~= nil) then
                     break
                 end
                 task.wait(0.05)
             end
-            task.wait(0.08)
+            task.wait(0.10)
             return h
         end
-        task.wait(0.08)
+        task.wait(0.06)
     end
+    State.RepairReqFails = (State.RepairReqFails or 0) + 1
+    State.RepairStats.status = "Martillo no replico"
     return nil
 end
 
 function Support.StopRepair(sendCleanup)
+    Support.StopMarkerTether()
     local h = State.RepairHammerRef or Support.FindHammerInstance()
     if sendCleanup and h and h.Parent then
         local cleanup = h:FindFirstChild("Cleanup")
@@ -2582,6 +2732,7 @@ function Support.StopRepair(sendCleanup)
     State.ManualRepair = false
     State.RepairFreezeReleased = false
     State.RepairNoProgressSwings = 0
+    State.RepairReqFails = 0
     State.RepairStats.mode = "Idle"
     if State.RepairStats.status == "Reparando..." then
         State.RepairStats.status = "En espera"
@@ -2623,17 +2774,27 @@ function Support.PerformSingleSwing(hammerInst, boat, hrp, hum, profile)
 
     local miniCapable = hammerInst:GetAttribute("MiniGameCanBeEnabled") == true
     local miniEnabled = hammerInst:GetAttribute("MiniGameEnabled") == true
-    local markerObj = hammerInst:FindFirstChild("Marker")
-    local markerAtt = markerObj and markerObj.Value
-    local hasValidMarker = (markerAtt ~= nil and markerAtt:IsA("Attachment"))
+    local markerPos = Support.ResolveMarkerWorldPos(hammerInst)
 
+    -- Wait briefly for MiniGameEnabled/Marker if server just spawned hammer or just finished a hit
+    if miniCapable and (not miniEnabled or not markerPos) and Config.RepairMode ~= "Default (Rapido)" then
+        local waitM = os.clock()
+        while Util.IsAlive() and hammerInst.Parent and (os.clock() - waitM) < 0.40 do
+            miniEnabled = hammerInst:GetAttribute("MiniGameEnabled") == true
+            markerPos = Support.ResolveMarkerWorldPos(hammerInst)
+            if miniEnabled and markerPos then break end
+            task.wait(0.05)
+        end
+    end
+
+    local hasValidMarker = (markerPos ~= nil)
     local wantMinigame = false
     if Config.RepairMode == "Solo Minigame (Perfect)" then
         if not (miniCapable and miniEnabled and hasValidMarker) then
             State.RepairStats.mode = "Espera"
             State.RepairStats.mgText = "Esperando marca"
-            State.RepairStats.status = "Esperando Minigame..."
-            task.wait(0.2)
+            State.RepairStats.status = "Esperando boton rojo..."
+            task.wait(0.15)
             return false, "wait_minigame"
         end
         wantMinigame = true
@@ -2643,23 +2804,32 @@ function Support.PerformSingleSwing(hammerInst, boat, hrp, hum, profile)
         wantMinigame = false
     end
 
-    local markerPos = wantMinigame and markerAtt.WorldPosition or nil
-    if not Support.EnsureOnBoatDeck(boat, hrp, hum, markerPos, wantMinigame) then
+    if wantMinigame then
+        local distM = math.floor((markerPos - hrp.Position).Magnitude / 10)
+        State.RepairStats.status = string.format("Yendo a marca (%dm)...", distM)
+        Support.StartMarkerTether(boat, hammerInst)
+    else
+        Support.StopMarkerTether()
+        State.RepairStats.status = "Reparando (Normal)..."
+    end
+
+    if not Support.EnsureOnBoatDeck(boat, hrp, hum, wantMinigame and markerPos or nil, wantMinigame) then
+        Support.StopMarkerTether()
         State.RepairStats.status = "Fuera del barco"
         return false, "outside"
     end
 
     -- Re-read live marker position after moving (waves rock ServerSim boats)
     local mode = "Default"
-    if wantMinigame and markerAtt and markerAtt.Parent then
-        local liveMarkerPos = markerAtt.WorldPosition
+    if wantMinigame then
+        local liveMarkerPos = Support.ResolveMarkerWorldPos(hammerInst)
         local radius = tonumber(hammerInst:GetAttribute("MiniGameRadius")) or 6
         local reach = radius * 0.5 + (hrp.Size.Y * 1.1 + hum.HipHeight)
-        if (liveMarkerPos - hrp.Position).Magnitude > reach then
+        if liveMarkerPos and (liveMarkerPos - hrp.Position).Magnitude > reach then
             Support.EnsureOnBoatDeck(boat, hrp, hum, liveMarkerPos, true)
-            liveMarkerPos = markerAtt.WorldPosition
+            liveMarkerPos = Support.ResolveMarkerWorldPos(hammerInst)
         end
-        if (liveMarkerPos - hrp.Position).Magnitude <= reach + 0.5 then
+        if liveMarkerPos and (liveMarkerPos - hrp.Position).Magnitude <= reach + 1.0 then
             mode = "Minigame"
         elseif Config.RepairMode == "Solo Minigame (Perfect)" then
             State.RepairStats.status = "Acercandose a marca..."
@@ -2671,20 +2841,14 @@ function Support.PerformSingleSwing(hammerInst, boat, hrp, hum, profile)
         return false, "wait_minigame"
     end
 
-    -- Wait briefly for RepairHammer's 0.2s poll to switch RepairShip.mode == "Minigame"
+    -- Wait for RepairHammer's 0.2s poll to switch RepairShip.mode == "Minigame" (tether holds us glued!)
     if mode == "Minigame" then
+        State.RepairStats.status = "Minigame Perfect!"
         local rsCtrl = Support.GetRepairShipController()
         if rsCtrl and rsCtrl.mode ~= "Minigame" then
             local pollStart = os.clock()
-            while Util.IsAlive() and hammerInst.Parent and (os.clock() - pollStart) < 0.55 do
+            while Util.IsAlive() and hammerInst.Parent and (os.clock() - pollStart) < 0.85 do
                 if rsCtrl.mode == "Minigame" then break end
-                if markerAtt and markerAtt.Parent and (markerAtt.WorldPosition - hrp.Position).Magnitude > 4.2 then
-                    pcall(function()
-                        hrp.CFrame = CFrame.new(markerAtt.WorldPosition + Vector3.new(0, 2.2, 0))
-                        hrp.AssemblyLinearVelocity = Vector3.zero
-                        hrp.AssemblyAngularVelocity = Vector3.zero
-                    end)
-                end
                 task.wait(0.04)
             end
         end
@@ -2728,9 +2892,10 @@ function Support.PerformSingleSwing(hammerInst, boat, hrp, hum, profile)
         -- Wait for fresh SwingStart attribute OR Restart signal from server
         local swingStart = prevSwingStart
         while Util.IsAlive() and (os.clock() - t0) < 0.85 do
-            if markerAtt and markerAtt.Parent and (markerAtt.WorldPosition - hrp.Position).Magnitude > 4.5 then
+            local liveP = Support.ResolveMarkerWorldPos(hammerInst)
+            if liveP and (liveP - hrp.Position).Magnitude > 4.5 then
                 pcall(function()
-                    hrp.CFrame = CFrame.new(markerAtt.WorldPosition + Vector3.new(0, 2.2, 0))
+                    hrp.CFrame = CFrame.new(liveP + Vector3.new(0, 1.8, 0))
                     hrp.AssemblyLinearVelocity = Vector3.zero
                     hrp.AssemblyAngularVelocity = Vector3.zero
                 end)
@@ -2903,14 +3068,18 @@ function Support.StepRepair()
     end
 
     -- Hysteresis: enter repair below startThresh, exit at stopThresh
+    -- BONUS: if the player already grabbed _RepairHammer manually while AutoRepairBoat is ON
+    -- and the boat is actually damaged, take over immediately regardless of RepairThreshold!
+    local manualHammerOut = (Support.FindHammerInstance() ~= nil) and (hp > 0 and (hp < maxHp or (Config.RepairOriginalMaxHP and lockedHp > 0)))
     if not State.ActiveRepair then
-        if refMax <= 0 or hp <= 0 or (pct >= startThresh and not needsMaxOnly) then
+        if refMax <= 0 or hp <= 0 or (pct >= startThresh and not needsMaxOnly and not manualHammerOut) then
             State.RepairStats.status = string.format("HP OK (%d%% >= %d%%)", math.floor(pct), math.floor(startThresh))
             return false
         end
         State.ActiveRepair = true
         State.RepairNoProgressSwings = 0
-    elseif refMax <= 0 or hp <= 0 or (pct >= stopThresh and not needsMaxOnly) then
+        State.RepairReqFails = 0
+    elseif refMax <= 0 or hp <= 0 or (pct >= stopThresh and not needsMaxOnly and not (manualHammerOut and hp < maxHp)) then
         State.RepairStats.status = "Reparado (" .. tostring(math.floor(pct)) .. "%)"
         Support.StopRepair(true)
         return false
@@ -2924,17 +3093,21 @@ function Support.StepRepair()
     State.SailSteer = 0
     Boat.SetBoost(false)
 
-    -- Make sure player is on deck BEFORE summoning hammer
-    if not Support.EnsureOnBoatDeck(boat, hrp, hum, nil, false) then
-        State.RepairStats.status = "Acercandose al barco"
-        return true
+    -- Make sure player is on deck BEFORE summoning hammer (if hammer is already out, PerformSingleSwing handles marker snap)
+    local existingH = Support.FindHammerInstance()
+    if not existingH then
+        if not Support.EnsureOnBoatDeck(boat, hrp, hum, nil, false) then
+            State.RepairStats.status = "Acercandose al barco..."
+            return true
+        end
     end
 
     local hammerInst = Support.EnsureHammerOut(boat, profile)
     if not hammerInst then
-        if State.ManualRepair then
-            State.ManualRepair = false
-            State.ActiveRepair = false
+        if (State.RepairReqFails or 0) >= 6 then
+            State.RepairNoPlankUntil = os.clock() + 8
+            Support.WarnOnce("No se pudo sacar el martillo tras 6 intentos. Revisa estar cerca/encima del barco danado y tener Shipwright.")
+            Support.StopRepair(false)
         end
         return true
     end
@@ -2942,16 +3115,22 @@ function Support.StepRepair()
     local hpBefore, maxHpBefore = hp, maxHp
     State.LastRepairTick = os.clock()
     local swung, reason = Support.PerformSingleSwing(hammerInst, boat, hrp, hum, profile)
+    Support.StopMarkerTether()
 
-    -- Stall safeguard: check BOTH HP and MaxHP so Hull Mechanic MaxHP repairs count as progress
+    -- Stall safeguard: wait briefly for server HP replication before judging progress
     if swung then
+        local repWait = os.clock()
         local hpAfter, maxHpAfter = Support.GetBoatHealthExtended(boat)
+        while Util.IsAlive() and (os.clock() - repWait) < 0.45 and hpAfter <= hpBefore and maxHpAfter <= maxHpBefore do
+            task.wait(0.05)
+            hpAfter, maxHpAfter = Support.GetBoatHealthExtended(boat)
+        end
         if hpAfter <= hpBefore and maxHpAfter <= maxHpBefore then
             State.RepairNoProgressSwings = (State.RepairNoProgressSwings or 0) + 1
-            if State.RepairNoProgressSwings >= 4 then
-                State.RepairNoPlankUntil = os.clock() + 15
+            if State.RepairNoProgressSwings >= 6 then
+                State.RepairNoPlankUntil = os.clock() + 10
                 State.RepairStats.status = "Sin progreso (Planks?)"
-                Support.WarnOnce("Sin aumento de HP ni MaxHP tras 4 golpes. Revisa Wooden Planks o Hull Mechanic.")
+                Support.WarnOnce("Sin aumento de HP ni MaxHP tras 6 golpes. Revisa Wooden Planks o Hull Mechanic.")
                 Support.StopRepair(true)
                 return false
             end
@@ -5402,9 +5581,11 @@ task.spawn(function()
                 Util.CancelMovement()
             end
 
-            -- B2. Shipwright Repair (runs continuously with hysteresis and pauses sail safely)
-            local repairing = Support.StepRepair()
-            if repairing and Config.RepairPauseSail then
+            -- B2. Shipwright Repair now runs on its own dedicated loop (#2.5); just pause sail while active
+            if State.ActiveRepair and Config.RepairPauseSail then
+                State.SailThrottle = 0
+                State.SailSteer = 0
+                Boat.SetBoost(false)
                 return
             end
 
@@ -5494,6 +5675,24 @@ task.spawn(function()
             warn("[Polar SeaEvents] Loop warning: " .. tostring(err))
         end
         task.wait(0.15)
+    end
+end)
+
+-- 2.5 Dedicated Autonomous Shipwright Repair loop (never starved by Combat/Sail)
+task.spawn(function()
+    while Util.IsAlive() do
+        if (Config.AutoRepairBoat or State.ManualRepair) and not State.ActiveCombat and not State.ActiveIslandTask then
+            local ok, err = pcall(Support.StepRepair)
+            if not ok then
+                warn("[Polar SeaEvents] Repair loop warning: " .. tostring(err))
+            end
+            task.wait(State.ActiveRepair and 0.08 or 0.25)
+        else
+            if State.ActiveRepair and (State.ActiveCombat or State.ActiveIslandTask) then
+                pcall(Support.StopRepair, true)
+            end
+            task.wait(0.25)
+        end
     end
 end)
 
@@ -6147,9 +6346,20 @@ local function BuildUI()
             if v then
                 State.RepairNoPlankUntil = 0
                 State.RepairNoProgressSwings = 0
+                State.RepairReqFails = 0
             elseif not State.ManualRepair then
                 Support.StopRepair(true)
             end
+        end,
+    })
+    SecSupport:AddButton({
+        Name = "Reparar Ahora (100%)",
+        Callback = function()
+            State.RepairNoPlankUntil = 0
+            State.RepairNoProgressSwings = 0
+            State.RepairReqFails = 0
+            State.ManualRepair = true
+            Util.Notify("Shipwright", "Iniciando reparacion completa...", 3)
         end,
     })
     local supOptMap = {
