@@ -4578,7 +4578,7 @@ function Combat.FindAllTargets(maxRange)
         for _, child in ipairs(sbFolder:GetChildren()) do
             if child:IsA("Model") then
                 local isLevy = string.find(child.Name, "Leviathan", 1, true) ~= nil
-                if isLevy and Config.HuntLeviathan then
+                if isLevy and Config.HuntLeviathan and SeaEvents.Leviathan and SeaEvents.Leviathan.Unlocked == true then
                     if not child:FindFirstChild("SegmentOf") then
                         consider(Combat.GetEnemyInfo(child, "Leviathan"), 1)
                     end
@@ -8769,6 +8769,9 @@ local function FullStopAll()
     if Polar.Combat and type(Polar.Combat.ReleaseHover) == "function" then
         pcall(Polar.Combat.ReleaseHover, Polar.Combat)
     end
+    if SeaEvents.Leviathan and type(SeaEvents.Leviathan.Stop) == "function" then
+        pcall(SeaEvents.Leviathan.Stop)
+    end
     Intel.StopAll()
     Support.RestorePerfectClickAssist()
     Support.RestoreRepairM1UpHook()
@@ -9572,14 +9575,13 @@ local function BuildUI()
         ["Fish Crew"] = "HuntFishCrew",
         ["Barcos Enemigos"] = "HuntEnemyShips",
         ["KingGravelhead"] = "HuntKingGravelhead",
-        ["Leviathan"] = "HuntLeviathan",
     }
     local huntDef = {}
     for lbl, cfgK in pairs(huntMap) do huntDef[lbl] = Config[cfgK] == true end
     SecFarm:AddDropdown({
         Name = "Objetivos Caza",
         Multi = true,
-        Options = { "Sea Beasts", "Terrorsharks", "Sharks / Piranha", "Fish Crew", "Barcos Enemigos", "KingGravelhead", "Leviathan" },
+        Options = { "Sea Beasts", "Terrorsharks", "Sharks / Piranha", "Fish Crew", "Barcos Enemigos", "KingGravelhead" },
         Default = huntDef,
         Callback = function(sel)
             for lbl, cfgK in pairs(huntMap) do Config[cfgK] = sel[lbl] == true end
@@ -9636,9 +9638,8 @@ local function BuildUI()
         Callback = function(v) Config.CannonRange = v end,
     })
 
-    -- ================= COL 2: ISLAS Y LEVIATHAN =================
-    local SecIsles = Tab:AddSection("Islas y Spy")
-    UI.ParaSpy = SecIsles:AddParagraph({ Title = "Spy (Leviathan)", Text = State.SpyStatusText })
+    -- ================= COL 2: ISLAS =================
+    local SecIsles = Tab:AddSection("Islas")
     local isleOptMap = {
         ["ESP Blue Gear"] = "MirageGearESP",
         ["Azure Embers"] = "AutoAzureEmbers",
@@ -9660,18 +9661,17 @@ local function BuildUI()
     })
     local isleAction = "Mirage Pico"
     SecIsles:AddDropdown({
-        Name = "Accion Isla/Spy",
+        Name = "Accion Isla",
         Options = {
             "Mirage Pico", "Mirage Gear", "Mirar Luna",
             "Ir Kitsune", "Activar Shrine", "Ofrendar Embers",
-            "Ir Prehistoric", "Ir Frozen Dim.",
-            "Consultar Spy", "Sobornar Spy", "Abrir Puerta",
+            "Ir Prehistoric",
         },
         Default = isleAction,
         Callback = function(v) isleAction = v end,
     })
     SecIsles:AddButton({
-        Name = "Ejecutar Isla/Spy",
+        Name = "Ejecutar Isla",
         Callback = function()
             if isleAction == "Mirage Pico" then
                 Islands.GoToMiragePeak()
@@ -9690,26 +9690,15 @@ local function BuildUI()
             elseif isleAction == "Ir Prehistoric" then
                 local p = Util.GetIslandPosition("PrehistoricIsland", "Prehistoric")
                 if p then Util.SafeMoveTo(CFrame.new(p + Vector3.new(0, 45, 0))) else Util.Notify("Prehistoric", "No activa.", 3) end
-            elseif isleAction == "Ir Frozen Dim." then
-                local p = Util.GetIslandPosition("Frozen Dimension", "Frozen")
-                if p then Util.SafeMoveTo(CFrame.new(p + Vector3.new(0, 35, 0))) else Util.Notify("Frozen", "No activa.", 3) end
-            elseif isleAction == "Consultar Spy" then
-                local ok, res = Util.InvokeCommF("InfoLeviathan", "1")
-                local msg = ok and ("Codigo: " .. tostring(res)) or "Error"
-                State.SpyStatusText = msg
-                Util.SetPara(UI.ParaSpy, "Spy (Leviathan)", msg)
-                Util.Notify("Leviathan Spy", msg, 3)
-            elseif isleAction == "Sobornar Spy" then
-                local ok, res = Util.InvokeCommF("InfoLeviathan", "2")
-                local msg = ok and ("Resultado: " .. tostring(res)) or "Error"
-                State.SpyStatusText = msg
-                Util.SetPara(UI.ParaSpy, "Spy (Leviathan)", msg)
-                Util.Notify("Leviathan Spy", msg, 3)
-            elseif isleAction == "Abrir Puerta" then
-                local ok, r1, r2 = Util.InvokeCommF("OpenLeviathanGate")
-                Util.Notify("Leviathan Gate", ok and (tostring(r1) .. " " .. tostring(r2 or "")) or "Error", 4)
             end
         end,
+    })
+
+    -- ================= LEVIATHAN (COMING SOON — funciones en polar_leviathan.lua) =================
+    local SecLeviathan = Tab:AddSection("Leviathan")
+    SecLeviathan:AddParagraph({
+        Title = "Leviathan",
+        Text = "Coming Soon",
     })
 
     -- ================= COL 1: SHIPWRIGHT Y CHEF =================
@@ -9902,6 +9891,39 @@ SeaEvents.Support = Support
 SeaEvents.Fishing = Fishing
 SeaEvents.Intel = Intel
 SeaEvents.StopAll = FullStopAll
+
+-- Dedicated Leviathan module (locked: Unlocked = false, UI shows Coming Soon only)
+local loadedLevi = nil
+if type(getgenv().PolarLoadScript) == "function" then
+    local ok, res = getgenv().PolarLoadScript("polar_leviathan.lua")
+    if ok and type(res) == "table" then
+        loadedLevi = res
+    end
+end
+if not loadedLevi and type(readfile) == "function" then
+    for _, p in ipairs({ "polar_leviathan.lua", "polarhub_repo/polar_leviathan.lua" }) do
+        local okR, src = pcall(readfile, p)
+        if okR and type(src) == "string" and #src > 0 then
+            local fn = loadstring(src)
+            if fn then
+                local okE, res = pcall(fn)
+                if okE and type(res) == "table" then
+                    loadedLevi = res
+                    break
+                end
+            end
+        end
+    end
+end
+if not loadedLevi and type(getgenv().PolarLeviathan) == "table" then
+    loadedLevi = getgenv().PolarLeviathan
+end
+if loadedLevi then
+    if type(loadedLevi.AttachSeaEvents) == "function" then
+        pcall(loadedLevi.AttachSeaEvents, SeaEvents)
+    end
+    SeaEvents.Leviathan = loadedLevi
+end
 
 pcall(BuildUI)
 if Config.IntelEnabled then
