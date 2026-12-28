@@ -401,6 +401,7 @@ local State = {
         HarborPathAt = 0,
         HarborPathGoalDist = 0,
         FpBuffer = {},
+        ReefBuffer = {},
     },
     SpyStatusText = "Sin consultar",
     Connections = {},
@@ -1197,9 +1198,19 @@ function Boat.GetSailingTelemetry()
             info.speed = tonumber(sailing.speed) or 0
             info.mode = tostring(sailing.mode or "Active")
             local driven = Boat.GetDrivenBoat()
-            if driven and type(bc.getMaxSpeed) == "function" then
-                local okM, ms = pcall(bc.getMaxSpeed, driven)
-                if okM and type(ms) == "number" then info.maxSpeed = ms end
+            if driven then
+                if type(bc.getVelocity) == "function" then
+                    local okV, v = pcall(bc.getVelocity, driven)
+                    if okV and typeof(v) == "Vector3" then
+                        local vMag = math.sqrt(v.X * v.X + v.Z * v.Z)
+                        if vMag > math.abs(info.speed) then info.speed = vMag end
+                        info.velocity = v
+                    end
+                end
+                if type(bc.getMaxSpeed) == "function" then
+                    local okM, ms = pcall(bc.getMaxSpeed, driven)
+                    if okM and type(ms) == "number" then info.maxSpeed = ms end
+                end
             end
             return info
         end
@@ -1643,6 +1654,12 @@ function Hazards.Nav.GetSeaFormations()
     end)
 end
 
+function Hazards.Nav.GetRockLayout()
+    return Util.SafeRequire("RockGeneratorLayout", function()
+        return require(ReplicatedStorage.RockGenerator.Layout)
+    end)
+end
+
 function Hazards.Nav.GetSimSteering()
     return Util.SafeRequire("SimSteering", function()
         return require(ReplicatedStorage.Modules.Boats.Sim.Steering)
@@ -1906,7 +1923,13 @@ function Hazards.Nav.GetBoatProfile(boat, root, tel)
         nav.HullCache[boat] = cached
     end
 
-    local vel = root.AssemblyLinearVelocity
+    local vel = (tel and typeof(tel.velocity) == "Vector3" and tel.velocity) or root.AssemblyLinearVelocity
+    if bc and type(bc.getVelocity) == "function" then
+        local okV, bv = pcall(bc.getVelocity, boat)
+        if okV and typeof(bv) == "Vector3" and bv.Magnitude > vel.Magnitude then
+            vel = bv
+        end
+    end
     local horizSpeed = math.sqrt(vel.X * vel.X + vel.Z * vel.Z)
     if tel and type(tel.speed) == "number" then
         local absTel = math.abs(tel.speed)
@@ -1946,9 +1969,9 @@ function Hazards.Nav.GetBoatProfile(boat, root, tel)
     -- Scale lookahead generously with speed & turn radius so giant walls & small rocks are dodged EARLY!
     local stopDist = (horizSpeed * horizSpeed) / (2 * 56) + cached.length * 0.35
     local lookahead = math.clamp(
-        math.max(cached.length * 4.5 + 320, horizSpeed * 6.5 + stopDist + effTurnR * 1.4 + cached.bowOffset * 0.6),
-        750,
-        1850
+        math.max(cached.length * 5.0 + 480, horizSpeed * 7.8 + stopDist + effTurnR * 1.5 + cached.bowOffset * 0.6),
+        900,
+        2600
     )
 
     return {
@@ -2287,7 +2310,7 @@ function Hazards.Nav.PickHarborExit(pos, lx, lz, profile, snap, seaLevel, rayPar
             local okL, lv = pcall(sm.level, pos.X + dx * 4500, pos.Z + dz * 4500)
             if okL and type(lv) == "number" and lv == lv then endDanger = math.clamp(lv, 0, 6) end
         end
-        local score = bClr * 1.1 + rClr * 0.55 + math.clamp(endTS - curTS, -400, 1200) * 0.4 + endDanger * 900
+        local score = boxClr * 1.1 + rayClr * 0.55 + math.clamp(endTS - curTS, -400, 1200) * 0.4 + endDanger * 900
         if score > bestScore then
             bestScore = score
             bestDX, bestDZ = dx, dz
@@ -2302,6 +2325,7 @@ function Hazards.Nav.SnapshotObstacles(boat, pos, lookahead, profile)
     local snap = {
         isles = {},
         footprints = {},
+        reefs = {},
         twisters = {},
         vortices = {},
         waves = {},
@@ -2316,8 +2340,8 @@ function Hazards.Nav.SnapshotObstacles(boat, pos, lookahead, profile)
         fallsToRim = math.huge,
     }
     local px, pz = pos.X, pos.Z
-    -- Far horizon query for pure-math SeaFormations OBBs (catches giant walls 2,500st+ ahead!)
-    local queryR = math.max(lookahead, 1850) + profile.length + 750
+    -- Early 450m horizon query (catches giant walls & all 600+ Layout reefs before mesh streaming!)
+    local queryR = math.max(lookahead, 3800) + profile.length + 700
 
     -- 1. SeaMap shoreline gradient (critical for Tiki Outpost where SeaChart.Isles is empty!)
     local sm = Hazards.Nav.GetSeaMap()
@@ -2363,6 +2387,18 @@ function Hazards.Nav.SnapshotObstacles(boat, pos, lookahead, profile)
                             table.insert(snap.footprints, fp)
                         end
                     end
+                end
+            end
+        end
+        -- 3b. RockGenerator.Layout.reefsIn (600+ exact procedural reefs/pillars/walls out to 450m!)
+        local layMod = Hazards.Nav.GetRockLayout()
+        if layMod and type(layMod.reefsIn) == "function" then
+            local rBuf = State.Nav.ReefBuffer
+            table.clear(rBuf)
+            local okR = pcall(layMod.reefsIn, px - queryR, pz - queryR, px + queryR, pz + queryR, rBuf)
+            if okR then
+                for i = 1, #rBuf do
+                    snap.reefs[i] = rBuf[i]
                 end
             end
         end
@@ -2477,15 +2513,15 @@ function Hazards.Nav.ScorePointSoftCost(px, pz, snap, profile, extraMargin, star
     local hardBlock = false
     local hw = profile.halfWidth
 
-    -- Exact OBB SeaFormations collision & proactive cushion (giant walls vs small rocks!)
+    -- Exact OBB SeaFormations collision & proactive cushion (giant walls vs small rocks, gap-friendly!)
     local inHarbor = (startToShore ~= nil and startToShore < 320)
     local minObb = math.huge
     for _, fp in ipairs(snap.footprints) do
         local dx, dz = px - fp.x, pz - fp.z
         local reach = (fp.reach or math.max(fp.halfX, fp.halfZ) * 1.42)
         local isGiant = (reach >= 180)
-        local softPad = inHarbor and 60 or (isGiant and 255 or 145)
-        local hardPad = inHarbor and 6 or (isGiant and math.max(extraMargin, 18) + 28 or math.max(extraMargin, 14) + 18)
+        local softPad = inHarbor and 50 or (isGiant and 185 or 115)
+        local hardPad = inHarbor and 6 or (isGiant and math.max(extraMargin, 12) + 14 or math.max(extraMargin, 10) + 10)
         local maxCheck = reach + hw + extraMargin + softPad + 15
         if (dx * dx + dz * dz) <= (maxCheck * maxCheck) then
             local d = Hazards.Nav.FootprintDist(px, pz, fp)
@@ -2496,8 +2532,31 @@ function Hazards.Nav.ScorePointSoftCost(px, pz, snap, profile, extraMargin, star
                 cost = cost + 7.5
             elseif d < softR then
                 local u = 1 - (d / math.max(softR, 1))
-                -- Stronger smooth quadratic push so the boat curves early & avoids wall-scraping!
-                cost = cost + (isGiant and 3.6 or 2.8) * (u * u * 0.65 + u * 0.35)
+                cost = cost + (isGiant and 3.4 or 2.5) * (u * u * 0.72 + u * 0.28)
+            end
+        end
+    end
+
+    -- Exact RockGenerator.Layout.reefsIn analytical reefs/pillars (catches 600+ rocks far ahead!)
+    if snap.reefs then
+        local rSoft = inHarbor and 38 or 115
+        local rHard = inHarbor and 5 or math.max(extraMargin, 8) + 8
+        for i = 1, #snap.reefs do
+            local rf = snap.reefs[i]
+            local rad = rf.radius or 20
+            local maxR = rad + hw + extraMargin + rSoft
+            local dx, dz = px - rf.x, pz - rf.z
+            local d2 = dx * dx + dz * dz
+            if d2 <= maxR * maxR then
+                local d = math.sqrt(d2) - rad
+                if d < minObb then minObb = d end
+                if d <= (hw + rHard) then
+                    hardBlock = true
+                    cost = cost + 7.2
+                elseif d < (hw + extraMargin + rSoft) then
+                    local u = 1 - (d / math.max(hw + extraMargin + rSoft, 1))
+                    cost = cost + 2.7 * (u * u * 0.72 + u * 0.28)
+                end
             end
         end
     end
