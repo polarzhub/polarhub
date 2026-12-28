@@ -1386,7 +1386,7 @@ local function sdfSyncStamp(snap, cfg, extraMargin, includeCam, tightGap, hw)
     local r0x = (rN > 0 and snap.reefs[1].x) and math.floor(snap.reefs[1].x / 20) or 0
     local rLx = (rN > 1 and snap.reefs[rN].x) and math.floor(snap.reefs[rN].x / 20) or 0
     local sig = string.format(
-        "%d:%d:%d|%d|%d|%d|%d|%d|%d|%.0f|%.0f|%d|%d|%d",
+        "%d:%d:%d|%d|%d|%d|%d|%d|%d|%d|%.0f|%.0f|%d|%d|%d",
         rN, r0x, rLx,
         (snap and snap.footprints) and #snap.footprints or 0,
         (snap and snap.isles) and #snap.isles or 0,
@@ -1394,6 +1394,7 @@ local function sdfSyncStamp(snap, cfg, extraMargin, includeCam, tightGap, hw)
         (cfg and cfg.avoidHazards) and 1 or 0,
         (cfg and cfg.avoidRocks) and 1 or 0,
         (cfg and cfg.avoidIsles) and 1 or 0,
+        (snap and snap.toShore and snap.toShore < 260) and 1 or 0,
         extraMargin or 24,
         hw or 20,
         tightGap and 1 or 0,
@@ -1470,10 +1471,19 @@ local function computeStaticSDF(wx, wz, profile, snap, extraMargin, includeCam, 
     if useIsles and snap and snap.seaMap and type(snap.seaMap.toShore) == "function" then
         local okTS, ts = pcall(snap.seaMap.toShore, wx, wz)
         if okTS and type(ts) == "number" and ts == ts then
-            if ts < minClr then minClr = ts end
-            if ts < -(hw * 0.35) then return 999, true, ts end
-            if ts < hw + extraMargin + 65 then
-                cost = cost + 2.5 * (1 - math.max(ts, 0) / math.max(hw + extraMargin + 65, 1))
+            local curTS = snap.toShore
+            if curTS and curTS < 260 then
+                -- Inside/exiting harbor: reward moving toward open sea (+toShore) instead of falsely blocking!
+                if ts < minClr and ts > 0 then minClr = ts end
+                if ts < curTS - 25 then
+                    cost = cost + math.clamp((curTS - ts) / 140, 0, 3.8)
+                end
+            else
+                if ts < minClr then minClr = ts end
+                if ts < -(hw * 0.35) then return 999, true, ts end
+                if ts < hw + extraMargin + 65 then
+                    cost = cost + 2.5 * (1 - math.max(ts, 0) / math.max(hw + extraMargin + 65, 1))
+                end
             end
         end
     end
@@ -1714,7 +1724,7 @@ local function runHybridAStar(sx, sz, startLx, startLz, goalDirX, goalDirZ, targ
         footprints = nearFps or (snap and snap.footprints),
         isles = snap and snap.isles, twisters = snap and snap.twisters,
         vortices = snap and snap.vortices, waves = snap and snap.waves, ships = snap and snap.ships,
-        seaMap = snap and snap.seaMap,
+        seaMap = snap and snap.seaMap, toShore = snap and snap.toShore,
     } or snap
     snap = lSnap
 
@@ -1838,7 +1848,7 @@ local function runAStar(sx, sz, goalDirX, goalDirZ, targetDist, profile, snap, e
         footprints = nearFps or (snap and snap.footprints),
         isles = snap and snap.isles, twisters = snap and snap.twisters,
         vortices = snap and snap.vortices, waves = snap and snap.waves, ships = snap and snap.ships,
-        seaMap = snap and snap.seaMap,
+        seaMap = snap and snap.seaMap, toShore = snap and snap.toShore,
     } or snap
 
     local bestGX, bestGZ = gxIdx, gzIdx
@@ -2834,7 +2844,12 @@ function Map3D.Render()
     -- SINGLE SOURCE OF TRUTH: while AutoSail+A* is driving, NEVER overwrite State.Route from Render()!
     -- When previewing (AutoSail off) or when A* is off, show synced heading & danger route!
     if State.Layers.route and ((not nav) or (not cfg.autoSail) or (not cfg.avoidHazards) or (not cfg.useAStar) or (now - (nav.at or 0)) > 1.2) then
-        local pxDir, pzDir = previewHeadingVector(pos, cfg)
+        local pxDir, pzDir
+        if nav and nav.exitingHarbor and nav.harborExitX and nav.harborExitZ and (now - (nav.at or 0)) < 2.0 and not State.Waypoint then
+            pxDir, pzDir = nav.harborExitX, nav.harborExitZ
+        else
+            pxDir, pzDir = previewHeadingVector(pos, cfg)
+        end
         pcall(Map3D.PlanRoute, pos, pxDir, pzDir, live.profile, snap, cfg.navMargin, { includeCam = cfg.camScan, speed = live.speed, cfg = cfg, lx = lx, lz = lz })
     end
 

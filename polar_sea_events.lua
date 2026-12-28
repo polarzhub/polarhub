@@ -2239,7 +2239,8 @@ function Hazards.Nav.BuildHarborPath(pos, lx, lz, profile, snap, seaLevel, rayPa
         if cached ~= nil then return cached end
         local wx, wz = cellToWorld(ix, iz)
         local open = true
-        local dDown = workspace:Raycast(Vector3.new(wx, 45, wz), Vector3.new(0, -52, 0), rayParams)
+        -- Cast strictly inside hull band (Y=24 -> -5) so high Tiki cliffs/arches/crystals never block open water!
+        local dDown = workspace:Raycast(Vector3.new(wx, 24, wz), Vector3.new(0, -29, 0), rayParams)
         if dDown and dDown.Position.Y > (seaLevel + 2.5) then
             open = false
         end
@@ -2300,6 +2301,7 @@ function Hazards.Nav.BuildHarborPath(pos, lx, lz, profile, snap, seaLevel, rayPa
     hPush({ k = startKey, ix = 0, iz = 0, g = 0 })
 
     local bestGoalKey, bestGoalScore = nil, -math.huge
+    local fallbackKey, fallbackScore = nil, -math.huge
     local expanded = 0
 
     while #heap > 0 and expanded < maxExpand do
@@ -2337,12 +2339,15 @@ function Hazards.Nav.BuildHarborPath(pos, lx, lz, profile, snap, seaLevel, rayPa
                 end
             end
 
-            -- Fallback: track furthest open-sea progress even if maxExpand caps inside huge harbor
-            if not bestGoalKey and expanded > 6 and ts > curTS + 150 then
-                local gScore = (ts - curTS) * 0.4 - cur.g * 0.5
-                if gScore > bestGoalScore then
-                    bestGoalScore = gScore
-                    bestGoalKey = cur.k
+            -- Keep upgrading fallbackKey continuously to the FURTHEST open-sea progress (never freeze at 2 points!)
+            if expanded > 6 and ts > curTS + 120 then
+                local dx, dz = wx - ox, wz - oz
+                local dm = math.sqrt(dx * dx + dz * dz)
+                local fwdBonus = (dm > 1) and ((dx * lx + dz * lz) / dm * 25) or 0
+                local fScore = (ts - curTS) * 0.85 + fwdBonus - cur.g * 2.5
+                if fScore > fallbackScore then
+                    fallbackScore = fScore
+                    fallbackKey = cur.k
                 end
             end
 
@@ -2371,13 +2376,14 @@ function Hazards.Nav.BuildHarborPath(pos, lx, lz, profile, snap, seaLevel, rayPa
         end
     end
 
-    if not bestGoalKey or bestGoalKey == startKey then
+    local goalKey = bestGoalKey or fallbackKey
+    if not goalKey or goalKey == startKey then
         return nil
     end
 
     -- Reconstruct world-space polyline from start to open-sea exit
     local rev = {}
-    local k = bestGoalKey
+    local k = goalKey
     local guard = 0
     while k and k ~= startKey and guard < 200 do
         guard = guard + 1
@@ -3041,13 +3047,18 @@ function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, p
             end
         end
 
-        local checkShore = (i == 1 or i == 2 or i == segs)
+        -- Always preserve harbor context (snap.toShore < 260) on ALL segments!
+        -- Without this, segments 3..segs-1 switched to open-water mode and falsely hardBlocked inside Tiki!
+        local inHarborCtx = (snap.toShore ~= nil and snap.toShore < 260)
+        local checkShore = inHarborCtx or (i == 1 or i == 2 or i == segs)
         local sCost, hardBlock = Hazards.Nav.ScorePointSoftCost(nx, nz, snap, profile, extraMargin, checkShore and snap.toShore or nil)
-        hazCost = hazCost + sCost
         if hardBlock then
+            -- Cap analytical hardBlock penalty so a FURTHER clear arc never scores worse than crashing earlier!
+            hazCost = hazCost + math.min(sCost, 4.5)
             freeDist = traveled + segLen * 0.45
             break
         end
+        hazCost = hazCost + sCost
 
         cx, cz = nx, nz
         fx, fz = nfx, nfz
@@ -3328,6 +3339,9 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
                 margin = extraMargin,
                 targetX = targetX,
                 targetZ = targetZ,
+                exitingHarbor = exitingHarbor,
+                harborExitX = nav.HarborExitDirX,
+                harborExitZ = nav.HarborExitDirZ,
                 steer = nav.LastSteer,
                 dangerLv = dangerLv,
                 status = statusTxt or nav.StatusText or "Libre",
