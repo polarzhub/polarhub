@@ -79,7 +79,10 @@ local Presets = {
         Names = { Tree = true },
         Kinds = { Wood = true, Foliage = true, Timber = true },
         Tags = { "Destructible", "Tree" },
-        ExcludeAttributes = { { Name = "TreeType", Value = "Cactus" } },
+        ExcludeAttributes = {
+            { Name = "TreeType", Value = "Cactus" },
+            { Name = "TikiUrn", Value = true },
+        },
         NamePatterns = { "tree" },
         RequireNameOrPattern = true,
         MaxRange = 2200,
@@ -191,6 +194,8 @@ local Config = {
     MeleeRange = 12,                -- Close distance when using fallback weapons/skills
     HoverHeight = 14,
     ClusterTargets = true,
+    PrioritizeBigTrees = true,
+    ZoneRadius = 120,
     MaxShotsPerTree = 6,
     MaxFallbackSeconds = 8,
     BlacklistSeconds = 25,
@@ -408,12 +413,34 @@ local function getAimPoint(inst)
             return c, s
         end)
         if ok and cf and sz then
-            -- Aim toward lower-middle trunk so splash & projectile collide reliably
-            local yOffset = math.clamp(sz.Y * 0.15, 0, 8)
+            -- Aim toward solid lower-middle trunk (crucial for 148st giant trees!)
+            local yOffset = math.clamp(sz.Y * 0.28, 0, 32)
             return cf.Position - Vector3.new(0, yOffset, 0)
         end
     end
     return pos
+end
+
+local function getModelMetrics(inst)
+    if not inst or not inst:IsA("Model") then
+        return 4, 10, 100
+    end
+    local ok, sz = pcall(function() return inst:GetExtentsSize() end)
+    if ok and sz then
+        local rad = math.clamp(math.max(sz.X, sz.Z) * 0.5, 2, 75)
+        local vol = sz.X * sz.Y * sz.Z
+        return rad, sz.Y, vol
+    end
+    return 5, 10, 100
+end
+
+local function getTreeSizeScore(h, vol)
+    if not Config.PrioritizeBigTrees then return 0 end
+    if h >= 80 or vol >= 500000 then return 260 end   -- Giant tree (148st)
+    if h >= 45 or vol >= 80000 then return 140 end    -- Large tree
+    if h >= 25 or vol >= 15000 then return 65 end     -- Medium tree
+    if h < 10 then return -60 end                     -- Tiny shrub/deco
+    return 0
 end
 
 -- ==============================================================================
@@ -721,30 +748,47 @@ function TreeFarm.FindTargets(presetOrName, originPos, maxRange)
         local part = inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true)
         if not part then return end
 
+        local rad, height, vol = getModelMetrics(inst)
         table.insert(results, {
             model = inst,
             part = part,
             pos = pos,
             aimPos = getAimPoint(inst) or pos,
             dist = d,
-            radius = getModelRadius(inst),
+            radius = rad,
+            height = height,
+            volume = vol,
+            sizeBonus = getTreeSizeScore(height, vol),
             name = inst.Name,
         })
     end
 
-    -- 1. Primary Update 31 path: CollectionService tags from Definitions.Destructible
-    local tags = (type(preset.Tags) == "table" and #preset.Tags > 0) and preset.Tags or { "Destructible", "Tree" }
-    for _, tag in ipairs(tags) do
-        local ok, tagged = pcall(CollectionService.GetTagged, CollectionService, tag)
-        if ok and type(tagged) == "table" then
-            for _, inst in ipairs(tagged) do
+    -- 1. Official Update 31 query (Definitions.Destructible.query(workspace)!)
+    -- NOTE: CollectionService:GetTagged("Tree") / ("Destructible") return 0 in Blox Fruits!
+    if def and type(def.query) == "function" then
+        local okQ, qList = pcall(def.query, workspace)
+        if okQ and type(qList) == "table" then
+            for _, inst in ipairs(qList) do
                 consider(inst)
             end
         end
     end
 
-    -- 2. Fallback: direct name search inside workspace.Map (throttled to 8s to avoid frame spikes)
-    if #results < 3 and (os.clock() - (State.LastMapFallbackScanAt or 0)) >= 8 then
+    -- 2. Tag backup (in case future update adds CollectionService tags)
+    if #results == 0 then
+        local tags = (type(preset.Tags) == "table" and #preset.Tags > 0) and preset.Tags or { "Destructible", "Tree" }
+        for _, tag in ipairs(tags) do
+            local ok, tagged = pcall(CollectionService.GetTagged, CollectionService, tag)
+            if ok and type(tagged) == "table" then
+                for _, inst in ipairs(tagged) do
+                    consider(inst)
+                end
+            end
+        end
+    end
+
+    -- 3. Final fallback: direct name search inside workspace.Map (throttled only when query failed)
+    if #results == 0 and (os.clock() - (State.LastMapFallbackScanAt or 0)) >= 2.5 then
         State.LastMapFallbackScanAt = os.clock()
         local map = workspace:FindFirstChild("Map")
         if map then
@@ -778,37 +822,70 @@ function TreeFarm.FindBestCluster(targets, radius)
         return targets[1], 1, { targets[1] }
     end
 
-    -- Score nearby clusters balancing density vs travel distance
+    -- Evaluate ALL targets (fixes old 35-tree cutoff that missed dense groves & giant trees!)
+    local zoneR = Config.ZoneRadius or 120
     local bestEntry = targets[1]
     local bestScore = -math.huge
     local bestGroup = { targets[1] }
-    local limit = math.min(#targets, 35)
+    local bestZoneCount = 1
 
-    for i = 1, limit do
+    for i = 1, #targets do
         local a = targets[i]
+        local ax, az = a.aimPos.X, a.aimPos.Z
         local group = { a }
-        for j = 1, limit do
+        local zoneCount = 1
+        local sumSize = a.sizeBonus or 0
+        local maxSize = a.sizeBonus or 0
+
+        for j = 1, #targets do
             if i ~= j then
                 local b = targets[j]
-                if (a.aimPos - b.aimPos).Magnitude <= radius then
-                    table.insert(group, b)
+                local dx, dz = ax - b.aimPos.X, az - b.aimPos.Z
+                local d2 = dx * dx + dz * dz
+                if d2 <= (zoneR * zoneR) then
+                    zoneCount = zoneCount + 1
+                    if d2 <= (radius * radius) then
+                        table.insert(group, b)
+                        local sb = b.sizeBonus or 0
+                        sumSize = sumSize + sb
+                        if sb > maxSize then maxSize = sb end
+                    end
                 end
             end
         end
-        local score = (#group * 180) - a.dist
+
+        -- Smart score: tight AoE group + surrounding zone density + big-tree priority + very-close bonus - travel cost
+        local closeBonus = (a.dist <= 95) and 220 or ((a.dist <= 180) and 85 or 0)
+        local score = (#group * 240)
+            + (math.min(zoneCount, 8) * 55)
+            + maxSize
+            + (sumSize * 0.25)
+            + closeBonus
+            - (a.dist * 0.65)
+
         if score > bestScore then
             bestScore = score
             bestEntry = a
             bestGroup = group
+            bestZoneCount = zoneCount
         end
     end
 
-    -- Compute centroid of cluster for optimal AoE placement
-    local sum = Vector3.zero
+    -- 2D XZ centroid weighted by tree size, using tallest/main tree trunk Y (avoids aiming into empty sky!)
+    local sumX, sumZ, totalW = 0, 0, 0
+    local mainItem = bestEntry
     for _, item in ipairs(bestGroup) do
-        sum = sum + item.aimPos
+        local w = math.max(1, 1 + (item.sizeBonus or 0) / 140)
+        sumX = sumX + item.aimPos.X * w
+        sumZ = sumZ + item.aimPos.Z * w
+        totalW = totalW + w
+        if (item.height or 0) > (mainItem.height or 0) then
+            mainItem = item
+        end
     end
-    local center = (#bestGroup > 0) and (sum / #bestGroup) or bestEntry.aimPos
+    local cx = (totalW > 0) and (sumX / totalW) or bestEntry.aimPos.X
+    local cz = (totalW > 0) and (sumZ / totalW) or bestEntry.aimPos.Z
+    local center = Vector3.new(cx, mainItem.aimPos.Y, cz)
     return {
         model = bestEntry.model,
         part = bestEntry.part,
@@ -816,6 +893,9 @@ function TreeFarm.FindBestCluster(targets, radius)
         aimPos = center,
         dist = bestEntry.dist,
         radius = bestEntry.radius,
+        height = mainItem.height or bestEntry.height,
+        volume = mainItem.volume or bestEntry.volume,
+        zoneCount = bestZoneCount,
         name = bestEntry.name,
     }, #bestGroup, bestGroup
 end
@@ -1296,11 +1376,12 @@ function TreeFarm.StepOnce()
         return false
     end
 
-    local target, clusterSize = TreeFarm.FindBestCluster(live, preset.ClusterRadius)
+    local target, clusterSize, clusterGroup = TreeFarm.FindBestCluster(live, preset.ClusterRadius)
     if not target then return false end
 
     local model = target.model
-    State.CurrentTargetName = target.name
+    local sizeTag = ((target.height or 0) >= 80) and "G" or (((target.height or 0) >= 45) and "L" or "")
+    State.CurrentTargetName = (sizeTag ~= "") and (target.name .. "[" .. sizeTag .. "]") or target.name
     State.CurrentTargetPos = target.aimPos
     State.CurrentTargetDist = math.floor(target.dist)
     State.CurrentClusterSize = clusterSize
@@ -1327,17 +1408,23 @@ function TreeFarm.StepOnce()
     local sgTool = TreeFarm.EnsureSkullGuitarEquipped()
     if sgTool then
         State.WeaponMode = "Skull Guitar (M1)"
-        State.Status = string.format("Atacando %s (grupo x%d)", target.name, clusterSize)
+        State.Status = string.format("Atacando %s (x%d z%d)", State.CurrentTargetName, clusterSize, target.zoneCount or clusterSize)
 
-        -- Position at safe firing distance (within Skull Guitar range & clear sight)
+        -- Position outside giant trunk radius and within Skull Guitar range before firing!
         local aimPos = target.aimPos
         local horiz = Vector3.new(hrp.Position.X - aimPos.X, 0, hrp.Position.Z - aimPos.Z)
-        local standDist = math.clamp(Config.GuitarRange or 42, 18, math.min(SKULL_GUITAR_RANGE - 40, 120))
-        if horiz.Magnitude > standDist + 18 or (hrp.Position - aimPos).Magnitude > SKULL_GUITAR_RANGE then
+        local standDist = math.clamp(math.max(Config.GuitarRange or 42, (target.radius or 6) * 0.65 + 24), 24, math.min(SKULL_GUITAR_RANGE - 40, 120))
+        local curDist3D = (hrp.Position - aimPos).Magnitude
+        if horiz.Magnitude > standDist + 22 or curDist3D > SKULL_GUITAR_RANGE - 20 then
             local dir = (horiz.Magnitude > 0.5) and horiz.Unit or Vector3.new(0, 0, 1)
-            local spot = aimPos + dir * standDist + Vector3.new(0, math.max(Config.HoverHeight or 14, 10), 0)
+            local spot = aimPos + dir * standDist + Vector3.new(0, math.max(Config.HoverHeight or 14, 12), 0)
             moveToCFrame(CFrame.lookAt(spot, aimPos))
-            task.wait(0.08)
+            -- Wait briefly while tweening; don't burn shots or blacklist while still out of range!
+            if (hrp.Position - aimPos).Magnitude > SKULL_GUITAR_RANGE - 15 then
+                task.wait(0.12)
+                return true
+            end
+            task.wait(0.06)
         end
         applyHover(hrp)
 
@@ -1346,9 +1433,9 @@ function TreeFarm.StepOnce()
             local tries = (State.TargetAttempts[model] or 0) + 1
             State.TargetAttempts[model] = tries
             if tries >= (Config.MaxShotsPerTree or 6) then
-                -- Move closer once if long range shots missed; blacklist on repeat
-                if horiz.Magnitude > 26 then
-                    local closeSpot = aimPos + Vector3.new(0, 16, 18)
+                if horiz.Magnitude > math.max((target.radius or 6) * 0.6 + 14, 24) then
+                    local closeDir = (horiz.Magnitude > 0.5) and horiz.Unit or Vector3.new(0, 0, 1)
+                    local closeSpot = aimPos + closeDir * math.max((target.radius or 6) * 0.55 + 14, 22) + Vector3.new(0, 14, 0)
                     moveToCFrame(CFrame.lookAt(closeSpot, aimPos))
                 end
                 if tries >= (Config.MaxShotsPerTree or 6) + 2 then
@@ -1373,14 +1460,18 @@ function TreeFarm.StepOnce()
         local idx = ((State.LastWeaponIdx or 0) % #tools) + 1
         State.LastWeaponIdx = idx
         local entry = tools[idx]
-        State.Status = string.format("Rompiendo %s con %s", target.name, entry.category)
+        State.Status = string.format("Rompiendo %s (%s)", State.CurrentTargetName, entry.category)
 
         local aimPos = target.aimPos
         local hoverY = math.clamp(Config.HoverHeight or 14, 6, 26)
-        local meleeOffset = math.clamp(Config.MeleeRange or 12, 6, 24)
+        local meleeOffset = math.clamp(math.max(Config.MeleeRange or 12, (target.radius or 6) * 0.55 + 8), 8, 48)
         local standCF = CFrame.lookAt(aimPos + Vector3.new(meleeOffset * 0.65, hoverY * 0.55, meleeOffset * 0.65), aimPos)
-        if (hrp.Position - aimPos).Magnitude > meleeOffset + 10 then
+        if (hrp.Position - aimPos).Magnitude > meleeOffset + 12 then
             moveToCFrame(standCF)
+            if (hrp.Position - aimPos).Magnitude > meleeOffset + 25 then
+                task.wait(0.12)
+                return true
+            end
             task.wait(0.06)
         end
         applyHover(hrp)
@@ -1396,8 +1487,16 @@ function TreeFarm.StepOnce()
         task.wait(0.12)
     end
 
-    -- 5. Confirm if target broke
-    if isTargetBroken(model, def, ctrl) then
+    -- 5. Count ALL broken targets inside the cluster (accurate multi-break telemetry)
+    if type(clusterGroup) == "table" then
+        for _, item in ipairs(clusterGroup) do
+            if isTargetBroken(item.model, def, ctrl) then
+                State.TreesBroken = State.TreesBroken + 1
+                State.TargetAttempts[item.model] = nil
+                State.TargetFirstSeen[item.model] = nil
+            end
+        end
+    elseif isTargetBroken(model, def, ctrl) then
         State.TreesBroken = State.TreesBroken + 1
         State.TargetAttempts[model] = nil
         State.TargetFirstSeen[model] = nil
@@ -1534,6 +1633,7 @@ local function buildUI()
         ["Sacar Guitar Inv."] = "AutoLoadSkullGuitar",
         ["Skills Fallback"] = "UseFallbackSkills",
         ["Agrupar Arboles"] = "ClusterTargets",
+        ["Priorizar Grandes"] = "PrioritizeBigTrees",
         ["Pausar en Sea Event"] = "YieldToSeaEvents",
     }
     local stratDef = {}
@@ -1541,7 +1641,7 @@ local function buildUI()
     SecWep:AddDropdown({
         Name = "Estrategia",
         Multi = true,
-        Options = { "Detener en Meta", "Priorizar Skull Guitar", "Sacar Guitar Inv.", "Skills Fallback", "Agrupar Arboles", "Pausar en Sea Event" },
+        Options = { "Detener en Meta", "Priorizar Skull Guitar", "Sacar Guitar Inv.", "Skills Fallback", "Agrupar Arboles", "Priorizar Grandes", "Pausar en Sea Event" },
         Default = stratDef,
         Callback = function(sel)
             for lbl, cfgK in pairs(stratMap) do Config[cfgK] = sel[lbl] == true end
