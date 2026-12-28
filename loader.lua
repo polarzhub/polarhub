@@ -96,17 +96,32 @@ end
 -- Anti-Cache dinámico para asegurar siempre la versión más reciente
 local cacheBuster = "?t=" .. tostring(os.time())
 
+local function LoadScriptFile(fileName)
+    local ok, res = pcall(function()
+        local src = game:HttpGet(baseURL .. fileName .. cacheBuster)
+        local fn, err = loadstring(src)
+        if not fn then
+            error(tostring(err), 0)
+        end
+        return fn()
+    end)
+    if not ok then
+        warn("[Polar Hub] Error cargando " .. tostring(fileName) .. ": " .. tostring(res))
+    end
+    return ok, res
+end
+
+getgenv().PolarLoadScript = LoadScriptFile
+getgenv().PolarBaseURL = baseURL
+getgenv().PolarCacheBuster = cacheBuster
+
 -- Cargar Motor de Integridad y Diagnosticos V2.0
 print("[Polar Hub] 🛡️ Cargando motor de integridad y diagnosticos...")
-pcall(function()
-    loadstring(game:HttpGet(baseURL .. "polar_integrity.lua" .. cacheBuster))()
-end)
+LoadScriptFile("polar_integrity.lua")
 
 -- Cargar Core Base primero
 print("[Polar Hub] 🚀 Cargando motor principal...")
-local success, result = pcall(function()
-    loadstring(game:HttpGet(baseURL .. "core.lua" .. cacheBuster))()
-end)
+local success, result = LoadScriptFile("core.lua")
 
 if not success then
     warn("[Polar Hub] ⚠️ Advertencia en core.lua:")
@@ -118,9 +133,7 @@ local detectedSea = DetectSea()
 print("[Polar Hub] 🌊 Mar detectado con éxito: Sea " .. tostring(detectedSea))
 
 local seaFile = "sea" .. tostring(detectedSea) .. ".lua"
-local seaSuccess, seaResult = pcall(function()
-    loadstring(game:HttpGet(baseURL .. seaFile .. cacheBuster))()
-end)
+local seaSuccess, seaResult = LoadScriptFile(seaFile)
 
 if not seaSuccess then
     warn("[Polar Hub] ⚠️ Advertencia cargando " .. seaFile .. ":")
