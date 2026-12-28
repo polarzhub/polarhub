@@ -3856,30 +3856,91 @@ local function triggerDodge(reason, heightBoost, sideDist, duration, originPos)
     end
 end
 
+local function handleChainSharkEffect(effName, data)
+    if not Config.AutoHuntEvents or not Config.AutoDodgeTerrorshark then return end
+    if type(effName) ~= "string" or type(data) ~= "table" then return end
+    if not string.find(effName, "ChainShark", 1, true) then return end
+    local _, hrp = Util.GetCharacter()
+    if not hrp then return end
+
+    local fxPos = nil
+    if typeof(data.CFrame) == "CFrame" then fxPos = data.CFrame.Position
+    elseif typeof(data.RayPos) == "Vector3" then fxPos = data.RayPos
+    elseif typeof(data.HRP) == "Instance" and data.HRP:IsA("BasePart") then fxPos = data.HRP.Position
+    elseif typeof(data.Character) == "Instance" then fxPos = Util.GetModelPivotPos(data.Character) end
+    if fxPos and (fxPos - hrp.Position).Magnitude > 240 then return end
+
+    local scale = math.clamp(tonumber(data.Scale) or 1, 0.8, 2.2)
+    if effName == "NPC.ChainShark.Vortex" then
+        -- Real Effect timing: ID=2 ChargeUp telegraph (0.60s) -> ID=1 WaterExplosion (0.95s)
+        if data.ID == 2 then
+            triggerDodge("Terror Vortex!", math.clamp(95 + 15 * scale, 98, 128), math.clamp(60 + 20 * scale, 68, 96), 1.70, fxPos)
+        elseif data.ID == 1 then
+            triggerDodge("Terror Vortex!", math.clamp(95 + 15 * scale, 98, 128), math.clamp(60 + 20 * scale, 68, 96), 1.10, fxPos)
+        end
+    elseif effName == "NPC.ChainShark.Charge" then
+        -- Real Effect timing: ID=1 follows HRP for data.Duration; ID=2 is charge end impact (NOT Vortex!)
+        if data.ID == 1 then
+            local dur = math.clamp(tonumber(data.Duration) or 1.25, 0.55, 2.60)
+            triggerDodge("Terror Charge", math.clamp(74 + 10 * scale, 78, 102), math.clamp(50 + 12 * scale, 54, 80), dur + 0.15, fxPos)
+        elseif data.ID == 2 then
+            triggerDodge("Terror Impact", 68, 46, 0.55, fxPos)
+        end
+    elseif effName == "NPC.ChainShark.Cleave" then
+        triggerDodge("Terror Cleave", math.clamp(66 + 8 * scale, 70, 92), math.clamp(38 + 10 * scale, 40, 62), 0.95, fxPos)
+    elseif effName == "NPC.ChainShark.Spin" then
+        local dur = data.Super and 0.95 or 0.70
+        triggerDodge("Terror Spin", math.clamp(62 + 8 * scale, 66, 88), math.clamp(40 + 10 * scale, 44, 66), dur, fxPos)
+    elseif effName == "NPC.ChainShark.Bite" then
+        triggerDodge("Terror Bite", 50, 32, 0.60, fxPos)
+    elseif effName == "NPC.ChainShark.Splash" and data.Super == true then
+        triggerDodge("Terror Splash", 64, 42, 0.75, fxPos)
+    end
+end
+
 function Combat.StartDodgeWatchers()
     local d = State.CombatDodge
-    if d.WorldOriginConn then return end
-    local wo = workspace:FindFirstChild("_WorldOrigin")
-    if not wo then return end
-    -- DescendantAdded catches Terrorshark VFX even inside nested subfolders (_WorldOrigin.Effects, etc.)
-    d.WorldOriginConn = wo.DescendantAdded:Connect(function(desc)
-        if not Config.AutoHuntEvents or not Config.AutoDodgeTerrorshark then return end
-        local spec = TERROR_FX_DODGE[desc.Name]
-        if not spec then return end
-        local _, hrp = Util.GetCharacter()
-        if not hrp then return end
-        local fxPos = Util.GetModelPivotPos(desc)
-        if not fxPos and desc:IsA("BasePart") then
-            fxPos = desc.Position
+    -- Primary: Real Blox Fruits Effect.Bindable stream (0ms exact Name/ID/Duration/Scale/HRP!)
+    if not d.EffectBindableConn then
+        local effMod = ReplicatedStorage:FindFirstChild("Effect")
+        local bind = effMod and effMod:FindFirstChild("Bindable")
+        if bind and bind:IsA("BindableEvent") then
+            d.EffectBindableConn = bind.Event:Connect(function(action, modInst, data, meta)
+                if action ~= "spawn" then return end
+                local effName = (type(meta) == "table" and meta.Name)
+                    or (typeof(modInst) == "Instance" and ("NPC.ChainShark." .. modInst.Name))
+                    or ""
+                handleChainSharkEffect(effName, data)
+            end)
         end
-        if fxPos and (fxPos - hrp.Position).Magnitude <= 210 then
-            triggerDodge(spec.reason, spec.h, spec.s, spec.dur, fxPos)
-        end
-    end)
+    end
+    -- Fallback only if Effect.Bindable is unavailable
+    if not d.EffectBindableConn and not d.WorldOriginConn then
+        local wo = workspace:FindFirstChild("_WorldOrigin")
+        if not wo then return end
+        d.WorldOriginConn = wo.DescendantAdded:Connect(function(desc)
+            if not Config.AutoHuntEvents or not Config.AutoDodgeTerrorshark then return end
+            local spec = TERROR_FX_DODGE[desc.Name]
+            if not spec then return end
+            local _, hrp = Util.GetCharacter()
+            if not hrp then return end
+            local fxPos = Util.GetModelPivotPos(desc)
+            if not fxPos and desc:IsA("BasePart") then
+                fxPos = desc.Position
+            end
+            if fxPos and (fxPos - hrp.Position).Magnitude <= 210 then
+                triggerDodge(spec.reason, spec.h, spec.s, spec.dur, fxPos)
+            end
+        end)
+    end
 end
 
 function Combat.StopDodgeWatchers()
     local d = State.CombatDodge
+    if d.EffectBindableConn then
+        pcall(function() d.EffectBindableConn:Disconnect() end)
+        d.EffectBindableConn = nil
+    end
     if d.WorldOriginConn then
         pcall(function() d.WorldOriginConn:Disconnect() end)
         d.WorldOriginConn = nil
@@ -4141,6 +4202,22 @@ function Combat.AttackTarget(info)
         end
     end
 
+    -- Detect real WeaponData.ValidateFrontHits (true on Sanguine Art & Divine Art!)
+    local curTool = char:FindFirstChildOfClass("Tool")
+    local needFrontAngle = false
+    if curTool then
+        local wdMod = Util.SafeRequire("WeaponData", function()
+            return require(ReplicatedStorage.Modules.WeaponData)
+        end)
+        if wdMod then
+            local pure = string.lower(string.gsub(curTool.Name, "%s", ""))
+            local wData = wdMod[pure]
+            if wData and wData.ValidateFrontHits == true then
+                needFrontAngle = true
+            end
+        end
+    end
+
     -- Compute hover/dodge target position (linked directly to Polar.Combat:MaintainHover & Polar.Teleport!)
     local desiredPos
     if dodging then
@@ -4161,7 +4238,16 @@ function Combat.AttackTarget(info)
         -- Safe M1 sweet spot: Terrorshark >=34st above Head clears upward lunge while staying inside 72st Melee range!
         local safeH = (info.category == "SeaBeast") and math.min(Config.HoverHeight, 24)
             or ((info.category == "Terrorshark") and math.max(Config.HoverHeight, 34) or Config.HoverHeight)
-        desiredPos = Vector3.new(leadPos.X, targetY + safeH, leadPos.Z)
+        -- For ValidateFrontHits weapons (Sanguine Art / Divine Art), add small 16st horizontal stand-off
+        -- so attack angle stays strictly < 74.5 deg (1.3 rad) even under flat XZ comparison!
+        local offX, offZ = 0, 0
+        if needFrontAngle then
+            local hd = Vector3.new(hrp.Position.X - leadPos.X, 0, hrp.Position.Z - leadPos.Z)
+            local hu = (hd.Magnitude > 1) and hd.Unit or Vector3.new(0, 0, 1)
+            local stand = math.clamp(safeH * 0.6, 14, 24)
+            offX, offZ = hu.X * stand, hu.Z * stand
+        end
+        desiredPos = Vector3.new(leadPos.X + offX, targetY + safeH, leadPos.Z + offZ)
         d.LastStatus = "Atacando: " .. tostring(info.name)
     end
 
@@ -4170,7 +4256,7 @@ function Combat.AttackTarget(info)
         local dist = (hrp.Position - desiredPos).Magnitude
         if dist > 95 then
             Util.SafeMoveTo(desiredCF)
-        elseif not dodging and info.part and math.abs(desiredPos.X - info.part.Position.X) < 1 and math.abs(desiredPos.Z - info.part.Position.Z) < 1 then
+        elseif not dodging and not needFrontAngle and info.part and math.abs(desiredPos.X - info.part.Position.X) < 1 and math.abs(desiredPos.Z - info.part.Position.Z) < 1 then
             pcall(Polar.Combat.MaintainHover, Polar.Combat, info.part, math.max(desiredPos.Y - info.part.Position.Y, 16))
         else
             pcall(function()
@@ -4185,26 +4271,26 @@ function Combat.AttackTarget(info)
 
     Util.EquipWeaponByType(Config.WeaponType)
 
-    -- Direct link to Polar's main combat engine (NO duplicated hit protocol!)
-    -- Only swing M1 when genuinely in range, and allow safe post-impact swings during lower dodges (never during Vortex!)
+    -- Direct link to Polar's main combat engine with preservePitch + noAim (fixes ValidateFrontHits!)
     if Polar.Combat and info.part then
         local atkRange = (info.category == "SeaBeast") and 115 or 72
         local actualDist = (hrp.Position - info.part.Position).Magnitude
         local dodgeAge = now - (d.DodgeStartedAt or now)
         local safeToSwing = (not dodging) or (dodgeH < 95 and dodgeAge >= 0.45)
         pcall(function()
-            Polar.Combat:SetAimTarget(info.part)
+            Polar.Combat:SetAimTarget(info.part, { preservePitch = true })
             if safeToSwing and actualDist <= atkRange then
                 Polar.Combat:ExecuteAttack(info.model, info.part, {
                     includeSeaBeasts = true,
                     range = atkRange,
                     maxAoE = 10,
+                    noAim = true,
                 })
             end
         end)
     end
 
-    -- Smart cooldown-aware skill burst (fires ranged skills even while dodging Beams/Vortices!)
+    -- Smart cooldown-aware skill burst (noHover=true prevents CastKey from yanking you down into Vortex/Beam!)
     if Config.UseSkills and Polar.Combat and type(Polar.Combat.CastKey) == "function" and info.part then
         if (now - (d.LastSkillAt or 0)) >= 0.35 then
             local tool = char:FindFirstChildOfClass("Tool")
@@ -4216,7 +4302,7 @@ function Combat.AttackTarget(info)
                     d.SkillIdx = idx
                     d.LastSkillAt = now
                     pcall(function()
-                        Polar.Combat:CastKey(key, 0.12, info.part)
+                        Polar.Combat:CastKey(key, 0.12, info.part, { preservePitch = true, noHover = true })
                     end)
                     break
                 end

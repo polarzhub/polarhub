@@ -98,7 +98,8 @@ function PolarCombat:GetValidHitPart(mob, opts)
 end
 
 -- Silent Aim (does not hijack or move user camera)
-function PolarCombat:SetAimTarget(targetPart)
+-- opts.preservePitch (bool): aims full 3D CFrame pitch at targetPart (fixes ValidateFrontHits=true on Sanguine Art & Divine Art!)
+function PolarCombat:SetAimTarget(targetPart, opts)
     if not targetPart then
         self.AimTargetPos = nil
         return
@@ -124,7 +125,13 @@ function PolarCombat:SetAimTarget(targetPart)
 
     local root = char and char:FindFirstChild("HumanoidRootPart")
     if root then
-        root.CFrame = CFrame.lookAt(root.Position, Vector3.new(aimPos.X, root.Position.Y, aimPos.Z))
+        if opts and opts.preservePitch then
+            if (aimPos - root.Position).Magnitude > 0.25 then
+                root.CFrame = CFrame.lookAt(root.Position, aimPos)
+            end
+        else
+            root.CFrame = CFrame.lookAt(root.Position, Vector3.new(aimPos.X, root.Position.Y, aimPos.Z))
+        end
     end
 end
 
@@ -438,14 +445,15 @@ end
 -- ==============================================================================
 -- SKILL EXECUTION WITH DECIMAL SECOND HOLD TIMES
 -- ==============================================================================
-function PolarCombat:CastKey(key, holdSeconds, targetRoot)
+function PolarCombat:CastKey(key, holdSeconds, targetRoot, opts)
+    opts = type(opts) == "table" and opts or {}
     local keyCode = Enum.KeyCode[key]
     if not keyCode then return end
 
     pcall(function()
         local tPart = targetRoot or (self.CurrentTarget and self:GetValidHitPart(self.CurrentTarget))
         if tPart then
-            self:SetAimTarget(tPart)
+            self:SetAimTarget(tPart, opts)
         end
 
         if GlobalModule and type(GlobalModule.casFunc) == "function" then
@@ -464,8 +472,10 @@ function PolarCombat:CastKey(key, holdSeconds, targetRoot)
                 local startTime = os.clock()
                 while (os.clock() - startTime) < duration and GlobalModule.busy do
                     if targetRoot and targetRoot.Parent then
-                        self:SetAimTarget(targetRoot)
-                        self:MaintainHover(targetRoot, self.HoverHeight)
+                        self:SetAimTarget(targetRoot, opts)
+                        if not opts.noHover then
+                            self:MaintainHover(targetRoot, self.HoverHeight)
+                        end
                     end
                     task.wait(0.05)
                 end
