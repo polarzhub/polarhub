@@ -2774,6 +2774,7 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
     mScroll.Parent = modal
 
     local rebuildOptions
+    local closeModal
     if isMulti then
         local bar = Instance.new("Frame")
         bar.Position = UDim2.new(0, 10, 0, 41)
@@ -2833,7 +2834,7 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
     msp.PaddingRight = UDim.new(0, 4)
     msp.Parent = mScroll
 
-    local function closeModal()
+    closeModal = function()
         TweenService:Create(scrim, TweenInfo.new(0.16), { BackgroundTransparency = 1 }):Play()
         local tw = TweenService:Create(modal, TweenInfo.new(0.16, Enum.EasingStyle.Quart, Enum.EasingDirection.In), {
             Size = UDim2.new(0, 220, 0, 180),

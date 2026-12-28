@@ -290,6 +290,7 @@ local State = {
     RepairGoalCache = nil,
     OriginalRepairM1Up = nil,
     RepairShipHookRef = nil,
+    RepairM1UpHooked = false,
     AutoPerfectConn = nil,
     PendingPerfectSwing = nil,
     LastAutoPerfectSwingStart = 0,
@@ -2393,45 +2394,106 @@ function Support.EnsureOnBoatDeck(boat, hrp, hum, markerWorldPos, waitForModePol
         task.wait(0.25)
     end
 
-    -- Prefer minigame marker spot on deck if provided and inside ship bounds
+    -- Always snap directly onto/across the boat deck for <= 160st (avoids Polar.Teleport BodyVelocity
+    -- which can push player out of boat bounds and trigger RepairHammer Cleanup!)
+    local function snapTo(targetPos)
+        Util.CancelMovement()
+        Boat.StripBodyMovers(hrp)
+        local look = hrp.CFrame.LookVector
+        local flat = Vector3.new(look.X, 0, look.Z)
+        local cf = (flat.Magnitude > 0.01)
+            and CFrame.lookAt(targetPos, targetPos + flat.Unit)
+            or CFrame.new(targetPos)
+        pcall(function()
+            hrp.CFrame = cf
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
+        end)
+    end
+
+    local function moveNear(targetPos, maxSnapDist)
+        local d = (hrp.Position - targetPos).Magnitude
+        if d <= (maxSnapDist or 160) then
+            snapTo(targetPos)
+        else
+            Util.SafeMoveTo(CFrame.new(targetPos))
+            task.wait(0.2)
+            Boat.StripBodyMovers(hrp)
+        end
+    end
+
+    -- Prefer minigame marker spot on deck if provided
     if markerWorldPos then
-        local mTarget = markerWorldPos + Vector3.new(0, 3.0, 0)
-        if isInside(mTarget) then
-            local moved = false
-            if (hrp.Position - markerWorldPos).Magnitude > 4.5 then
-                pcall(function() hum.Jump = false end)
-                Util.SafeMoveTo(CFrame.new(mTarget))
-                moved = true
+        local candidates = {
+            markerWorldPos + Vector3.new(0, 2.2, 0),
+            markerWorldPos + Vector3.new(0, 0.8, 0),
+            markerWorldPos,
+        }
+        local chosen = nil
+        for _, cand in ipairs(candidates) do
+            if isInside(cand) then
+                chosen = cand
+                break
             end
-            -- RepairHammer polls marker distance every 0.2s in RenderSteppedUpdate
-            if moved or waitForModePoll then
-                local rsCtrl = Support.GetRepairShipController()
-                local waitStart = os.clock()
-                local minWait = moved and 0.24 or 0.05
-                local maxWait = waitForModePoll and 0.45 or 0.25
-                while Util.IsAlive() and (os.clock() - waitStart) < maxWait do
-                    if (os.clock() - waitStart) >= minWait then
-                        if not waitForModePoll or not rsCtrl or rsCtrl.mode == "Minigame" then
-                            break
-                        end
-                    end
-                    task.wait(0.03)
+        end
+        if not chosen then
+            local helm = Boat.GetHelm(boat)
+            if helm then
+                local toward = helm.Position - markerWorldPos
+                if toward.Magnitude > 0.5 then
+                    local nudged = markerWorldPos + toward.Unit * math.min(toward.Magnitude, 3.0) + Vector3.new(0, 2.0, 0)
+                    if isInside(nudged) then chosen = nudged end
                 end
             end
-            return true
         end
+        if not chosen then
+            chosen = markerWorldPos + Vector3.new(0, 2.0, 0)
+        end
+
+        local moved = false
+        if (hrp.Position - markerWorldPos).Magnitude > 4.0 then
+            pcall(function() hum.Jump = false end)
+            moveNear(chosen, 180)
+            moved = true
+        else
+            pcall(function()
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                hrp.AssemblyAngularVelocity = Vector3.zero
+            end)
+        end
+
+        -- RepairHammer polls marker distance every 0.2s in RenderSteppedUpdate
+        if moved or waitForModePoll then
+            local rsCtrl = Support.GetRepairShipController()
+            local waitStart = os.clock()
+            local minWait = moved and 0.24 or 0.06
+            local maxWait = waitForModePoll and 0.65 or 0.28
+            while Util.IsAlive() and (os.clock() - waitStart) < maxWait do
+                -- Keep player glued to live rocking marker position so ServerSim waves never push them out
+                if (hrp.Position - markerWorldPos).Magnitude > 4.2 then
+                    snapTo(chosen)
+                end
+                if (os.clock() - waitStart) >= minWait then
+                    if not waitForModePoll or not rsCtrl or rsCtrl.mode == "Minigame" then
+                        break
+                    end
+                end
+                task.wait(0.03)
+            end
+        end
+        return isInside(hrp.Position) or (hrp.Position - markerWorldPos).Magnitude <= 12
     end
 
     if isInside(hrp.Position) then
         return true
     end
 
-    -- Fallback: move onto deck near helm or pivot
+    -- Fallback: move onto deck near helm or pivot (snap directly when <= 180st)
     local helm = Boat.GetHelm(boat)
     local deckPos = (helm and (helm.Position + Vector3.new(0, 4.5, 0))) or (boat:GetPivot() * CFrame.new(0, 5.5, 0)).Position
     pcall(function() hum.Jump = false end)
-    Util.SafeMoveTo(CFrame.new(deckPos))
-    task.wait(0.24)
+    moveNear(deckPos, 180)
+    task.wait(0.22)
     return isInside(hrp.Position)
 end
 
@@ -2482,11 +2544,21 @@ function Support.EnsureHammerOut(boat, profile)
     end
 
     local waitStart = os.clock()
-    while Util.IsAlive() and (os.clock() - waitStart) < 1.6 do
+    while Util.IsAlive() and (os.clock() - waitStart) < 1.8 do
         local h = Support.FindHammerInstance()
         if h then
             Support.AttachHammerNet(h)
-            task.wait(0.10)
+            -- Wait briefly for Boat & Marker ObjectValues to finish replicating before first swing
+            local repStart = os.clock()
+            while Util.IsAlive() and h.Parent and (os.clock() - repStart) < 0.8 do
+                local bv = h:FindFirstChild("Boat")
+                local mv = h:FindFirstChild("Marker")
+                if bv and bv.Value ~= nil and (h:GetAttribute("MiniGameCanBeEnabled") ~= true or (mv and mv.Value ~= nil)) then
+                    break
+                end
+                task.wait(0.05)
+            end
+            task.wait(0.08)
             return h
         end
         task.wait(0.08)
@@ -2504,6 +2576,9 @@ function Support.StopRepair(sendCleanup)
     end
     Support.DisconnectHammerNet()
     State.ActiveRepair = false
+    if not Config.AutoPerfectClick then
+        Support.RestoreRepairM1UpHook()
+    end
     State.ManualRepair = false
     State.RepairFreezeReleased = false
     State.RepairNoProgressSwings = 0
@@ -2580,7 +2655,11 @@ function Support.PerformSingleSwing(hammerInst, boat, hrp, hum, profile)
         local liveMarkerPos = markerAtt.WorldPosition
         local radius = tonumber(hammerInst:GetAttribute("MiniGameRadius")) or 6
         local reach = radius * 0.5 + (hrp.Size.Y * 1.1 + hum.HipHeight)
-        if (liveMarkerPos - hrp.Position).Magnitude <= reach then
+        if (liveMarkerPos - hrp.Position).Magnitude > reach then
+            Support.EnsureOnBoatDeck(boat, hrp, hum, liveMarkerPos, true)
+            liveMarkerPos = markerAtt.WorldPosition
+        end
+        if (liveMarkerPos - hrp.Position).Magnitude <= reach + 0.5 then
             mode = "Minigame"
         elseif Config.RepairMode == "Solo Minigame (Perfect)" then
             State.RepairStats.status = "Acercandose a marca..."
@@ -2591,6 +2670,29 @@ function Support.PerformSingleSwing(hammerInst, boat, hrp, hum, profile)
         task.wait(0.1)
         return false, "wait_minigame"
     end
+
+    -- Wait briefly for RepairHammer's 0.2s poll to switch RepairShip.mode == "Minigame"
+    if mode == "Minigame" then
+        local rsCtrl = Support.GetRepairShipController()
+        if rsCtrl and rsCtrl.mode ~= "Minigame" then
+            local pollStart = os.clock()
+            while Util.IsAlive() and hammerInst.Parent and (os.clock() - pollStart) < 0.55 do
+                if rsCtrl.mode == "Minigame" then break end
+                if markerAtt and markerAtt.Parent and (markerAtt.WorldPosition - hrp.Position).Magnitude > 4.2 then
+                    pcall(function()
+                        hrp.CFrame = CFrame.new(markerAtt.WorldPosition + Vector3.new(0, 2.2, 0))
+                        hrp.AssemblyLinearVelocity = Vector3.zero
+                        hrp.AssemblyAngularVelocity = Vector3.zero
+                    end)
+                end
+                task.wait(0.04)
+            end
+        end
+    end
+
+    -- CRITICAL: swallow RepairHammer's automatic `if not self.down then RepairShip:M1Up() end`
+    -- while we control M1Down/M1UP directly, preventing instant cancel/Fail!
+    Support.InstallRepairM1UpHook()
 
     State.RepairStats.mode = mode
     Support.UpdateMiniGameText(hammerInst, (mode == "Minigame") and "Activo" or "Normal")
@@ -2625,7 +2727,14 @@ function Support.PerformSingleSwing(hammerInst, boat, hrp, hum, profile)
     if mode == "Minigame" then
         -- Wait for fresh SwingStart attribute OR Restart signal from server
         local swingStart = prevSwingStart
-        while Util.IsAlive() and (os.clock() - t0) < 0.75 do
+        while Util.IsAlive() and (os.clock() - t0) < 0.85 do
+            if markerAtt and markerAtt.Parent and (markerAtt.WorldPosition - hrp.Position).Magnitude > 4.5 then
+                pcall(function()
+                    hrp.CFrame = CFrame.new(markerAtt.WorldPosition + Vector3.new(0, 2.2, 0))
+                    hrp.AssemblyLinearVelocity = Vector3.zero
+                    hrp.AssemblyAngularVelocity = Vector3.zero
+                end)
+            end
             local cur = tonumber(hammerInst:GetAttribute("SwingStart")) or 0
             local restarted = (State.RepairRestartSeq or 0) ~= prevRestartSeq
             if (cur > 0 and cur ~= prevSwingStart) or restarted then
@@ -2796,7 +2905,7 @@ function Support.StepRepair()
     -- Hysteresis: enter repair below startThresh, exit at stopThresh
     if not State.ActiveRepair then
         if refMax <= 0 or hp <= 0 or (pct >= startThresh and not needsMaxOnly) then
-            State.RepairStats.status = "HP suficiente"
+            State.RepairStats.status = string.format("HP OK (%d%% >= %d%%)", math.floor(pct), math.floor(startThresh))
             return false
         end
         State.ActiveRepair = true
@@ -2953,46 +3062,31 @@ function Support.TryFirePerfectNow(rsCtrl, hammerInst, swingStart, forceAllowSki
     return false, "wait"
 end
 
-function Support.RestorePerfectClickAssist()
-    if State.AutoPerfectConn then
-        pcall(function() State.AutoPerfectConn:Disconnect() end)
-        State.AutoPerfectConn = nil
-    end
-    State.PendingPerfectSwing = nil
-    if State.RepairShipHookRef and State.OriginalRepairM1Up then
-        pcall(function()
-            State.RepairShipHookRef.M1Up = State.OriginalRepairM1Up
-        end)
-    end
-    State.RepairShipHookRef = nil
-    State.OriginalRepairM1Up = nil
-    if State.RepairStats.status == "Auto-Perfect activo" then
-        State.RepairStats.status = "En espera"
-    end
-end
-
-function Support.InstallPerfectClickAssist()
-    if State.AutoPerfectConn and State.RepairShipHookRef then
+function Support.InstallRepairM1UpHook()
+    if State.RepairM1UpHooked and State.RepairShipHookRef then
         return true
     end
     local rsCtrl = Support.GetRepairShipController()
     if not rsCtrl or type(rsCtrl.M1Up) ~= "function" then
-        Util.Notify("Click Asegurado", "No se pudo cargar RepairShip controller.", 3)
         return false
     end
-
-    Support.RestorePerfectClickAssist()
     local origM1Up = rsCtrl.M1Up
     State.RepairShipHookRef = rsCtrl
     State.OriginalRepairM1Up = origM1Up
 
-    -- Hook RepairShip.M1Up so manual releases either snap to exact tPerfect
-    -- or defer smoothly until the next guaranteed Perfect peak (no Fail waste!)
+    -- Shared safe hook for RepairShip.M1Up:
+    --  1) During AutoRepair (State.ActiveRepair): swallows RepairHammer's automatic
+    --     `if not self.down then RepairShip:M1Up() end` so PerformSingleSwing controls exact M1UP!
+    --  2) During Manual Repair (Config.AutoPerfectClick): snaps/defers to exact Perfect peak!
     rsCtrl.M1Up = function(self, ...)
-        if not Util.IsAlive() or not Config.AutoPerfectClick or State.ActiveRepair then
+        if not Util.IsAlive() then
             return origM1Up(self, ...)
         end
-        if self.mode ~= "Minigame" then
+        if State.ActiveRepair then
+            pcall(function() self:Cancel() end)
+            return
+        end
+        if not Config.AutoPerfectClick or self.mode ~= "Minigame" then
             return origM1Up(self, ...)
         end
         local inst = self.instance
@@ -3001,18 +3095,15 @@ function Support.InstallPerfectClickAssist()
         end
         local swingStart = tonumber(self.swingStart) or 0
         if swingStart > 0 and State.LastAutoPerfectSwingStart == swingStart then
-            -- Already fired exact tPerfect for this swing; prevent duplicate M1UP
             pcall(function() self:Cancel() end)
             return
         end
 
-        -- 1. If user released anywhere near a peak inside LAG_ALLOWANCE, snap immediately to exact tPerfect!
         local snapped = Support.TryFirePerfectNow(self, inst, swingStart, true)
         if snapped then
             return
         end
 
-        -- 2. If user tapped/released early & AutoPerfectRelease is ON, defer M1UP until exact tPerfect!
         if Config.AutoPerfectRelease and swingStart > 0 then
             local pend = State.PendingPerfectSwing
             if not pend or pend.swingStart ~= swingStart then
@@ -3027,6 +3118,49 @@ function Support.InstallPerfectClickAssist()
         end
 
         return origM1Up(self, ...)
+    end
+
+    State.RepairM1UpHooked = true
+    return true
+end
+
+function Support.RestoreRepairM1UpHook()
+    if State.RepairShipHookRef and State.OriginalRepairM1Up then
+        pcall(function()
+            State.RepairShipHookRef.M1Up = State.OriginalRepairM1Up
+        end)
+    end
+    State.RepairShipHookRef = nil
+    State.OriginalRepairM1Up = nil
+    State.RepairM1UpHooked = false
+end
+
+function Support.RestorePerfectClickAssist()
+    if State.AutoPerfectConn then
+        pcall(function() State.AutoPerfectConn:Disconnect() end)
+        State.AutoPerfectConn = nil
+    end
+    State.PendingPerfectSwing = nil
+    if not State.ActiveRepair then
+        Support.RestoreRepairM1UpHook()
+    end
+    if State.RepairStats.status == "Auto-Perfect activo" then
+        State.RepairStats.status = "En espera"
+    end
+end
+
+function Support.InstallPerfectClickAssist()
+    if State.AutoPerfectConn and State.RepairM1UpHooked then
+        return true
+    end
+    if not Support.InstallRepairM1UpHook() then
+        Util.Notify("Click Asegurado", "No se pudo cargar RepairShip controller.", 3)
+        return false
+    end
+    local rsCtrl = State.RepairShipHookRef
+    if State.AutoPerfectConn then
+        pcall(function() State.AutoPerfectConn:Disconnect() end)
+        State.AutoPerfectConn = nil
     end
 
     -- RenderStepped watcher: fires M1UP at exact Perfect even while holding (zero timing needed!)
@@ -3407,7 +3541,18 @@ local INTEL_FALLBACK_REVEAL = {
     Crystal = 0.7,
 }
 
-local INTEL_COMPASS = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" }
+local INTEL_COMPASS = { "Norte", "Noreste", "Este", "Sureste", "Sur", "Suroeste", "Oeste", "Noroeste" }
+local INTEL_COMPASS_SHORT = { "N", "NE", "E", "SE", "S", "SO", "O", "NO" }
+
+local INTEL_DANGER_ES = {
+    [0] = "Ninguno",
+    [1] = "Bajo",
+    [2] = "Medio",
+    [3] = "Alto",
+    [4] = "Extremo",
+    [5] = "Loco",
+    [6] = "????",
+}
 
 function Intel.GetSeaMap()
     return Util.SafeRequire("SeaMap", function()
@@ -3477,6 +3622,33 @@ function Intel.GetPlayerPos()
     return Vector3.zero
 end
 
+function Intel.FmtMeters(studs)
+    local scl = Intel.GetSeaChartLogic()
+    if scl and type(scl.meters) == "function" then
+        local ok, txt = pcall(scl.meters, studs)
+        if ok and type(txt) == "string" and txt ~= "" then
+            return txt
+        end
+    end
+    -- Official SeaChart conversion: 10 studs = 1 meter
+    local m = math.floor(math.max(tonumber(studs) or 0, 0) / 10)
+    if m >= 1000 then
+        return string.format("%.1fkm", m / 1000)
+    end
+    return tostring(m) .. "m"
+end
+
+function Intel.BearingShort(fromPos, tx, tz)
+    local dx = tx - fromPos.X
+    local dz = tz - fromPos.Z
+    local d = math.sqrt(dx * dx + dz * dz)
+    if d < 1 then return "-", 0 end
+    local ang = math.atan2(dx, -dz)
+    if ang < 0 then ang = ang + math.pi * 2 end
+    local idx = (math.floor((ang + math.pi / 8) / (math.pi / 4)) % 8) + 1
+    return INTEL_COMPASS_SHORT[idx] or "N", d
+end
+
 function Intel.Bearing(fromPos, tx, tz)
     local dx = tx - fromPos.X
     local dz = tz - fromPos.Z
@@ -3485,13 +3657,13 @@ function Intel.Bearing(fromPos, tx, tz)
     local ang = math.atan2(dx, -dz)
     if ang < 0 then ang = ang + math.pi * 2 end
     local idx = (math.floor((ang + math.pi / 8) / (math.pi / 4)) % 8) + 1
-    return INTEL_COMPASS[idx] or "N", d
+    return INTEL_COMPASS[idx] or "Norte", d
 end
 
 function Intel.FmtDist(fromPos, tx, tz)
     local dir, d = Intel.Bearing(fromPos, tx, tz)
-    if d < 1 then return "0 st" end
-    return string.format("%d st %s", math.floor(d + 0.5), dir)
+    if d < 1 then return "aqui mismo" end
+    return string.format("a %s al %s", Intel.FmtMeters(d), dir)
 end
 
 function Intel.FmtClock(sec)
@@ -3747,7 +3919,7 @@ function Intel.ProcessImposter(inst, silent)
             "Imp:" .. sheet .. ":" .. tostring(inst.Name),
             meta.notifyKey,
             "Radar: " .. meta.label,
-            string.format("%s | %s%s\nX:%d Z:%d", distTxt, stageTxt, partsTxt, math.floor(pos.X), math.floor(pos.Z)),
+            string.format("%s\nEstado: %s%s", distTxt, hasModel and "Visible 3D" or "Lejano", partsTxt),
             isNoisy and 3.0 or 5.0,
             isNoisy and 5 or 3
         )
@@ -3756,7 +3928,7 @@ function Intel.ProcessImposter(inst, silent)
             "Imp:Unknown:" .. sheet,
             "NotifyImpUnknown",
             "Imposter Nuevo: " .. sheet,
-            string.format("%s | %s%s\nX:%d Z:%d", distTxt, stageTxt, partsTxt, math.floor(pos.X), math.floor(pos.Z)),
+            string.format("%s\nEstado: %s%s", distTxt, hasModel and "Visible 3D" or "Lejano", partsTxt),
             5.0,
             4
         )
@@ -3799,7 +3971,7 @@ function Intel.ProcessMass(inst, silent)
     local center = frame.Position
     local dir, rawDist = Intel.Bearing(myPos, center.X, center.Z)
     local edgeDist = math.max(rawDist - width * 0.5, 0)
-    local distTxt = string.format("%d st %s", math.floor(edgeDist + 0.5), dir)
+    local distTxt = string.format("a %s al %s", Intel.FmtMeters(edgeDist), dir)
     rec.name = displayName
     rec.pos = center
     rec.width = width
@@ -3813,7 +3985,7 @@ function Intel.ProcessMass(inst, silent)
                 "MassSpawn:" .. tostring(key or inst.Name),
                 "NotifyMassSpawn",
                 "LAIR Detectada",
-                string.format("%s\nBorde: %s\nX:%d Z:%d", displayName, distTxt, math.floor(center.X), math.floor(center.Z)),
+                string.format("%s\nBorde %s", displayName, distTxt),
                 6.0,
                 2
             )
@@ -3829,7 +4001,7 @@ function Intel.ProcessMass(inst, silent)
                 "MassReveal:" .. tostring(key or inst.Name) .. ":" .. riftKind,
                 "NotifyMassReveal",
                 "LAIR Rift: " .. riftKind,
-                string.format("%s | %s\nReveal resta: %.1fs", displayName, distTxt, rem),
+                string.format("%s (%s)\nReveal: %.1fs", displayName, distTxt, rem),
                 5.5,
                 2
             )
@@ -3842,8 +4014,8 @@ function Intel.ProcessMass(inst, silent)
             Intel.Notify(
                 "MassStand:" .. tostring(key or inst.Name),
                 "NotifyMassStanding",
-                "LAIR Lista (Standing)",
-                string.format("%s | %s\nX:%d Z:%d", displayName, distTxt, math.floor(center.X), math.floor(center.Z)),
+                "LAIR Lista",
+                string.format("%s\n%s", displayName, distTxt),
                 4.5,
                 3
             )
@@ -3906,7 +4078,7 @@ function Intel.ProcessWildChild(inst, silent)
                     "WildFog:" .. key,
                     "NotifyWildHiddenInFog",
                     "WildIsland Oculta (Niebla)",
-                    string.format("ID %s | %s | %s\nReveal < %d st", key, size, distTxt, math.floor(sight)),
+                    string.format("ID %s (%s) | %s\nVisible a menos de %s", key, size, distTxt, Intel.FmtMeters(sight)),
                     5.5,
                     3
                 )
@@ -3915,7 +4087,7 @@ function Intel.ProcessWildChild(inst, silent)
                     "Wild:" .. key,
                     "NotifyWildSpawn",
                     "WildIsland (" .. size .. ")",
-                    string.format("ID %s | %s\nX:%d Z:%d", key, distTxt, math.floor(x), math.floor(z)),
+                    string.format("ID %s (%s)\n%s", key, size, distTxt),
                     4.0,
                     4
                 )
@@ -3942,7 +4114,7 @@ function Intel.ProcessLocation(part, silent)
             "LocDng:" .. part.Name .. ":" .. math.floor(p.X),
             "NotifyLocDungeon",
             "Dungeon Island (Loc)",
-            string.format("%s | %s%s\nX:%d Z:%d", part.Name, distTxt, rTxt, math.floor(p.X), math.floor(p.Z)),
+            string.format("%s\n%s%s", part.Name, distTxt, rTxt),
             6.0,
             3
         )
@@ -3951,7 +4123,7 @@ function Intel.ProcessLocation(part, silent)
             "LocSpec:" .. tostring(kind),
             "NotifyLocSpecial",
             "Isla Especial: " .. tostring(kind),
-            string.format("%s | %s%s\nX:%d Z:%d", part.Name, distTxt, rTxt, math.floor(p.X), math.floor(p.Z)),
+            string.format("%s\n%s%s", part.Name, distTxt, rTxt),
             5.5,
             4
         )
@@ -3986,7 +4158,7 @@ function Intel.ProcessRift(inst, silent)
                 "Rift:" .. inst.Name .. ":" .. kind,
                 "NotifyDungeonRift",
                 "DungeonRift: " .. kind,
-                string.format("%s | %s%s\nX:%d Z:%d", distTxt, tostring(stage or "Spawning"), extra, math.floor(pos.X), math.floor(pos.Z)),
+                string.format("%s\nEstado: %s%s", distTxt, tostring(stage or "Abriendo"), extra),
                 6.0,
                 2
             )
@@ -4067,7 +4239,7 @@ function Intel.ProcessPool(inst, silent)
         "Pool:" .. dng .. ":" .. math.floor(pos.X),
         "NotifyDemonicPool",
         "DemonicPool: " .. dng,
-        string.format("%s%s\nX:%d Z:%d", distTxt, scTxt, math.floor(pos.X), math.floor(pos.Z)),
+        string.format("%s%s", distTxt, scTxt),
         5.5,
         3
     )
@@ -4386,17 +4558,17 @@ function Intel.Tick(pos)
                 ds.level = lv
                 ds.lastLevelAt = clk
                 local dirWord = (lv > prev) and "Subiste" or "Bajaste"
-                local bInfo = geo.borderDist
-                    and string.format("\nSig Lv%d: %d st %s", geo.borderLevel or (lv + 1), math.floor(geo.borderDist), geo.borderDir)
-                    or ""
-                Intel.Notify(
-                    "DangerLv",
-                    "NotifyDangerLevel",
-                    string.format("Danger Lv %d -> %d (%s)", prev, lv, dName),
-                    string.format("%s | Anillo: %d%%%s", dirWord, geo.ringShare, bInfo),
-                    4.0,
-                    2.5
-                )
+            local bTxt = (type(geo.borderDist) == "number")
+                and string.format("\nSig. Lv%d: a %s al %s", geo.borderLevel or (lv + 1), Intel.FmtMeters(geo.borderDist), geo.borderDir)
+                or ""
+            Intel.Notify(
+                "DangerLv",
+                "NotifyDangerLevel",
+                string.format("Peligro: Lv%d -> Lv%d (%s)", prev, lv, INTEL_DANGER_ES[lv] or dName),
+                string.format("%s | Progreso: %d%%%s", dirWord, geo.ringShare, bTxt),
+                4.0,
+                2.5
+            )
             end
         end
 
@@ -4409,7 +4581,7 @@ function Intel.Tick(pos)
                     "DangerBorder:" .. bKey,
                     "NotifyDangerBorder",
                     "Cerca de Danger Lv " .. tostring(geo.borderLevel),
-                    string.format("Borde a %d st %s", math.floor(geo.borderDist), geo.borderDir),
+                    string.format("Borde a %s al %s", Intel.FmtMeters(geo.borderDist), geo.borderDir),
                     3.5,
                     12
                 )
@@ -4554,7 +4726,7 @@ function Intel.Tick(pos)
                     "FogExit:" .. tostring(prevIdx),
                     "NotifyFogEnter",
                     "Saliste de Niebla #" .. tostring(prevIdx),
-                    bestIdx and string.format("Mas cercano: #%d (%d st %s)", bestIdx, math.floor(math.max(bestDist, 0)), bestDir) or "",
+                    bestIdx and string.format("Mas cercano: #%d (a %s al %s)", bestIdx, Intel.FmtMeters(math.max(bestDist, 0)), bestDir) or "",
                     3.2,
                     4
                 )
@@ -4569,7 +4741,7 @@ function Intel.Tick(pos)
                         "FogNear:" .. tostring(bestIdx),
                         "NotifyFogNear",
                         string.format("Niebla #%d Cercana", bestIdx),
-                        string.format("Borde: %d st %s%s", math.floor(bestDist), bestDir, hiddenN > 0 and (" | " .. hiddenN .. " Wild oculta") or ""),
+                        string.format("Borde a %s al %s%s", Intel.FmtMeters(bestDist), bestDir, hiddenN > 0 and (" | " .. hiddenN .. " oculta") or ""),
                         4.0,
                         15
                     )
@@ -4609,7 +4781,7 @@ function Intel.Tick(pos)
                             "WildNear:" .. key,
                             "NotifyWildNear",
                             string.format("WildIsland %s (%s)", tostring(w.size or "?"), w.sight and "NIEBLA" or "Abierta"),
-                            string.format("%d st %s | R:%d", math.floor(d), dir, math.floor(w.reach or 0)),
+                            string.format("a %s al %s | Tamano: %s", Intel.FmtMeters(d), dir, tostring(w.size or "?")),
                             4.5,
                             10
                         )
@@ -4620,7 +4792,7 @@ function Intel.Tick(pos)
             end
         end
         if bestW then
-            geo.wildNearTxt = string.format("%s %d st %s%s", tostring(bestW.w.size or "?"), math.floor(bestW.dist), bestW.dir, bestW.w.sight and " [Niebla]" or "")
+            geo.wildNearTxt = string.format("%s a %s al %s%s", tostring(bestW.w.size or "?"), Intel.FmtMeters(bestW.dist), bestW.dir, bestW.w.sight and " [Niebla]" or "")
         end
     end
 
@@ -4737,6 +4909,13 @@ function Intel.Tick(pos)
             end
         end
         geo.hazardsTxt = string.format("St:%d Vx:%d Tw:%d Rw:%d Bz:%d", cStorm, cVort, cTw, cRogue, cBliz)
+        local hParts = {}
+        if cStorm > 0 then table.insert(hParts, "Tormenta:" .. cStorm) end
+        if cVort > 0 then table.insert(hParts, "Vortice:" .. cVort) end
+        if cTw > 0 then table.insert(hParts, "Tornado:" .. cTw) end
+        if cRogue > 0 then table.insert(hParts, "Ola:" .. cRogue) end
+        if cBliz > 0 then table.insert(hParts, "Ventisca:" .. cBliz) end
+        geo.hazardsEs = (#hParts > 0) and table.concat(hParts, " ") or "Sin peligros"
     end
 
     -- 1G. Weather (Intensity, Wind, Biome)
@@ -4822,7 +5001,7 @@ function Intel.Tick(pos)
                 local rimTxt = geo.toRim and tostring(math.floor(geo.toRim)) or "?"
                 local title = (zone == "Pulled") and "PELIGRO: Borde SeaFalls" or "CRITICO: Cayendo en SeaFalls!"
                 Intel.Notify("SeaFalls:" .. zone, "NotifySeaFalls", title,
-                    string.format("Rim: %s st | Pull: %.1f u/s", rimTxt, pullSpd), 5.5, 4)
+                    string.format("Borde a %s | Arrastre: %.1f u/s", geo.toRim and Intel.FmtMeters(geo.toRim) or "?", pullSpd), 5.5, 4)
             end
         end
     end
@@ -4914,7 +5093,7 @@ function Intel.Tick(pos)
                     local dir, d = Intel.Bearing(pos, ipos.X, ipos.Z)
                     if d < rareBestDist then
                         rareBestDist = d
-                        rareBestTxt = string.format("%s (%d st %s)", meta.label, math.floor(d), dir)
+                        rareBestTxt = string.format("%s (%s %s)", meta.label, Intel.FmtMeters(d), dir)
                     end
                 end
             elseif sheet then
@@ -4941,7 +5120,7 @@ function Intel.Tick(pos)
                 if ed < rareBestDist then
                     rareBestDist = ed
                     local tag = (type(rk) == "string") and (" [" .. rk .. "]") or ""
-                    rareBestTxt = string.format("LAIR %s%s (%d st %s)", tostring(nm or ch:GetAttribute("Key") or "?"), tag, math.floor(ed), dir)
+                    rareBestTxt = string.format("LAIR %s%s (%s %s)", tostring(nm or ch:GetAttribute("Key") or "?"), tag, Intel.FmtMeters(ed), dir)
                 end
             end
         end
@@ -4958,7 +5137,7 @@ function Intel.Tick(pos)
                 local dir, d = Intel.Bearing(pos, p.X, p.Z)
                 if d < rareBestDist then
                     rareBestDist = d
-                    rareBestTxt = string.format("Dng:%s (%d st %s)", ch.Name, math.floor(d), dir)
+                    rareBestTxt = string.format("Dungeon %s (%s %s)", ch.Name, Intel.FmtMeters(d), dir)
                 end
             elseif cat == "Special" then
                 sp.locSpecial = sp.locSpecial + 1
@@ -4975,7 +5154,7 @@ function Intel.Tick(pos)
                 local dir, d = Intel.Bearing(pos, rp.X, rp.Z)
                 if d < rareBestDist then
                     rareBestDist = d
-                    rareBestTxt = string.format("Rift:%s (%d st %s)", tostring(r:GetAttribute("RiftKind") or "?"), math.floor(d), dir)
+                    rareBestTxt = string.format("Rift %s (%s %s)", tostring(r:GetAttribute("RiftKind") or "?"), Intel.FmtMeters(d), dir)
                 end
             end
         end
@@ -5045,31 +5224,36 @@ function Intel.ShowFogSummaryNotify()
     local lines = {}
     for i = 1, math.min(3, #ranked) do
         local r = ranked[i]
-        table.insert(lines, string.format("#%d: %s %s%s", r.idx, r.d <= 0 and "DENTRO" or (math.floor(r.d) .. "st"), r.dir, r.hidden > 0 and (" [W:" .. r.hidden .. "]") or ""))
+        table.insert(lines, string.format("#%d: %s", r.idx, r.d <= 0 and "DENTRO" or ("a " .. Intel.FmtMeters(r.d) .. " al " .. r.dir .. (r.hidden > 0 and (" [Oculta:" .. r.hidden .. "]") or ""))))
     end
     Util.Notify("Niebla (" .. tostring(#banks) .. " bancos)", table.concat(lines, "\n"), 6.0)
 end
 
 function Intel.ShowSpawnsSummaryNotify()
     local sp = State.Intel.SpawnSnapshot or {}
-    local msg = string.format(
-        "Lairs:%d Rifts:%d Pools:%d\nTerror:%d SB:%d Islas:%d\nBoss:%d | LocDng:%d\n%s",
-        sp.masses or 0, sp.rifts or 0, sp.pools or 0,
-        sp.impTerror or 0, sp.impBeast or 0, sp.impIsles or 0,
-        sp.bosses or 0, sp.locDungeon or 0, tostring(sp.nearestRare or "Ninguno")
-    )
+    local evParts = {}
+    if (sp.masses or 0) > 0 then table.insert(evParts, "Lair:" .. sp.masses) end
+    if (sp.rifts or 0) > 0 then table.insert(evParts, "Rift:" .. sp.rifts) end
+    if (sp.pools or 0) > 0 then table.insert(evParts, "Pool:" .. sp.pools) end
+    if (sp.impTerror or 0) > 0 then table.insert(evParts, "Terror:" .. sp.impTerror) end
+    if (sp.impBeast or 0) > 0 then table.insert(evParts, "SB:" .. sp.impBeast) end
+    if (sp.impIsles or 0) > 0 then table.insert(evParts, "Isla:" .. sp.impIsles) end
+    if (sp.bosses or 0) > 0 then table.insert(evParts, "Boss:" .. sp.bosses) end
+    if (sp.locDungeon or 0) > 0 then table.insert(evParts, "Dng:" .. sp.locDungeon) end
+    local msg = (#evParts > 0 and table.concat(evParts, " | ") or "Ninguno activo") .. "\nCercano: " .. tostring(sp.nearestRare or "Ninguno")
     Util.Notify("Resumen Spawns", msg, 6.0)
 end
 
 function Intel.ShowGeoSummaryNotify()
     local g = State.Intel.GeoSnapshot or {}
     local es = State.Intel.ExploreState
+    local lv = g.dangerLv or 0
     local msg = string.format(
-        "Lv%d (%s) %d%% | Exp:%s\nRun:%s Tot:%s\nSig:%s | Falls:%s\n%s",
-        g.dangerLv or 0, tostring(g.dangerName or "None"), g.ringShare or 0, g.exploring and "SI" or "NO",
-        Intel.FmtClock(es.runSec), Intel.FmtClock(es.totalSec),
-        g.borderDist and (math.floor(g.borderDist) .. "st " .. tostring(g.borderDir)) or "MAX",
-        tostring(g.fallsZone or "Safe"), tostring(g.hazardsTxt or "0")
+        "Peligro: Lv%d %s (%d%%)\nMar abierto: %s (%s)\nSig: %s\n%s",
+        lv, INTEL_DANGER_ES[lv] or tostring(g.dangerName or "Ninguno"), g.ringShare or 0,
+        g.exploring and "Si" or "No", Intel.FmtClock(es.totalSec),
+        g.borderDist and ("a " .. Intel.FmtMeters(g.borderDist) .. " al " .. tostring(g.borderDir)) or "Maximo",
+        tostring(g.hazardsEs or "Sin peligros")
     )
     Util.Notify("Resumen Geografia", msg, 6.0)
 end
@@ -5126,6 +5310,7 @@ local function FullStopAll()
     State.ActiveIslandTask = false
     Intel.StopAll()
     Support.RestorePerfectClickAssist()
+    Support.RestoreRepairM1UpHook()
     Support.StopRepair(true)
     Boat.RestoreInputHook()
     Util.CancelMovement()
@@ -5343,46 +5528,67 @@ task.spawn(function()
             end
             if not Config.RadarEnabled then return end
 
-            -- Unified compact Sea & Intel status card (zero duplication)
-            local g = State.Intel.GeoSnapshot or {}
-            local es = State.Intel.ExploreState
-            local sp = State.Intel.SpawnSnapshot or {}
-            local lv = g.dangerLv or 0
-            local dName = g.dangerName or "None"
-            local borderTxt = g.borderDist
-                and string.format("Lv%d: %.1fk %s", g.borderLevel or (lv + 1), g.borderDist / 1000, g.borderDir or "-")
-                or "MAX"
-            local runTxt = string.format("%s/%s", Intel.FmtClock(es.runSec), Intel.FmtClock(es.totalSec))
-            Util.SetPara(
-                UI.ParaDanger,
-                "Mar y Peligro",
-                string.format(
-                    "Lv%d %s (%d%%) | %s\nExp:%s %s | Falls:%s\nViento:%.1f %s | Rim:%.1fk\n%s",
-                    lv, dName, g.ringShare or 0, borderTxt,
-                    g.exploring and "SI" or "NO", runTxt, tostring(g.fallsZone or "Safe"),
-                    g.windSpd or 0, tostring(g.biome or "?"), (g.toRim or 0) / 1000,
-                    tostring(g.hazardsTxt or "St:0 Vx:0 Tw:0 Rw:0 Bz:0")
-                )
+        -- Clear human-readable Sea & Intel status card (official game meters: 10 studs = 1m)
+        local g = State.Intel.GeoSnapshot or {}
+        local es = State.Intel.ExploreState
+        local sp = State.Intel.SpawnSnapshot or {}
+        local lv = g.dangerLv or 0
+        local dEs = INTEL_DANGER_ES[lv] or tostring(g.dangerName or "Ninguno")
+        local borderTxt = g.borderDist
+            and string.format("Sig. Lv%d: %s al %s", g.borderLevel or (lv + 1), Intel.FmtMeters(g.borderDist), g.borderDir or "-")
+            or "Nivel maximo"
+        local expTxt = g.exploring and ("Si (" .. Intel.FmtClock(es.runSec) .. ")") or "No (en costa)"
+        local shoreTxt = (type(g.toShore) == "number" and g.toShore > 0)
+            and ("Costa: " .. Intel.FmtMeters(g.toShore))
+            or "En costa"
+        local rimTxt = (type(g.toRim) == "number")
+            and ("Borde: " .. Intel.FmtMeters(g.toRim))
+            or "Borde: ?"
+        local windTxt = ((g.windSpd or 0) < 0.5)
+            and "Calma"
+            or string.format("%.1f al %s", g.windSpd or 0, INTEL_COMPASS[(math.floor(((g.windDeg or 0) + 22.5) / 45) % 8) + 1] or "Norte")
+        local hazTxt = g.hazardsEs or "Sin peligros"
+        if g.fallsZone and g.fallsZone ~= "Safe" then
+            hazTxt = (g.fallsZone == "Pulled") and "ALERTA: Arrastre borde" or "CRITICO: Cayendo!"
+        end
+        Util.SetPara(
+            UI.ParaDanger,
+            "Mar y Peligro",
+            string.format(
+                "Peligro: Lv%d %s (%d%%)\n%s\nMar abierto: %s\n%s | %s\nViento: %s | %s",
+                lv, dEs, g.ringShare or 0, borderTxt,
+                expTxt, shoreTxt, rimTxt, windTxt, hazTxt
             )
+        )
 
-            -- Compact Fog & Instant Spawns card
-            local fogTxt = "N/A"
-            if g.fogInsideIdx then
-                fogTxt = string.format("#%d/%d IN (W:%d)", g.fogInsideIdx, g.fogCount or 12, g.fogInsideHidden or 0)
-            elseif g.fogNearestIdx then
-                fogTxt = string.format("#%d %.1fk %s", g.fogNearestIdx, (g.fogNearestDist or 0) / 1000, g.fogNearestDir or "-")
-            end
-            Util.SetPara(
-                UI.ParaIslands,
-                "Niebla y Spawns",
-                string.format(
-                    "Niebla: %s | Wild:%d (%d)\nLair:%d Rift:%d Pool:%d Dng:%d\nTer:%d SB:%d Isl:%d Boss:%d\n%s",
-                    fogTxt, g.wildTotal or 0, g.wildHidden or 0,
-                    sp.masses or 0, sp.rifts or 0, sp.pools or 0, sp.locDungeon or 0,
-                    sp.impTerror or 0, sp.impBeast or 0, sp.impIsles or 0, sp.bosses or 0,
-                    tostring(sp.nearestRare or "Ninguno")
-                )
+        -- Clear Fog & Instant Spawns card (only shows active events!)
+        local fogTxt = "Sin datos"
+        if g.fogInsideIdx then
+            fogTxt = string.format("Dentro banco #%d (Ocultas: %d)", g.fogInsideIdx, g.fogInsideHidden or 0)
+        elseif g.fogNearestIdx then
+            fogTxt = string.format("#%d a %s al %s", g.fogNearestIdx, Intel.FmtMeters(g.fogNearestDist or 0), g.fogNearestDir or "-")
+        end
+        local evParts = {}
+        if (sp.masses or 0) > 0 then table.insert(evParts, "Lair:" .. sp.masses) end
+        if (sp.rifts or 0) > 0 then table.insert(evParts, "Rift:" .. sp.rifts) end
+        if (sp.pools or 0) > 0 then table.insert(evParts, "Pool:" .. sp.pools) end
+        if (sp.locDungeon or 0) > 0 then table.insert(evParts, "Dungeon:" .. sp.locDungeon) end
+        if (sp.impTerror or 0) > 0 then table.insert(evParts, "Terror:" .. sp.impTerror) end
+        if (sp.impBeast or 0) > 0 then table.insert(evParts, "SeaBeast:" .. sp.impBeast) end
+        if (sp.impIsles or 0) > 0 then table.insert(evParts, "IslaEsp:" .. sp.impIsles) end
+        if (sp.bosses or 0) > 0 then table.insert(evParts, "SeaBoss:" .. sp.bosses) end
+        local evLine = (#evParts > 0) and table.concat(evParts, " | ") or "Ninguno activo"
+        local wildTxt = ((g.wildTotal or 0) > 0)
+            and string.format("%d (%d ocultas)", g.wildTotal, g.wildHidden or 0)
+            or "0"
+        Util.SetPara(
+            UI.ParaIslands,
+            "Niebla y Spawns",
+            string.format(
+                "Niebla: %s\nIslas salvajes: %s\nEventos: %s\nCercano: %s",
+                fogTxt, wildTxt, evLine, tostring(sp.nearestRare or "Ninguno")
             )
+        )
 
             -- Compact Boat & Moon card
             local phase = Lighting:GetAttribute("MoonPhase")

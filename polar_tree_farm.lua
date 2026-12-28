@@ -1453,15 +1453,17 @@ task.spawn(function()
                     countLine = string.format("%s: %s / %d (+%d)", tostring(preset.TargetMaterialName or "Item"), cStr, Config.TargetCount, State.PlanksGained)
                 end
                 local sgLine = State.SkullGuitarDetected and ("Si (" .. tostring(State.SkullGuitarSource) .. ")") or "No"
+                local distM = math.floor(math.max(tonumber(State.CurrentTargetDist) or 0, 0) / 10)
+                local distTxt = (distM >= 1000) and string.format("%.1fkm", distM / 1000) or (tostring(distM) .. "m")
                 setPara(
                     UI.ParaStatus,
                     "Estado",
                     string.format(
-                        "%s | %s\n%s | Rot: %d\nGuitar: %s | %s\nObj: %s (%dm x%d)",
+                        "%s | %s\n%s | Rot: %d\nGuitar: %s | %s\nObj: %s (%s x%d)",
                         tostring(State.Status), tostring(Config.Preset),
                         countLine, State.TreesBroken,
                         sgLine, tostring(State.WeaponMode),
-                        tostring(State.CurrentTargetName), State.CurrentTargetDist, State.CurrentClusterSize
+                        tostring(State.CurrentTargetName), distTxt, State.CurrentClusterSize
                     )
                 )
             end
