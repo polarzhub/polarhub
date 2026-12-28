@@ -1,0 +1,6250 @@
+--[[
+    ==============================================================================
+    POLAR HUB | UPDATE 31 SEA EVENTS MODULE (polar_sea_events.lua)
+    Verified read-only against Blox Fruits Sea 3 (PlaceVersion 478) script index.
+    Excludes Christmas/Navidad content.
+    Built without live runtime testing; all calls are pcall-guarded and nil-safe.
+    ==============================================================================
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local CollectionService = game:GetService("CollectionService")
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+
+local LocalPlayer = Players.LocalPlayer
+while not LocalPlayer do
+    task.wait(0.1)
+    LocalPlayer = Players.LocalPlayer
+end
+
+-- Session token so re-executing cleanly stops old loops, pads, and hooks
+local mySession = (tonumber(getgenv()._PolarSeaEventsSession) or 0) + 1
+getgenv()._PolarSeaEventsSession = mySession
+
+-- Cleanup hook from any prior load
+if type(getgenv()._PolarSeaEventsCleanup) == "function" then
+    pcall(getgenv()._PolarSeaEventsCleanup)
+end
+
+local Polar = getgenv().Polar or {}
+getgenv().Polar = Polar
+
+local SeaEvents = {}
+Polar.SeaEvents = SeaEvents
+getgenv().PolarSeaEvents = SeaEvents
+
+-- ==============================================================================
+-- CONSTANTS & CONFIGURATION (Verified against Update 31 modules)
+-- ==============================================================================
+local BODY_MOVER_CLASSES = {
+    BodyVelocity = true,
+    BodyPosition = true,
+    BodyGyro = true,
+    BodyAngularVelocity = true,
+    BodyForce = true,
+    BodyThrust = true,
+    LinearVelocity = true,
+    AngularVelocity = true,
+    AlignPosition = true,
+    AlignOrientation = true,
+    VectorForce = true,
+    LineForce = true,
+    Torque = true,
+}
+
+local BOAT_LIST = {
+    "PirateGrandBrigade",
+    "MarineGrandBrigade",
+    "PirateBrigade",
+    "MarineBrigade",
+    "PirateSloop",
+    "MarineSloop",
+    "Dinghy",
+    "Miracle",
+    "The Sentinel",
+    "Guardian",
+    "Lantern",
+    "Beast Hunter",
+    "Brig",
+}
+
+local BOAT_OPTIONS = {
+    "Grand Brigade (Pirate - 4k)",
+    "Grand Brigade (Marine - 2k)",
+    "Brigade (Pirate - 1k)",
+    "Brigade (Marine - 600)",
+    "Sloop (Pirate - 300)",
+    "Sloop (Marine - 150)",
+    "Dinghy (Gratis)",
+    "Miracle (FastBoat)",
+    "The Sentinel (1k FastBoat)",
+    "Guardian (5k)",
+    "Lantern (5k)",
+    "Beast Hunter (5k)",
+    "Galleon / Brig (Crew)",
+}
+
+local BOAT_LABEL_TO_ID = {
+    ["Grand Brigade (Pirate - 4k)"] = "PirateGrandBrigade",
+    ["Grand Brigade (Marine - 2k)"] = "MarineGrandBrigade",
+    ["Brigade (Pirate - 1k)"] = "PirateBrigade",
+    ["Brigade (Marine - 600)"] = "MarineBrigade",
+    ["Sloop (Pirate - 300)"] = "PirateSloop",
+    ["Sloop (Marine - 150)"] = "MarineSloop",
+    ["Dinghy (Gratis)"] = "Dinghy",
+    ["Miracle (FastBoat)"] = "Miracle",
+    ["The Sentinel (1k FastBoat)"] = "The Sentinel",
+    ["Guardian (5k)"] = "Guardian",
+    ["Lantern (5k)"] = "Lantern",
+    ["Beast Hunter (5k)"] = "Beast Hunter",
+    ["Galleon / Brig (Crew)"] = "Brig",
+}
+
+local BOAT_ID_TO_LABEL = {}
+for label, id in pairs(BOAT_LABEL_TO_ID) do
+    BOAT_ID_TO_LABEL[id] = label
+end
+
+local HEADING_MODES = {
+    "Auto Danger Zone",
+    "Norte (-Z)",
+    "Sur (+Z)",
+    "Este (+X)",
+    "Oeste (-X)",
+    "Patrullar Circulo",
+}
+
+local WEAPON_LIST = { "Melee", "Sword", "Blox Fruit", "Gun" }
+
+local BOOST_MODES = {
+    "Anti-Glide (Optimo)",
+    "Continuo (Vuelo/Max)",
+    "Ras de Agua (Zero Glide)",
+}
+
+local Config = {
+    RadarEnabled = true,
+
+    -- Boat & Auto Sail
+    SelectedBoat = "PirateGrandBrigade",
+    AutoReboard = false,
+    AutoSail = false,
+    HeadingMode = "Auto Danger Zone",
+    TargetDanger = 5,
+    AutoBoost = false,
+    BoostMode = "Anti-Glide (Optimo)",
+    BoostMaxLift = 14,
+    BoostRearmFuel = 0.25,
+    CruiseSmoothSteer = true,
+    AvoidHazards = true,
+    WalkOnWater = false,
+
+    -- Sea Combat
+    AutoHuntEvents = false,
+    HuntSeaBeast = true,
+    HuntTerrorshark = true,
+    HuntSharksPiranhas = true,
+    HuntFishCrew = true,
+    HuntEnemyShips = true,
+    HuntKingGravelhead = true,
+    HuntLeviathan = false,
+    UseSkills = true,
+    WeaponType = "Melee",
+    HoverHeight = 32,
+    EventRange = 1200,
+    ReturnToBoat = true,
+
+    -- Cannons
+    AutoTurretCannon = false,
+    AutoBroadsideVolley = false,
+    CannonRange = 750,
+
+    -- Special Islands & Loot
+    MirageGearESP = false,
+    AutoAzureEmbers = false,
+    AutoPrehistoricDefend = false,
+    AutoPrehistoricEggs = false,
+    AutoDigTreasure = false,
+    AutoChefDrops = false,
+
+    -- Support Subclasses
+    AutoRepairBoat = false,
+    AutoPerfectClick = false,
+    AutoPerfectRelease = true,
+    RepairMode = "Auto (Minigame Perfect)",
+    RepairTargetMode = "Mi Barco",
+    RepairThreshold = 75,
+    RepairStopAt = 99,
+    RepairPauseSail = true,
+    RepairOriginalMaxHP = false,
+    AutoRefillPlanks = false,
+    AutoEatPlatter = false,
+
+    -- Fishing
+    AutoFish = false,
+    CastStrength = 95,
+    CatchDelay = 1.8,
+    AutoSellFish = false,
+
+    -- Intel Radar & Per-Event Notifications (1: Geography & Environment, 2: Instant Spawn Detection)
+    IntelEnabled = true,
+    IntelNotifyMaster = true,
+    IntelNotifyCooldown = 8,
+
+    -- [1] Geography, Danger, Fog Banks, WildSites, Dynamic Hazards & SeaFalls
+    IntelDanger = true,
+    NotifyDangerLevel = true,
+    NotifyDangerBorder = false,
+    DangerBorderAlertDist = 400,
+
+    IntelExploring = true,
+    NotifyExploring = true,
+    NotifyCalmZone = false,
+
+    IntelFogBanks = true,
+    NotifyFogEnter = true,
+    NotifyFogNear = true,
+    FogNearAlertDist = 900,
+
+    IntelWildSites = true,
+    NotifyWildSpawn = true,
+    NotifyWildHiddenInFog = true,
+    NotifyWildNear = true,
+    WildNearAlertDist = 1200,
+
+    IntelHazards = true,
+    NotifyStorms = true,
+    NotifyVortices = true,
+    NotifyTwisters = true,
+    NotifyRogueWaves = true,
+    NotifyBlizzards = true,
+
+    IntelWeather = true,
+    NotifyIntensity = false,
+    NotifyWind = false,
+    NotifyBiome = false,
+
+    IntelSeaFalls = true,
+    NotifySeaFalls = true,
+
+    -- [2] Instant Spawn Detection (before 3D render / behind fog)
+    IntelImposters = true,
+    NotifyImpShark = false,
+    NotifyImpTerrorshark = true,
+    NotifyImpSeaBeast = true,
+    NotifyImpWreck = false,
+    NotifyImpMirage = true,
+    NotifyImpPrehistoric = true,
+    NotifyImpLeviathanGate = true,
+    NotifyImpShipwreck = true,
+    NotifyImpTreasure = true,
+    NotifyImpUnknown = true,
+
+    IntelIslandMasses = true,
+    NotifyMassSpawn = true,
+    NotifyMassReveal = true,
+    NotifyMassStanding = true,
+    NotifyMassSink = true,
+
+    IntelLocations = true,
+    NotifyLocDungeon = true,
+    NotifyLocSpecial = true,
+
+    IntelDungeonRift = true,
+    NotifyDungeonRift = true,
+    NotifyRiftState = true,
+
+    IntelDemonicPool = true,
+    NotifyDemonicPool = true,
+
+    IntelSinkingTag = true,
+    NotifySinkingTag = true,
+
+    IntelSeaBosses = true,
+    NotifySeaBosses = true,
+    NotifySeaBossMode = false,
+}
+
+local State = {
+    OriginalSampleAxes = nil,
+    InputHooked = false,
+    InputModule = nil,
+    SailThrottle = 0,
+    SailSteer = 0,
+    SailBoost = false,
+    PatrolAngle = 0,
+    WaterPad = nil,
+    ActiveCombat = false,
+    ActiveIslandTask = false,
+    ActiveRepair = false,
+    ManualRepair = false,
+    RepairHammerRef = nil,
+    RepairNetConn = nil,
+    RepairAttrConns = {},
+    RepairFreezeReleased = false,
+    RepairFrozen = false,
+    RepairIsRepairing = false,
+    RepairRestartSeq = 0,
+    RepairGoalCache = nil,
+    OriginalRepairM1Up = nil,
+    RepairShipHookRef = nil,
+    AutoPerfectConn = nil,
+    PendingPerfectSwing = nil,
+    LastAutoPerfectSwingStart = 0,
+    RepairNoPlankUntil = 0,
+    RepairNoProgressSwings = 0,
+    RepairLastWarn = 0,
+    RepairStats = {
+        perfect = 0,
+        regular = 0,
+        fail = 0,
+        lastGrade = "Ninguno",
+        lastFill = nil,
+        lastTag = "",
+        lastPingMs = nil,
+        lastErrFill = nil,
+        mode = "Idle",
+        status = "Inactivo",
+        subclass = "?",
+        level = nil,
+        exp = nil,
+        expNext = nil,
+        nextMilestone = "?",
+        planks = nil,
+        hpPerPlank = nil,
+        maxHpPerPlank = nil,
+        ignoreStun = false,
+        lockedHp = 0,
+        branches = "N/A",
+        targetName = "Ninguno",
+        hpText = "0 / 0",
+        mgText = "N/A",
+    },
+    VisitedEmbers = setmetatable({}, { __mode = "k" }),
+    VisitedDrops = setmetatable({}, { __mode = "k" }),
+    MirageHighlights = {},
+    FishingBite = false,
+    FishingCurrentFish = nil,
+    FishingConn = nil,
+    LastFishSell = 0,
+    LastRepairTick = 0,
+    LastVolleyTick = 0,
+    LastTurretTick = 0,
+    LastTurretAim = Vector2.new(0, 0),
+    LastPlatterTick = 0,
+    LastTreasureScan = 0,
+    LastAutoBuyTick = 0,
+    AutoBuyBlockedBoats = {},
+    LastRefitQuote = "Sin consultar",
+    LastBoatFuelText = "N/A",
+    BoilerLowWarned = false,
+    LastBoostReason = "Idle",
+    SpyStatusText = "Sin consultar",
+    Connections = {},
+    Intel = {
+        Connections = {},
+        InstConns = setmetatable({}, { __mode = "k" }),
+        ActiveFlags = {
+            Imposters = false,
+            Masses = false,
+            WildSites = false,
+            Locations = false,
+            DungeonRift = false,
+            DemonicPool = false,
+            SinkingTag = false,
+        },
+        Cooldowns = {},
+        RecentAlerts = {},
+        FogCache = { rev = -1, banks = {} },
+        FogState = { insideIndex = nil, nearNotified = {} },
+        DangerState = { level = nil, lastLevelAt = 0, borderKey = nil },
+        ExploreState = { exploring = nil, calm = nil, totalSec = 0, runSec = 0, byLevel = {}, lastTick = nil },
+        HazardSeen = {},
+        WeatherState = { intensity = nil, windDeg = nil, windSpd = nil, biome = nil },
+        FallsState = { zone = "Safe" },
+        ImposterSeen = setmetatable({}, { __mode = "k" }),
+        MassSeen = setmetatable({}, { __mode = "k" }),
+        WildSeen = {},
+        LocSeen = setmetatable({}, { __mode = "k" }),
+        RiftSeen = setmetatable({}, { __mode = "k" }),
+        PoolSeen = setmetatable({}, { __mode = "k" }),
+        SinkSeen = setmetatable({}, { __mode = "k" }),
+        BossSeen = {},
+        StartedOnce = false,
+        GeoSnapshot = {},
+        SpawnSnapshot = {},
+    },
+}
+
+local Cache = {
+    Modules = {},
+    ModuleRetryAt = {},
+    Remotes = {},
+}
+
+local UI = {}
+
+-- ==============================================================================
+-- UTILITIES (Lazy require, safe remotes, vector math, cleanup)
+-- ==============================================================================
+local Util = {}
+
+function Util.IsAlive()
+    return getgenv()._PolarSeaEventsSession == mySession
+end
+
+function Util.Notify(title, desc, duration)
+    pcall(function()
+        local ui = getgenv().PolarUI or (Polar and Polar.UI)
+        if ui and type(ui.Notify) == "function" then
+            ui:Notify({
+                Title = title,
+                Description = desc,
+                Duration = duration or 3,
+            })
+        end
+    end)
+end
+
+function Util.SetPara(para, title, text)
+    if not para then return end
+    pcall(function()
+        if type(para.Set) == "function" then
+            para:Set({ Title = title, Text = text })
+        elseif type(para.SetText) == "function" then
+            if type(para.SetTitle) == "function" then para:SetTitle(title) end
+            para:SetText(text)
+        elseif type(para.SetDesc) == "function" then
+            if type(para.SetTitle) == "function" then para:SetTitle(title) end
+            para:SetDesc(text)
+        end
+    end)
+end
+
+function Util.SafeRequire(key, getter)
+    local cached = Cache.Modules[key]
+    if cached ~= nil then
+        return cached
+    end
+    local retryAt = Cache.ModuleRetryAt[key] or 0
+    if os.clock() < retryAt then
+        return nil
+    end
+    local ok, mod = pcall(getter)
+    if ok and mod ~= nil then
+        Cache.Modules[key] = mod
+        return mod
+    end
+    Cache.ModuleRetryAt[key] = os.clock() + 10
+    return nil
+end
+
+function Util.GetCharacter()
+    local char = LocalPlayer.Character
+    if not char then return nil, nil, nil end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hrp or not hum or hum.Health <= 0 then
+        return nil, nil, nil
+    end
+    return char, hrp, hum
+end
+
+function Util.GetNet()
+    return Util.SafeRequire("Net", function()
+        return require(ReplicatedStorage.Modules.Net)
+    end)
+end
+
+function Util.GetCommF()
+    local cached = Cache.Remotes.CommF_
+    if cached and cached.Parent then
+        return cached
+    end
+    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+    local cf = remotes and remotes:FindFirstChild("CommF_")
+    if cf then
+        Cache.Remotes.CommF_ = cf
+    end
+    return cf
+end
+
+function Util.InvokeCommF(...)
+    local cf = Util.GetCommF()
+    if not cf then return false, nil end
+    local args = table.pack(...)
+    local ok, r1, r2 = pcall(function()
+        return cf:InvokeServer(table.unpack(args, 1, args.n))
+    end)
+    return ok, r1, r2
+end
+
+function Util.GetRemoteEvent(name)
+    local key = "RE:" .. name
+    local cached = Cache.Remotes[key]
+    if cached and cached.Parent then return cached end
+    local net = Util.GetNet()
+    if net and type(net.RemoteEvent) == "function" then
+        local ok, ev = pcall(function() return net:RemoteEvent(name) end)
+        if ok and ev then
+            Cache.Remotes[key] = ev
+            return ev
+        end
+    end
+    local netFolder = ReplicatedStorage:FindFirstChild("Modules") and ReplicatedStorage.Modules:FindFirstChild("Net")
+    if netFolder then
+        local direct = netFolder:FindFirstChild("RE/" .. name)
+        if direct then
+            Cache.Remotes[key] = direct
+            return direct
+        end
+    end
+    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+    local legacy = remotes and remotes:FindFirstChild(name)
+    if legacy and legacy:IsA("RemoteEvent") then
+        Cache.Remotes[key] = legacy
+        return legacy
+    end
+    return nil
+end
+
+function Util.GetRemoteFunction(name)
+    local key = "RF:" .. name
+    local cached = Cache.Remotes[key]
+    if cached and cached.Parent then return cached end
+    local net = Util.GetNet()
+    if net and type(net.RemoteFunction) == "function" then
+        local ok, rf = pcall(function() return net:RemoteFunction(name) end)
+        if ok and rf then
+            Cache.Remotes[key] = rf
+            return rf
+        end
+    end
+    local netFolder = ReplicatedStorage:FindFirstChild("Modules") and ReplicatedStorage.Modules:FindFirstChild("Net")
+    if netFolder then
+        local direct = netFolder:FindFirstChild("RF/" .. name)
+        if direct then
+            Cache.Remotes[key] = direct
+            return direct
+        end
+    end
+    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+    local legacy = remotes and remotes:FindFirstChild(name)
+    if legacy and legacy:IsA("RemoteFunction") then
+        Cache.Remotes[key] = legacy
+        return legacy
+    end
+    return nil
+end
+
+function Util.GetSeaWaves()
+    return Util.SafeRequire("SeaWaves", function()
+        return require(ReplicatedStorage.Modules.World.SeaWaves)
+    end)
+end
+
+function Util.GetDangerDisplay()
+    return Util.SafeRequire("DangerDisplay", function()
+        return require(ReplicatedStorage.Util.DangerDisplay)
+    end)
+end
+
+function Util.GetWaterLevel()
+    local waterMod = Util.SafeRequire("Water", function()
+        return require(ReplicatedStorage.Modules.World.Water)
+    end)
+    if waterMod and type(waterMod.SEA_LEVEL) == "number" then
+        return waterMod.SEA_LEVEL
+    end
+    local boatCfg = Util.SafeRequire("BoatsConfig", function()
+        return require(ReplicatedStorage.Modules.Boats.Config)
+    end)
+    if boatCfg and type(boatCfg.SEA_LEVEL) == "number" then
+        return boatCfg.SEA_LEVEL
+    end
+    return -4
+end
+
+function Util.GetWaterHeight(x, z)
+    local base = Util.GetWaterLevel()
+    local sw = Util.GetSeaWaves()
+    if sw and type(sw.getHeight) == "function" then
+        local ok, h = pcall(sw.getHeight, x, z, workspace:GetServerTimeNow())
+        if ok and type(h) == "number" and h == h then
+            return base + h
+        end
+    end
+    return base
+end
+
+function Util.GetDangerInfo(x, z)
+    local sw = Util.GetSeaWaves()
+    local dd = Util.GetDangerDisplay()
+    if sw and dd and type(sw.getDanger) == "function" and type(dd.read) == "function" then
+        local ok, info = pcall(function()
+            local raw = sw.getDanger(x, z)
+            local cap = dd.SOFT_CAP or 600
+            return dd.read(raw * cap)
+        end)
+        if ok and type(info) == "table" then
+            return info
+        end
+    end
+    local attr = LocalPlayer:GetAttribute("DangerLevel")
+    local num = tonumber(attr) or 0
+    if dd and type(dd.read) == "function" then
+        local ok, info = pcall(dd.read, num)
+        if ok and type(info) == "table" then
+            return info
+        end
+    end
+    return { level = 0, percent = 0, text = "None" }
+end
+
+function Util.GetModelPivotPos(inst)
+    if not inst or not inst.Parent then return nil end
+    if inst:IsA("BasePart") then
+        return inst.Position
+    end
+    if inst:IsA("Model") then
+        if inst.PrimaryPart then
+            return inst.PrimaryPart.Position
+        end
+        local ok, piv = pcall(function() return inst:GetPivot().Position end)
+        if ok and piv then return piv end
+    end
+    local bp = inst:FindFirstChildWhichIsA("BasePart", true)
+    return bp and bp.Position or nil
+end
+
+function Util.GetIslandPosition(islandName, chartKind)
+    local map = workspace:FindFirstChild("Map")
+    if map then
+        local direct = map:FindFirstChild(islandName)
+        local p = Util.GetModelPivotPos(direct)
+        if p then return p, direct end
+    end
+    local wo = workspace:FindFirstChild("_WorldOrigin")
+    local locs = wo and wo:FindFirstChild("Locations")
+    if locs then
+        for _, child in ipairs(locs:GetChildren()) do
+            if child.Name == islandName or string.find(child.Name, islandName, 1, true) then
+                local p = Util.GetModelPivotPos(child)
+                if p then return p, child end
+            end
+        end
+    end
+    if chartKind then
+        local islesMod = Util.SafeRequire("SeaChartIsles", function()
+            return require(ReplicatedStorage.React.Components.SeaChart.Isles)
+        end)
+        if islesMod and type(islesMod.get) == "function" then
+            local _, hrp = Util.GetCharacter()
+            local cx = hrp and hrp.Position.X or 0
+            local cz = hrp and hrp.Position.Z or 0
+            local ok, list = pcall(islesMod.get, cx, cz, 45000)
+            if ok and type(list) == "table" then
+                for _, item in ipairs(list) do
+                    if item.kind == chartKind then
+                        return Vector3.new(item.x, Util.GetWaterLevel() + 120, item.z), nil
+                    end
+                end
+            end
+        end
+    end
+    return nil, nil
+end
+
+function Util.EquipWeaponByType(weaponType)
+    local char, _, hum = Util.GetCharacter()
+    if not char or not hum then return nil end
+
+    local wanted = weaponType or Config.WeaponType or "Melee"
+    local current = char:FindFirstChildOfClass("Tool")
+    if current and current.ToolTip == wanted then
+        return current
+    end
+
+    local bp = LocalPlayer:FindFirstChild("Backpack")
+    if bp then
+        for _, tool in ipairs(bp:GetChildren()) do
+            if tool:IsA("Tool") and tool.ToolTip == wanted then
+                pcall(function() hum:EquipTool(tool) end)
+                return tool
+            end
+        end
+        -- Fallback to Melee if preferred tool missing
+        for _, tool in ipairs(bp:GetChildren()) do
+            if tool:IsA("Tool") and (tool.ToolTip == "Melee" or tool.ToolTip == "Sword") then
+                pcall(function() hum:EquipTool(tool) end)
+                return tool
+            end
+        end
+    end
+    return current
+end
+
+function Util.EquipToolMatching(predicate)
+    local char, _, hum = Util.GetCharacter()
+    if not char or not hum then return nil end
+    local current = char:FindFirstChildOfClass("Tool")
+    if current and predicate(current) then
+        return current
+    end
+    local bp = LocalPlayer:FindFirstChild("Backpack")
+    if bp then
+        for _, tool in ipairs(bp:GetChildren()) do
+            if tool:IsA("Tool") and predicate(tool) then
+                pcall(function() hum:EquipTool(tool) end)
+                return tool
+            end
+        end
+    end
+    return nil
+end
+
+function Util.SafeMoveTo(targetCF)
+    local _, hrp = Util.GetCharacter()
+    if not hrp or not targetCF then return end
+    local dist = (hrp.Position - targetCF.Position).Magnitude
+    if dist > 22 and Polar.Teleport and type(Polar.Teleport.To) == "function" then
+        pcall(function() Polar.Teleport:To(targetCF) end)
+    else
+        pcall(function()
+            hrp.CFrame = targetCF
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
+        end)
+    end
+end
+
+function Util.CancelMovement()
+    pcall(function()
+        if Polar.Teleport and type(Polar.Teleport.Cancel) == "function" then
+            Polar.Teleport:Cancel()
+        end
+    end)
+    pcall(function()
+        if Polar.Combat and type(Polar.Combat.ReleaseHover) == "function" then
+            Polar.Combat:ReleaseHover()
+        end
+    end)
+end
+
+-- ==============================================================================
+-- BOAT MANAGER & UPDATE 31 SERVERSIM / SERVERSEAT CONTROLLER
+-- ==============================================================================
+local Boat = {}
+
+function Boat.GetBoatUtil()
+    return Util.SafeRequire("BoatUtil", function()
+        return require(ReplicatedStorage.Util.BoatUtil)
+    end)
+end
+
+function Boat.GetServerSeatUtil()
+    return Util.SafeRequire("ServerSeatUtil", function()
+        return require(ReplicatedStorage.Util.ServerSeatUtil)
+    end)
+end
+
+function Boat.GetBoatController()
+    return Util.SafeRequire("BoatController", function()
+        return require(ReplicatedStorage.Controllers.BoatController)
+    end)
+end
+
+function Boat.GetBoatInput()
+    return Util.SafeRequire("BoatInput", function()
+        return require(ReplicatedStorage.Controllers.BoatController.Input)
+    end)
+end
+
+function Boat.GetWindlass()
+    return Util.SafeRequire("Windlass", function()
+        return require(ReplicatedStorage.Modules.Boats.Windlass)
+    end)
+end
+
+function Boat.StripBodyMovers(hrp)
+    -- Critical: ServerSeatController.LocalSeat kicks player if ANY force mover is on HRP
+    if not hrp then return end
+    for _, child in ipairs(hrp:GetChildren()) do
+        if BODY_MOVER_CLASSES[child.ClassName] then
+            pcall(function() child:Destroy() end)
+        end
+    end
+end
+
+function Boat.IsNpcShip(boat)
+    if not boat or not boat:IsA("Model") then return false end
+    if boat:GetAttribute("NpcShip") == true then return true end
+    if boat:GetAttribute("ServerSim") == true then return false end
+    if boat:GetAttribute("OwnerId") ~= nil or boat:GetAttribute("OwnerUserId") ~= nil then return false end
+    if boat:FindFirstChild("Owner") or boat:FindFirstChild("VehicleSeat") then return false end
+    local name = boat.Name
+    if string.find(name, "PirateBrigade", 1, true)
+        or string.find(name, "PirateGrandBrigade", 1, true)
+        or string.find(name, "MarineBrigade", 1, true)
+        or string.find(name, "MarineGrandBrigade", 1, true) then
+        return true
+    end
+    return false
+end
+
+function Boat.GetHealth(boat)
+    if not boat or not boat.Parent then return 0, 0 end
+    local hum = boat:FindFirstChild("Humanoid")
+    local hp, maxHp = 0, 0
+    if hum then
+        if hum:IsA("Humanoid") then
+            hp = hum.Health
+            maxHp = hum.MaxHealth
+        elseif hum:IsA("IntConstrainedValue") then
+            hp = hum.Value
+            maxHp = hum.MaxValue
+        elseif hum:IsA("IntValue") or hum:IsA("NumberValue") then
+            hp = hum.Value
+            maxHp = tonumber(boat:GetAttribute("MaxHealth")) or hp
+        end
+    end
+    if maxHp <= 0 then
+        maxHp = tonumber(boat:GetAttribute("MaxHealth")) or hp
+    end
+    return hp, maxHp
+end
+
+function Boat.GetDrivenBoat()
+    local char = LocalPlayer.Character
+    local bc = Boat.GetBoatController()
+    if bc and type(bc.getDrivenBoat) == "function" then
+        local ok, driven = pcall(bc.getDrivenBoat)
+        if ok and driven and driven.Parent then
+            return driven
+        end
+    end
+    local bu = Boat.GetBoatUtil()
+    if bu and type(bu.getSeatedBoat) == "function" and char then
+        local ok, seated = pcall(bu.getSeatedBoat, char)
+        if ok and seated and seated.Parent then
+            return seated
+        end
+    end
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if hum and hum.SeatPart then
+        local boatsFolder = workspace:FindFirstChild("Boats")
+        local p = hum.SeatPart
+        while p and p.Parent ~= boatsFolder do
+            p = p.Parent
+        end
+        if p and p:IsA("Model") then
+            return p
+        end
+    end
+    return nil
+end
+
+function Boat.FindOwnBoat()
+    local driven = Boat.GetDrivenBoat()
+    if driven and not Boat.IsNpcShip(driven) then
+        return driven
+    end
+    local boatsFolder = workspace:FindFirstChild("Boats")
+    if not boatsFolder then return nil end
+
+    local _, hrp = Util.GetCharacter()
+    local myPos = hrp and hrp.Position or Vector3.zero
+    local bestOwned, bestOwnedDist = nil, math.huge
+    local bestFree, bestFreeDist = nil, math.huge
+
+    for _, model in ipairs(boatsFolder:GetChildren()) do
+        if model:IsA("Model") and not Boat.IsNpcShip(model) then
+            local hp = Boat.GetHealth(model)
+            if hp > 0 or model:FindFirstChild("VehicleSeat") or model.PrimaryPart then
+                local pos = Util.GetModelPivotPos(model)
+                if pos then
+                    local dist = (pos - myPos).Magnitude
+                    local ownerVal = model:FindFirstChild("Owner")
+                    local isMine = false
+                    if ownerVal then
+                        local v = ownerVal.Value
+                        if v == LocalPlayer or tostring(v) == LocalPlayer.Name or tonumber(v) == LocalPlayer.UserId then
+                            isMine = true
+                        end
+                    end
+                    local ownerId = model:GetAttribute("OwnerId") or model:GetAttribute("OwnerUserId")
+                    if ownerId and tonumber(ownerId) == LocalPlayer.UserId then
+                        isMine = true
+                    end
+
+                    if isMine then
+                        if dist < bestOwnedDist then
+                            bestOwned = model
+                            bestOwnedDist = dist
+                        end
+                    elseif not ownerVal then
+                        local bu = Boat.GetBoatUtil()
+                        local helm = bu and type(bu.getHelm) == "function" and bu.getHelm(model) or model:FindFirstChildOfClass("VehicleSeat")
+                        local occ = false
+                        if helm and bu and type(bu.isSeatOccupied) == "function" then
+                            local ok, res = pcall(bu.isSeatOccupied, helm)
+                            occ = ok and res == true
+                        end
+                        if not occ and dist < bestFreeDist and dist < 600 then
+                            bestFree = model
+                            bestFreeDist = dist
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return bestOwned or bestFree
+end
+
+function Boat.GetHelm(model)
+    if not model then return nil end
+    local bu = Boat.GetBoatUtil()
+    if bu and type(bu.getHelm) == "function" then
+        local ok, helm = pcall(bu.getHelm, model)
+        if ok and helm then return helm end
+    end
+    return model:FindFirstChildOfClass("VehicleSeat") or model:FindFirstChild("VehicleSeat") or model.PrimaryPart
+end
+
+function Boat.SitOnHelm(model)
+    if not model or not model.Parent then return false end
+    local char, hrp, hum = Util.GetCharacter()
+    if not char or not hrp or not hum then return false end
+
+    local helm = Boat.GetHelm(model)
+    if not helm or not helm:IsA("BasePart") then return false end
+
+    -- Always strip movers BEFORE boarding ServerSeat (or legacy VehicleSeat)
+    Util.CancelMovement()
+    Boat.StripBodyMovers(hrp)
+
+    local ssu = Boat.GetServerSeatUtil()
+    local isServerSeat = false
+    if ssu and type(ssu.isSeatPart) == "function" then
+        local ok, res = pcall(ssu.isSeatPart, helm)
+        isServerSeat = ok and res == true
+    end
+
+    local targetCF = helm.CFrame * CFrame.new(0, 3.2, 0)
+    if ssu and isServerSeat and type(ssu.getSitCFrame) == "function" then
+        local ok, cf = pcall(ssu.getSitCFrame, helm, char)
+        if ok and typeof(cf) == "CFrame" then
+            targetCF = cf
+        end
+    end
+
+    if (hrp.Position - helm.Position).Magnitude > 14 then
+        Util.SafeMoveTo(targetCF)
+        task.wait(0.2)
+        Boat.StripBodyMovers(hrp)
+    else
+        pcall(function()
+            hrp.CFrame = targetCF
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
+        end)
+    end
+
+    if isServerSeat then
+        local seatEv = Util.GetRemoteEvent("ServerSeat")
+        if seatEv then
+            pcall(function() seatEv:FireServer("Sit", helm) end)
+            task.wait(0.25)
+            return Boat.GetDrivenBoat() == model
+        end
+        return false
+    else
+        if helm:IsA("VehicleSeat") or helm:IsA("Seat") then
+            pcall(function() helm:Sit(hum) end)
+            task.wait(0.2)
+            return hum.SeatPart == helm
+        end
+    end
+    return false
+end
+
+function Boat.Dismount()
+    local char, _, hum = Util.GetCharacter()
+    if not char or not hum then return end
+    local ssu = Boat.GetServerSeatUtil()
+    if ssu and type(ssu.isServerSeated) == "function" then
+        local ok, seated = pcall(ssu.isServerSeated, char)
+        if ok and seated then
+            local seatEv = Util.GetRemoteEvent("ServerSeat")
+            if seatEv then pcall(function() seatEv:FireServer("Stand", nil) end) end
+        end
+    end
+    pcall(function() hum.Sit = false end)
+    task.wait(0.1)
+end
+
+function Boat.BuyBoat(boatName)
+    local name = boatName or Config.SelectedBoat
+    if not name or name == "" then return false, nil end
+    local ok, r1, r2 = Util.InvokeCommF("BuyBoat", name)
+    if not ok then
+        Util.Notify("Sea Events", "Error al comprar/spawnear: " .. tostring(name), 3)
+        return false, nil
+    end
+    -- Exact return codes from DialoguesList.Library.boatPurchase (docId: 1761)
+    if r1 == 1 then
+        State.AutoBuyBlockedBoats[name] = nil
+        Util.Notify("Sea Events", "Barco comprado/lanzado: " .. tostring(name), 3)
+        return true, 1
+    elseif r1 == 0 then
+        Util.Notify("Sea Events", "Sin dinero suficiente para " .. tostring(name) .. ".", 4)
+        return false, 0
+    elseif r1 == 2 then
+        if r2 then
+            Util.Notify("Sea Events", "Spawn obstruido por otro barco (" .. tostring(name) .. ").", 4)
+        else
+            Util.Notify("Sea Events", "No se pudo lanzar el barco aqui (no se cobro).", 4)
+        end
+        return false, 2
+    elseif r1 == 3 then
+        State.AutoBuyBlockedBoats[name] = "GamePass"
+        Util.Notify("Sea Events", "No posees el GamePass de " .. tostring(name) .. ".", 4)
+        return false, 3
+    elseif r1 == 4 then
+        State.AutoBuyBlockedBoats[name] = "Bloqueado"
+        Util.Notify("Sea Events", "Barco bloqueado: aun no puedes comprar " .. tostring(name) .. ".", 4)
+        return false, 4
+    end
+    Util.Notify("Sea Events", "Respuesta BuyBoat (" .. tostring(name) .. "): " .. tostring(r1), 3)
+    return r1 == true, r1
+end
+
+function Boat.QuoteRefit()
+    local ok, cost, boatName = Util.InvokeCommF("RefitBoat", "Quote")
+    if not ok then
+        State.LastRefitQuote = "Error al cotizar"
+        return nil, nil
+    end
+    if type(cost) == "number" and cost > 0 and type(boatName) == "string" then
+        State.LastRefitQuote = string.format("%s: $%d", boatName, math.floor(cost))
+        return cost, boatName
+    end
+    State.LastRefitQuote = "Sin refit disponible (no dockeado o HP lleno)"
+    return 0, nil
+end
+
+function Boat.RefitBoat()
+    local cost, boatName = Boat.QuoteRefit()
+    if type(cost) ~= "number" or cost <= 0 then
+        Util.Notify("Refit Boat", State.LastRefitQuote, 4)
+        return false
+    end
+    -- Exact return codes from DialoguesList.Library u57 (docId: 1761)
+    local ok, code = Util.InvokeCommF("RefitBoat", "Refit", cost)
+    if not ok then
+        Util.Notify("Refit Boat", "Error al invocar RefitBoat.", 3)
+        return false
+    end
+    if code == 1 then
+        State.LastRefitQuote = "Refiteado (" .. tostring(boatName) .. ")"
+        Util.Notify("Refit Boat", "Barco refiteado con Beli: " .. tostring(boatName), 4)
+        return true
+    elseif code == 0 then
+        Util.Notify("Refit Boat", "No tienes dinero suficiente ($" .. tostring(math.floor(cost)) .. ").", 4)
+    elseif code == 2 then
+        Util.Notify("Refit Boat", "Tu barco no esta dockeado aqui.", 4)
+    elseif code == 3 then
+        Util.Notify("Refit Boat", "El precio de refit cambio; vuelve a intentar.", 4)
+    elseif code == 4 then
+        Util.Notify("Refit Boat", "Tu barco no necesita refit.", 3)
+    else
+        Util.Notify("Refit Boat", "Codigo RefitBoat: " .. tostring(code), 3)
+    end
+    return false
+end
+
+function Boat.CheckUnlockedBoats()
+    local ok, unlocked = Util.InvokeCommF("GetUnlockables", "BoatDealer")
+    if not ok or type(unlocked) ~= "table" then
+        Util.Notify("Barcos", "No se pudieron consultar los barcos desbloqueados.", 3)
+        return nil
+    end
+    local names = {}
+    for k, v in pairs(unlocked) do
+        if v == true then table.insert(names, tostring(k)) end
+    end
+    table.sort(names)
+    local msg = (#names > 0) and table.concat(names, ", ") or "Ninguno especial"
+    Util.Notify("Barcos Desbloqueados", msg, 5)
+    return unlocked
+end
+
+function Boat.GetSailingTelemetry()
+    local info = {
+        fuelKind = nil,
+        fuel = nil,
+        lift = 0,
+        liftVel = 0,
+        boostCooldown = 0,
+        cruise = 0,
+        cruiseBonusPct = 0,
+        windBoost = 0,
+        speed = 0,
+        maxSpeed = 0,
+        mode = "N/A",
+        hasBooster = false,
+        hasBoiler = false,
+    }
+    local bc = Boat.GetBoatController()
+    if not bc then return info end
+
+    if type(bc.getSailing) == "function" then
+        local ok, sailing, params = pcall(bc.getSailing)
+        if ok and type(sailing) == "table" and type(params) == "table" then
+            info.hasBooster = (params.booster ~= nil)
+            info.hasBoiler = (params.booster == nil and params.boiler ~= nil)
+            if info.hasBooster then
+                info.fuelKind = "Booster"
+            elseif info.hasBoiler then
+                info.fuelKind = "Boiler"
+            end
+            info.fuel = tonumber(sailing.fuel)
+            info.lift = tonumber(sailing.lift) or 0
+            info.liftVel = tonumber(sailing.liftVel) or 0
+            info.boostCooldown = tonumber(sailing.boostCooldown) or 0
+            info.cruise = tonumber(sailing.cruise) or 0
+            info.cruiseBonusPct = math.floor(20 * info.cruise * info.cruise * (3 - info.cruise * 2) + 0.5)
+            info.windBoost = tonumber(sailing.windBoost) or 0
+            info.speed = tonumber(sailing.speed) or 0
+            info.mode = tostring(sailing.mode or "Active")
+            local driven = Boat.GetDrivenBoat()
+            if driven and type(bc.getMaxSpeed) == "function" then
+                local okM, ms = pcall(bc.getMaxSpeed, driven)
+                if okM and type(ms) == "number" then info.maxSpeed = ms end
+            end
+            return info
+        end
+    end
+
+    if type(bc.getAboard) == "function" then
+        local ok, aboard, params = pcall(bc.getAboard)
+        if ok and type(aboard) == "table" and type(params) == "table" then
+            if params.booster == nil and params.boiler ~= nil then
+                info.hasBoiler = true
+                info.fuelKind = "Boiler"
+                info.fuel = tonumber(aboard.fuel)
+                info.cruise = tonumber(aboard.cruise) or 0
+                info.cruiseBonusPct = math.floor(20 * info.cruise * info.cruise * (3 - info.cruise * 2) + 0.5)
+                info.windBoost = tonumber(aboard.windBoost) or 0
+                info.speed = tonumber(aboard.speed) or 0
+                info.mode = tostring(aboard.mode or "Active")
+            end
+        end
+    end
+    return info
+end
+
+function Boat.GetFuelInfo()
+    local tel = Boat.GetSailingTelemetry()
+    return tel.fuelKind, tel.fuel
+end
+
+function Boat.UpdateAutoBoost(wantEnabled)
+    if not wantEnabled then
+        State.LastBoostReason = "Apagado"
+        Boat.SetBoost(false)
+        return
+    end
+
+    local tel = Boat.GetSailingTelemetry()
+
+    -- Warn once when Boiler runs low (at 0% fuel speed drops to 0.55x)
+    if tel.fuelKind == "Boiler" and type(tel.fuel) == "number" then
+        if tel.fuel <= 0.20 and not State.BoilerLowWarned then
+            State.BoilerLowWarned = true
+            Util.Notify("Boiler", "Fuel bajo (<=20%). Al 0% la velocidad baja a 0.55x.", 4)
+        elseif tel.fuel > 0.35 then
+            State.BoilerLowWarned = false
+        end
+        State.LastBoostReason = "Boiler (auto)"
+        Boat.SetBoost(false)
+        return
+    end
+
+    if tel.fuelKind == "Booster" and type(tel.fuel) == "number" then
+        -- Never engage while Frozen/Stunned/Capsized/Sinking
+        if tel.mode ~= "Active" and tel.mode ~= "Piloted" then
+            State.LastBoostReason = "Modo: " .. tostring(tel.mode)
+            Boat.SetBoost(false)
+            return
+        end
+
+        local fuel = tel.fuel
+        local lift = tel.lift
+        local cd = tel.boostCooldown
+        local rearmFuel = math.clamp(tonumber(Config.BoostRearmFuel) or 0.25, 0.10, 0.95)
+        local maxLift = math.clamp(tonumber(Config.BoostMaxLift) or 14, 2, 200)
+        local mode = Config.BoostMode or "Anti-Glide (Optimo)"
+
+        if State.SailBoost then
+            -- Active hold checks: release cleanly to prevent empty stall or excess glide
+            if fuel <= 0.05 then
+                State.LastBoostReason = "Recargando (fuel)"
+                Boat.SetBoost(false)
+            elseif mode == "Anti-Glide (Optimo)" and lift >= maxLift then
+                State.LastBoostReason = "Descendiendo (Anti-Glide)"
+                Boat.SetBoost(false)
+            elseif mode == "Ras de Agua (Zero Glide)" and lift > 0.5 then
+                State.LastBoostReason = "Ras de agua (bajando)"
+                Boat.SetBoost(false)
+            else
+                State.LastBoostReason = "Activo"
+                Boat.SetBoost(true)
+            end
+        else
+            -- Re-arm guards verified against Sim.Booster:
+            --   1) cd == 0 avoids hidden 2x burn penalty (0 < boostCooldown < 15 ticks)
+            --   2) lift == 0 required because Sim.Booster.step blocks recharge while airborne
+            if cd > 0 then
+                State.LastBoostReason = "Cooldown (" .. tostring(cd) .. "t)"
+                Boat.SetBoost(false)
+            elseif lift > 0.1 then
+                State.LastBoostReason = "Planeando (" .. tostring(math.floor(lift)) .. "st)"
+                Boat.SetBoost(false)
+            elseif fuel < rearmFuel then
+                State.LastBoostReason = string.format("Recargando (%d%%)", math.floor(fuel * 100 + 0.5))
+                Boat.SetBoost(false)
+            else
+                State.LastBoostReason = "Activo"
+                Boat.SetBoost(true)
+            end
+        end
+        return
+    end
+
+    if tel.fuelKind == nil then
+        State.LastBoostReason = "Legacy"
+        Boat.SetBoost(true)
+    else
+        State.LastBoostReason = "N/A"
+        Boat.SetBoost(false)
+    end
+end
+
+function Boat.InstallInputHook()
+    if State.InputHooked then return true end
+    local inputMod = Boat.GetBoatInput()
+    if not inputMod or type(inputMod.sampleAxes) ~= "function" then
+        return false
+    end
+    local origSampleAxes = inputMod.sampleAxes
+    State.InputModule = inputMod
+    State.OriginalSampleAxes = origSampleAxes
+    inputMod.sampleAxes = function(...)
+        if Util.IsAlive() and Config.AutoSail and not State.ActiveCombat and not State.ActiveIslandTask and not State.ActiveRepair then
+            local driven = Boat.GetDrivenBoat()
+            if driven then
+                return math.clamp(State.SailThrottle, -1, 1), math.clamp(State.SailSteer, -1, 1)
+            end
+        end
+        return origSampleAxes(...)
+    end
+    State.InputHooked = true
+    return true
+end
+
+function Boat.RestoreInputHook()
+    if State.InputModule and State.OriginalSampleAxes then
+        pcall(function()
+            State.InputModule.sampleAxes = State.OriginalSampleAxes
+        end)
+        pcall(function()
+            if type(State.InputModule.setBoostPressed) == "function" then
+                State.InputModule.setBoostPressed(false)
+            end
+        end)
+    end
+    State.InputHooked = false
+    State.OriginalSampleAxes = nil
+    State.SailThrottle = 0
+    State.SailSteer = 0
+    State.SailBoost = false
+end
+
+function Boat.SetBoost(enabled)
+    local inputMod = Boat.GetBoatInput()
+    if inputMod and type(inputMod.setBoostPressed) == "function" then
+        pcall(inputMod.setBoostPressed, enabled == true)
+    end
+    State.SailBoost = enabled == true
+end
+
+-- ==============================================================================
+-- WORLD HAZARDS & SMART STEERING (RogueWaves, Twisters, Vortices, Islands)
+-- ==============================================================================
+local Hazards = {}
+
+function Hazards.GetSummary(x, z)
+    local sw = Util.GetSeaWaves()
+    local now = workspace:GetServerTimeNow()
+    local counts = { rogue = 0, twister = 0, vortex = 0, storm = 0, blizzard = 0 }
+    if not sw then return counts end
+
+    pcall(function()
+        if sw.RogueWaves and type(sw.RogueWaves.getWaves) == "function" then
+            for _, w in ipairs(sw.RogueWaves.getWaves()) do
+                if sw.RogueWaves.isActive(w, now) then
+                    counts.rogue = counts.rogue + 1
+                end
+            end
+        end
+    end)
+    pcall(function()
+        if sw.Twisters and type(sw.Twisters.getTwisters) == "function" then
+            for _, tw in ipairs(sw.Twisters.getTwisters()) do
+                if sw.Twisters.isActive(tw, now) then
+                    counts.twister = counts.twister + 1
+                end
+            end
+        end
+    end)
+    pcall(function()
+        if sw.Vortices and type(sw.Vortices.getVortices) == "function" then
+            for _, v in ipairs(sw.Vortices.getVortices()) do
+                if sw.Vortices.isActive(v, now) then
+                    counts.vortex = counts.vortex + 1
+                end
+            end
+        end
+    end)
+    pcall(function()
+        if sw.Storms and type(sw.Storms.getStorms) == "function" then
+            counts.storm = #sw.Storms.getStorms()
+        end
+    end)
+    pcall(function()
+        if sw.Blizzards and type(sw.Blizzards.getBlizzards) == "function" then
+            counts.blizzard = #sw.Blizzards.getBlizzards()
+        end
+    end)
+    return counts
+end
+
+function Hazards.ComputeAvoidance(pos)
+    local rx, rz = 0, 0
+    if not Config.AvoidHazards then
+        return rx, rz
+    end
+    local sw = Util.GetSeaWaves()
+    local now = workspace:GetServerTimeNow()
+    local px, pz = pos.X, pos.Z
+
+    -- 1. Avoid Twisters
+    if sw and sw.Twisters and type(sw.Twisters.getTwisters) == "function" then
+        pcall(function()
+            for _, tw in ipairs(sw.Twisters.getTwisters()) do
+                if sw.Twisters.isActive(tw, now) then
+                    local tx, tz = sw.Twisters.position(tw, now)
+                    local dx, dz = px - tx, pz - tz
+                    local dist = math.sqrt(dx * dx + dz * dz)
+                    local safeR = (tw.radius or 140) + 180
+                    if dist < safeR and dist > 1 then
+                        local w = ((safeR - dist) / safeR) * 2.5
+                        rx = rx + (dx / dist) * w
+                        rz = rz + (dz / dist) * w
+                    end
+                end
+            end
+        end)
+    end
+
+    -- 2. Avoid Vortices
+    if sw and sw.Vortices and type(sw.Vortices.getVortices) == "function" then
+        pcall(function()
+            for _, v in ipairs(sw.Vortices.getVortices()) do
+                if sw.Vortices.isActive(v, now) then
+                    local dx, dz = px - v.x, pz - v.z
+                    local dist = math.sqrt(dx * dx + dz * dz)
+                    local safeR = (v.radius or 220) + 160
+                    if dist < safeR and dist > 1 then
+                        local w = ((safeR - dist) / safeR) * 2.8
+                        rx = rx + (dx / dist) * w
+                        rz = rz + (dz / dist) * w
+                    end
+                end
+            end
+        end)
+    end
+
+    -- 3. Avoid Rogue Waves (steer laterally around crest)
+    if sw and sw.RogueWaves and type(sw.RogueWaves.getWaves) == "function" then
+        pcall(function()
+            for _, wave in ipairs(sw.RogueWaves.getWaves()) do
+                if sw.RogueWaves.isActive(wave, now) then
+                    local wx, wz = sw.RogueWaves.center(wave, now)
+                    local dx, dz = px - wx, pz - wz
+                    local dist = math.sqrt(dx * dx + dz * dz)
+                    local safeR = (wave.length or 900) * 0.65 + 220
+                    if dist < safeR and dist > 1 then
+                        -- Lateral tangent perpendicular to wave travel direction
+                        local tx, tz = -wave.dirZ, wave.dirX
+                        if (dx * tx + dz * tz) < 0 then
+                            tx, tz = -tx, -tz
+                        end
+                        local w = ((safeR - dist) / safeR) * 2.2
+                        rx = rx + tx * w
+                        rz = rz + tz * w
+                    end
+                end
+            end
+        end)
+    end
+
+    -- 4. Avoid Islands via SeaChart.Isles
+    local islesMod = Util.SafeRequire("SeaChartIsles", function()
+        return require(ReplicatedStorage.React.Components.SeaChart.Isles)
+    end)
+    if islesMod and type(islesMod.get) == "function" then
+        pcall(function()
+            local list = islesMod.get(px, pz, 1400)
+            for _, isle in ipairs(list) do
+                local dx, dz = px - isle.x, pz - isle.z
+                local dist = math.sqrt(dx * dx + dz * dz)
+                local safeR = math.max(isle.width or 200, isle.depth or 200) * 0.6 + 210
+                if dist < safeR and dist > 1 then
+                    local w = ((safeR - dist) / safeR) * 3.0
+                    rx = rx + (dx / dist) * w
+                    rz = rz + (dz / dist) * w
+                end
+            end
+        end)
+    end
+
+    return rx, rz
+end
+
+function Hazards.DesiredHeadingVector(pos)
+    local mode = Config.HeadingMode
+    if mode == "Norte (-Z)" then return 0, -1 end
+    if mode == "Sur (+Z)" then return 0, 1 end
+    if mode == "Este (+X)" then return 1, 0 end
+    if mode == "Oeste (-X)" then return -1, 0 end
+
+    if mode == "Patrullar Circulo" then
+        State.PatrolAngle = (State.PatrolAngle + 0.008) % (math.pi * 2)
+        return math.cos(State.PatrolAngle), math.sin(State.PatrolAngle)
+    end
+
+    -- Auto Danger Zone: move outward from map origin toward TargetDanger, patrol tangentially once inside
+    local info = Util.GetDangerInfo(pos.X, pos.Z)
+    local distFromOrigin = math.sqrt(pos.X * pos.X + pos.Z * pos.Z)
+    local ox, oz = 0, -1
+    if distFromOrigin > 1 then
+        ox, oz = pos.X / distFromOrigin, pos.Z / distFromOrigin
+    end
+
+    local lvl = info.level or 0
+    if lvl < Config.TargetDanger then
+        return ox, oz
+    elseif lvl > Config.TargetDanger and Config.TargetDanger < 6 then
+        return -ox, -oz
+    else
+        -- Orbit gently inside target danger ring
+        return -oz, ox
+    end
+end
+
+-- ==============================================================================
+-- SEA COMBAT & TARGET SCANNING (SeaBeasts, Terrorshark, KingGravelhead, Ships)
+-- ==============================================================================
+local Combat = {}
+
+function Combat.GetSeaBossesMod()
+    return Util.SafeRequire("SeaBosses", function()
+        return require(ReplicatedStorage.Modules.World.SeaBosses)
+    end)
+end
+
+function Combat.GetEnemyInfo(model, category)
+    if not model or not model.Parent then return nil end
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    local hp = 0
+    if hum then
+        hp = hum.Health
+    else
+        local hpVal = model:FindFirstChild("Humanoid")
+        if hpVal and (hpVal:IsA("IntValue") or hpVal:IsA("NumberValue")) then
+            hp = hpVal.Value
+        else
+            local attrHp = model:GetAttribute("Health")
+            if type(attrHp) == "number" then hp = attrHp end
+        end
+    end
+    if hum and hp <= 0 then return nil end
+    if not hum and category == "Ship" and hp <= 0 then return nil end
+
+    local part = nil
+    if category == "Ship" then
+        part = model:FindFirstChild("Engine") or model.PrimaryPart or model:FindFirstChild("VehicleSeat") or model:FindFirstChildWhichIsA("BasePart", true)
+    else
+        part = model:FindFirstChild("Head") or model:FindFirstChild("UpperTorso") or model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+    end
+    if not part then return nil end
+
+    return {
+        model = model,
+        part = part,
+        pos = part.Position,
+        category = category,
+        name = model.Name,
+        hp = hp,
+    }
+end
+
+function Combat.FindAllTargets(maxRange)
+    local _, hrp = Util.GetCharacter()
+    local myPos = hrp and hrp.Position or Vector3.zero
+    local range = maxRange or Config.EventRange
+    local targets = {}
+
+    local function consider(info, priority)
+        if not info or not info.pos then return end
+        local d = (info.pos - myPos).Magnitude
+        if d <= range then
+            info.dist = d
+            info.priority = priority
+            table.insert(targets, info)
+        end
+    end
+
+    -- 1. KingGravelhead (SeaBoss tag)
+    if Config.HuntKingGravelhead then
+        local sb = Combat.GetSeaBossesMod()
+        if sb and type(sb.getBodies) == "function" then
+            local now = workspace:GetServerTimeNow()
+            pcall(function()
+                for _, body in ipairs(sb.getBodies()) do
+                    if body.mode ~= "Dead" then
+                        local headPos = sb.headAt(body, now)
+                        local rep = body.replicator
+                        local bossRoot = rep and rep:FindFirstChild("BossRoot")
+                        local part = (bossRoot and bossRoot:IsA("BasePart")) and bossRoot or nil
+                        local pos = headPos or (part and part.Position)
+                        if pos and rep then
+                            consider({
+                                model = rep,
+                                part = part,
+                                pos = pos,
+                                category = "SeaBoss",
+                                name = body.kind or "KingGravelhead",
+                                hp = tonumber(rep:GetAttribute("Health")) or 1,
+                            }, 1)
+                        end
+                    end
+                end
+            end)
+        end
+    end
+
+    -- 2. SeaBeasts & Leviathan
+    local sbFolder = workspace:FindFirstChild("SeaBeasts")
+    if sbFolder then
+        for _, child in ipairs(sbFolder:GetChildren()) do
+            if child:IsA("Model") then
+                local isLevy = string.find(child.Name, "Leviathan", 1, true) ~= nil
+                if isLevy and Config.HuntLeviathan then
+                    if not child:FindFirstChild("SegmentOf") then
+                        consider(Combat.GetEnemyInfo(child, "Leviathan"), 1)
+                    end
+                elseif not isLevy and Config.HuntSeaBeast then
+                    consider(Combat.GetEnemyInfo(child, "SeaBeast"), 2)
+                end
+            end
+        end
+    end
+
+    -- 3. Sea Enemies (Terrorshark, Shark, Piranha, Fish Crew)
+    local enemies = workspace:FindFirstChild("Enemies")
+    if enemies then
+        for _, mob in ipairs(enemies:GetChildren()) do
+            if mob:IsA("Model") then
+                local name = mob.Name
+                if Config.HuntTerrorshark and string.find(name, "Terrorshark", 1, true) then
+                    consider(Combat.GetEnemyInfo(mob, "Terrorshark"), 2)
+                elseif Config.HuntSharksPiranhas and (string.find(name, "Piranha", 1, true) or (string.find(name, "Shark", 1, true) and not string.find(name, "Terrorshark", 1, true))) then
+                    consider(Combat.GetEnemyInfo(mob, "Shark"), 3)
+                elseif Config.HuntFishCrew and string.find(name, "Fish Crew", 1, true) then
+                    consider(Combat.GetEnemyInfo(mob, "FishCrew"), 3)
+                end
+            end
+        end
+    end
+
+    -- 4. Enemy NPC Ships
+    if Config.HuntEnemyShips then
+        local boatsFolder = workspace:FindFirstChild("Boats")
+        if boatsFolder then
+            for _, ship in ipairs(boatsFolder:GetChildren()) do
+                if ship:IsA("Model") and Boat.IsNpcShip(ship) then
+                    consider(Combat.GetEnemyInfo(ship, "Ship"), 4)
+                end
+            end
+        end
+    end
+
+    table.sort(targets, function(a, b)
+        if a.priority ~= b.priority then
+            return a.priority < b.priority
+        end
+        return a.dist < b.dist
+    end)
+
+    return targets
+end
+
+function Combat.AttackTarget(info)
+    local _, hrp = Util.GetCharacter()
+    if not hrp or not info or not info.pos then return end
+
+    local waterY = Util.GetWaterHeight(info.pos.X, info.pos.Z)
+    local targetY = math.max(info.pos.Y, waterY)
+    local hoverPos = Vector3.new(info.pos.X, targetY + Config.HoverHeight, info.pos.Z)
+    local hoverCF = CFrame.lookAt(hoverPos, info.pos)
+
+    -- Hover safely using PolarCombat if available
+    if Polar.Combat and type(Polar.Combat.MaintainHover) == "function" and info.part then
+        pcall(function()
+            local dist = (hrp.Position - hoverPos).Magnitude
+            if dist > 45 then
+                Util.SafeMoveTo(hoverCF)
+            else
+                Polar.Combat:MaintainHover(info.part, math.max(Config.HoverHeight, (targetY - info.part.Position.Y) + Config.HoverHeight))
+            end
+        end)
+    else
+        Util.SafeMoveTo(hoverCF)
+    end
+
+    Util.EquipWeaponByType(Config.WeaponType)
+
+    if Polar.Combat and info.part then
+        pcall(function()
+            Polar.Combat:SetAimTarget(info.part)
+            Polar.Combat:ExecuteAttack(info.model, info.part)
+        end)
+    end
+
+    if Config.UseSkills and Polar.Combat and type(Polar.Combat.CastKey) == "function" and info.part then
+        local keys = { "Z", "X", "C", "V" }
+        local pick = keys[(math.floor(os.clock() * 2) % #keys) + 1]
+        pcall(function()
+            Polar.Combat:CastKey(pick, 0.15, info.part)
+        end)
+    end
+end
+
+-- ==============================================================================
+-- CANNONS & BROADSIDES (Verified CannonAmmo & CannonVolley protocol)
+-- ==============================================================================
+local Cannons = {}
+
+function Cannons.GetModules()
+    local ammo = Util.SafeRequire("CannonAmmoMod", function()
+        return require(ReplicatedStorage.Modules.Boats.CannonAmmo)
+    end)
+    local seatUtil = Util.SafeRequire("SeatUtil", function()
+        return require(ReplicatedStorage.Util.SeatUtil)
+    end)
+    local comps = Util.SafeRequire("BoatComponents", function()
+        return require(ReplicatedStorage.Modules.Boats.Components)
+    end)
+    return ammo, seatUtil, comps
+end
+
+function Cannons.StepTurret()
+    if not Config.AutoTurretCannon then return end
+    if os.clock() - State.LastTurretTick < 0.2 then return end
+
+    local char = LocalPlayer.Character
+    if not char then return end
+    local ammoMod, seatUtil = Cannons.GetModules()
+    if not ammoMod or not seatUtil or type(seatUtil.getCannon) ~= "function" then return end
+
+    local okC, cannon = pcall(seatUtil.getCannon, char)
+    if not okC or not cannon then return end
+    if cannon:FindFirstChild("Cooldown") then return end
+
+    local okIsAmmo, isAmmo = pcall(ammoMod.isAmmoCannon, cannon)
+    if not okIsAmmo or not isAmmo then return end
+
+    local targets = Combat.FindAllTargets(Config.CannonRange)
+    local target = targets[1]
+    if not target or not target.pos then return end
+
+    local seat = cannon:FindFirstChild("Seat")
+    local okRig, rig = pcall(ammoMod.getRig, cannon)
+    local okAmmo, ammo = pcall(ammoMod.get, nil)
+    if not seat or not seat:IsA("BasePart") or not okRig or not rig or not okAmmo or not ammo then return end
+
+    local arc = nil
+    pcall(function() arc = ammoMod.arcOf(ammo) end)
+    local okLay, yaw, pitch, speed, isNear = pcall(ammoMod.lay, seat.CFrame, rig, target.pos, ammo.Speed, arc)
+    if not okLay or type(yaw) ~= "number" or type(pitch) ~= "number" then return end
+
+    State.LastTurretTick = os.clock()
+
+    local cannonAimEv = Util.GetRemoteEvent("CannonAim")
+    if cannonAimEv then
+        local aimVec = Vector2.new(yaw, pitch)
+        pcall(function() cannonAimEv:FireServer(cannon, aimVec) end)
+        State.LastTurretAim = aimVec
+    end
+
+    local okMuz, muzzle = pcall(ammoMod.getMuzzle, seat.CFrame, rig, yaw, pitch)
+    if okMuz and muzzle then
+        Util.InvokeCommF("FireCannonAimed", muzzle.Position, muzzle.LookVector, speed or ammo.Speed, isNear == true)
+    end
+end
+
+function Cannons.StepBroadside()
+    if not Config.AutoBroadsideVolley then return end
+    if os.clock() - State.LastVolleyTick < 0.8 then return end
+
+    local driven = Boat.GetDrivenBoat()
+    if not driven then return end
+
+    local ammoMod, _, comps = Cannons.GetModules()
+    if not ammoMod then return end
+
+    local targets = Combat.FindAllTargets(Config.CannonRange)
+    local target = targets[1]
+    if not target or not target.pos then return end
+
+    local ready = {}
+    for _, child in ipairs(driven:GetChildren()) do
+        local okA, isAmmo = pcall(ammoMod.isAmmoCannon, child)
+        if okA and isAmmo and not child:FindFirstChild("Cooldown") then
+            local destroyed = false
+            if comps and type(comps.getState) == "function" then
+                local okS, st = pcall(comps.getState, child)
+                destroyed = okS and st == "Destroyed"
+            end
+            if not destroyed then
+                table.insert(ready, child)
+            end
+        end
+    end
+
+    if #ready > 0 then
+        State.LastVolleyTick = os.clock()
+        Util.InvokeCommF("FireVolley", target.pos, ready)
+    end
+end
+
+-- ==============================================================================
+-- SPECIAL ISLANDS & LOOT (Mirage, Kitsune/BlueMoon, Prehistoric, Leviathan, Dig)
+-- ==============================================================================
+local Islands = {}
+
+function Islands.FindMirageGear()
+    local map = workspace:FindFirstChild("Map")
+    local mystic = map and map:FindFirstChild("MysticIsland")
+    if not mystic then return nil end
+    for _, d in ipairs(mystic:GetDescendants()) do
+        if d:IsA("BasePart") then
+            local lower = string.lower(d.Name)
+            if string.find(lower, "gear", 1, true) then
+                return d
+            end
+            if d:IsA("MeshPart") and d.Material == Enum.Material.Neon and d.Size.Magnitude < 20 then
+                local c = d.Color
+                if c.B > 0.65 and c.R < 0.55 then
+                    return d
+                end
+            end
+        end
+    end
+    return nil
+end
+
+function Islands.UpdateMirageESP()
+    for inst, hl in pairs(State.MirageHighlights) do
+        if not inst or not inst.Parent or not Config.MirageGearESP then
+            pcall(function() if hl then hl:Destroy() end end)
+            State.MirageHighlights[inst] = nil
+        end
+    end
+    if not Config.MirageGearESP then return end
+    local gear = Islands.FindMirageGear()
+    if gear and not State.MirageHighlights[gear] then
+        local ok, hl = pcall(function()
+            local h = Instance.new("Highlight")
+            h.Name = "Polar_MirageGearESP"
+            h.FillColor = Color3.fromRGB(0, 195, 255)
+            h.OutlineColor = Color3.fromRGB(255, 255, 255)
+            h.FillTransparency = 0.25
+            h.Adornee = gear
+            h.Parent = gear
+            return h
+        end)
+        if ok and hl then State.MirageHighlights[gear] = hl end
+    end
+end
+
+function Islands.GoToMiragePeak()
+    local pos, mystic = Util.GetIslandPosition("MysticIsland", "Mirage")
+    if not pos then
+        Util.Notify("Mirage Island", "Mirage Island no esta activa.", 3)
+        return
+    end
+    local peak = pos + Vector3.new(0, 120, 0)
+    if mystic then
+        local bestY = -math.huge
+        for _, d in ipairs(mystic:GetDescendants()) do
+            if d:IsA("BasePart") and d.CanCollide and d.Position.Y > bestY and d.Position.Y < 900 then
+                bestY = d.Position.Y
+                peak = d.Position + Vector3.new(0, 8, 0)
+            end
+        end
+    end
+    Util.SafeMoveTo(CFrame.new(peak))
+end
+
+function Islands.LookAtMoon()
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local dir = Lighting:GetMoonDirection()
+    local pos = cam.CFrame.Position
+    cam.CFrame = CFrame.lookAt(pos, pos + dir * 1000)
+end
+
+function Islands.WakeKitsuneShrine()
+    local phase = Lighting:GetAttribute("MoonPhase")
+    local isBlue = Lighting:GetAttribute("IsBlueMoon")
+    if phase == 5 and not isBlue then
+        local ev = Util.GetRemoteEvent("TouchKitsuneStatue")
+        if ev then
+            pcall(function() ev:FireServer() end)
+            Util.Notify("Kitsune Shrine", "Estatua tocada (MoonPhase 5).", 3)
+        end
+    else
+        Util.Notify("Kitsune Shrine", "Requiere Luna Llena (fase 5) y no estar en Blue Moon. Fase actual: " .. tostring(phase), 3)
+    end
+end
+
+function Islands.SubmitKitsuneShrine()
+    local rf = Util.GetRemoteFunction("KitsuneStatuePray")
+    if not rf then
+        Util.Notify("Kitsune Shrine", "Remoto KitsuneStatuePray no encontrado.", 3)
+        return
+    end
+    local ok, res = pcall(function() return rf:InvokeServer() end)
+    Util.Notify("Kitsune Shrine", ok and tostring(res or "Enviado") or "Error invocando shrine.", 4)
+end
+
+function Islands.StepAzureEmbers()
+    if not Config.AutoAzureEmbers then return false end
+    local _, hrp = Util.GetCharacter()
+    if not hrp then return false end
+    if not Lighting:GetAttribute("IsBlueMoon") then return false end
+
+    local collectEv = Util.GetRemoteEvent("CollectBlueEmber")
+    if not collectEv then return false end
+
+    for _, child in ipairs(workspace:GetChildren()) do
+        if child:IsA("Model") and child.Name ~= "AttachedAzureEmber" and not State.VisitedEmbers[child] then
+            local part = child.PrimaryPart or child:FindFirstChildWhichIsA("BasePart", true)
+            if part and part:GetAttribute("ParticleScale") ~= nil and part:GetAttribute("IsPlayerEmber") ~= true then
+                State.VisitedEmbers[child] = true
+                Util.SafeMoveTo(CFrame.new(part.Position + Vector3.new(0, 2, 0)))
+                task.wait(0.12)
+                if firetouchinterest then
+                    pcall(firetouchinterest, hrp, part, 0)
+                    pcall(firetouchinterest, hrp, part, 1)
+                end
+                pcall(function() collectEv:FireServer() end)
+                task.wait(0.2)
+                return true
+            end
+        end
+    end
+    return false
+end
+
+function Islands.StepPrehistoric()
+    local acted = false
+    local map = workspace:FindFirstChild("Map")
+    local pre = map and map:FindFirstChild("PrehistoricIsland")
+    if not pre then return false end
+
+    -- 1. Collect Dragon Eggs if player is participant
+    if Config.AutoPrehistoricEggs and LocalPlayer:GetAttribute("PrehistoricIslandParticipant") == true then
+        for _, inst in ipairs(CollectionService:GetTagged("PrehistoricIslandDragonEgg")) do
+            if inst.Parent then
+                local prompt = inst:FindFirstChildWhichIsA("ProximityPrompt", true)
+                local p = Util.GetModelPivotPos(inst)
+                if prompt and prompt.Enabled and p then
+                    Util.SafeMoveTo(CFrame.new(p + Vector3.new(0, 3, 0)))
+                    task.wait(0.25)
+                    if fireproximityprompt then
+                        pcall(fireproximityprompt, prompt)
+                    else
+                        pcall(function()
+                            prompt:InputHoldBegin()
+                            task.wait((prompt.HoldDuration or 0.5) + 0.2)
+                            prompt:InputHoldEnd()
+                        end)
+                    end
+                    task.wait(0.25)
+                    return true
+                end
+            end
+        end
+    end
+
+    -- 2. Defend Prehistoric Relic from nearby enemies (Lava Golems etc.)
+    if Config.AutoPrehistoricDefend then
+        local core = pre:FindFirstChild("Core")
+        local relic = core and core:FindFirstChild("PrehistoricRelic")
+        local relicPos = Util.GetModelPivotPos(relic) or Util.GetModelPivotPos(pre)
+        local enemies = workspace:FindFirstChild("Enemies")
+        if relicPos and enemies then
+            local bestMob, bestDist = nil, 550
+            for _, mob in ipairs(enemies:GetChildren()) do
+                if mob:IsA("Model") then
+                    local info = Combat.GetEnemyInfo(mob, "Prehistoric")
+                    if info and info.pos then
+                        local d = (info.pos - relicPos).Magnitude
+                        if d < bestDist then
+                            bestDist = d
+                            bestMob = info
+                        end
+                    end
+                end
+            end
+            if bestMob then
+                Combat.AttackTarget(bestMob)
+                acted = true
+            end
+        end
+    end
+
+    return acted
+end
+
+function Islands.StepBuriedTreasure()
+    if not Config.AutoDigTreasure then return false end
+    if os.clock() - (State.LastTreasureScan or 0) < 2.0 then return false end
+    State.LastTreasureScan = os.clock()
+
+    local char, hrp, hum = Util.GetCharacter()
+    if not char or not hrp or not hum then return false end
+
+    local bestPrompt, bestPart, bestDist = nil, nil, 900
+    for _, inst in ipairs(workspace:GetDescendants()) do
+        if inst:IsA("ProximityPrompt") and inst.Name == "DigPrompt" and inst.Enabled then
+            local parent = inst.Parent
+            if parent and parent.Name == "BuriedTreasure" and parent:IsA("BasePart") then
+                local d = (parent.Position - hrp.Position).Magnitude
+                if d < bestDist then
+                    bestDist = d
+                    bestPrompt = inst
+                    bestPart = parent
+                end
+            end
+        end
+    end
+
+    if bestPrompt and bestPart then
+        pcall(function() hum:UnequipTools() end)
+        Util.SafeMoveTo(CFrame.new(bestPart.Position + Vector3.new(0, 3.2, 0)))
+        task.wait(0.25)
+        if fireproximityprompt then
+            pcall(fireproximityprompt, bestPrompt)
+            task.wait(0.4)
+        else
+            pcall(function()
+                bestPrompt:InputHoldBegin()
+                task.wait(3.3)
+                bestPrompt:InputHoldEnd()
+            end)
+        end
+        return true
+    end
+    return false
+end
+
+function Islands.StepChefDrops()
+    if not Config.AutoChefDrops then return false end
+    local _, hrp = Util.GetCharacter()
+    if not hrp then return false end
+    local now = workspace:GetServerTimeNow()
+    local myId = LocalPlayer.UserId
+
+    for _, inst in ipairs(CollectionService:GetTagged("ChefDrop")) do
+        if inst.Parent and not State.VisitedDrops[inst] then
+            if inst:GetAttribute("Spent") ~= true and inst:GetAttribute("Taken" .. tostring(myId)) ~= true then
+                local landsAt = inst:GetAttribute("LandsAt")
+                local at = inst:GetAttribute("At")
+                if typeof(at) == "Vector3" and (type(landsAt) ~= "number" or now >= landsAt) then
+                    if (at - hrp.Position).Magnitude <= 350 then
+                        State.VisitedDrops[inst] = true
+                        Util.SafeMoveTo(CFrame.new(at + Vector3.new(0, 2.5, 0)))
+                        task.wait(0.35)
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
+-- ==============================================================================
+-- SHIPWRIGHT & CHEF SUPPORT (RepairHammer, RepairSwing Perfect & ChefPlatter)
+-- ==============================================================================
+local Support = {}
+
+local REPAIR_MODES = {
+    "Auto (Minigame Perfect)",
+    "Solo Minigame (Perfect)",
+    "Default (Rapido)",
+}
+
+local REPAIR_TARGET_MODES = {
+    "Mi Barco",
+    "Barco Aliado Cercano",
+}
+
+local WOODEN_PLANK_ITEM_ID = 556 -- Verified in IdMap.GeneratedSource & ItemConfig.Generated.Configs
+
+function Support.GetSubclassController()
+    return Util.SafeRequire("SubclassController", function()
+        return require(ReplicatedStorage.Controllers.SubclassController)
+    end)
+end
+
+function Support.GetSubclassDefs()
+    return Util.SafeRequire("SubclassDefs", function()
+        return require(ReplicatedStorage.Definitions.Subclass)
+    end)
+end
+
+function Support.GetSubclassProgress()
+    return Util.SafeRequire("SubclassProgress", function()
+        return require(ReplicatedStorage.Modules.Data.Subclasses.Progress)
+    end)
+end
+
+function Support.GetRepairSwingModule()
+    return Util.SafeRequire("RepairSwing", function()
+        return require(ReplicatedStorage.Modules.Data.Subclasses.RepairSwing)
+    end)
+end
+
+function Support.GetRepairShipController()
+    return Util.SafeRequire("RepairShipController", function()
+        return require(ReplicatedStorage.Controllers.UI.RepairShip)
+    end)
+end
+
+function Support.GetInsideShipCheck()
+    return Util.SafeRequire("IsPointInsideShipBounds", function()
+        return require(ReplicatedStorage:WaitForChild("IsPointInsideShipBounds", 3))
+    end)
+end
+
+function Support.GetItemReplicationService()
+    return Util.SafeRequire("ItemReplicationService", function()
+        return require(ReplicatedStorage.ItemReplicationService)
+    end)
+end
+
+function Support.GetItemKeys()
+    return Util.SafeRequire("ItemReplicationKEYS", function()
+        return require(ReplicatedStorage.ItemReplicationService.KEYS)
+    end)
+end
+
+function Support.GetPlankCount()
+    local irs = Support.GetItemReplicationService()
+    if not irs or irs.IsInitialized ~= true or irs.IS_CLIENT ~= true then
+        return nil
+    end
+    local keys = irs.KEYS or Support.GetItemKeys()
+    local qtyKey = keys and keys.QUANTITY
+    if qtyKey == nil then
+        return nil
+    end
+    local ok, qty = pcall(function()
+        return irs:ReadItem(qtyKey, WOODEN_PLANK_ITEM_ID, nil)
+    end)
+    if ok then
+        local count = math.max(0, math.floor(tonumber(qty) or 0))
+        State.RepairStats.planks = count
+        return count
+    end
+    return nil
+end
+
+function Support.GetShipwrightProfile()
+    local info = {
+        equipped = nil,
+        isShipwright = false,
+        level = nil,
+        exp = nil,
+        expNext = nil,
+        nextMilestone = "MAX",
+        hpPerPlank = nil,
+        maxHpPerPlank = 0,
+        breakChance = nil,
+        ignoreStun = false,
+        branches = {},
+        branchesText = "N/A",
+    }
+    local sc = Support.GetSubclassController()
+    if not sc or type(sc.GetSubclassData) ~= "function" then
+        return info
+    end
+    local ok, data = pcall(function() return sc:GetSubclassData() end)
+    if not ok or type(data) ~= "table" then
+        return info
+    end
+    info.equipped = data.Equipped
+    info.isShipwright = (data.Equipped == "Shipwright")
+    State.RepairStats.subclass = (data.Equipped and data.Equipped ~= "") and data.Equipped or "Ninguna"
+
+    local rec = type(data.Subclasses) == "table" and data.Subclasses.Shipwright or nil
+    if type(rec) == "table" then
+        info.level = tonumber(rec.Level)
+        info.exp = tonumber(rec.Experience) or 0
+        if info.level then
+            if info.level < 5 then
+                info.nextMilestone = "Lv5 Plank Scavenger"
+            elseif info.level < 12 then
+                info.nextMilestone = "Lv12 Blueprint Spec."
+            elseif info.level < 18 then
+                info.nextMilestone = "Lv18 Hull Mechanic"
+            elseif info.level < 25 then
+                info.nextMilestone = "Lv25 Heavy Hammer"
+            else
+                info.nextMilestone = "MAX (Lv25)"
+            end
+        end
+        local defs = Support.GetSubclassDefs()
+        local prog = Support.GetSubclassProgress()
+        if defs and prog and type(defs.findSubclass) == "function" and type(prog.resolve) == "function" then
+            local okRes, resolved, expNext = pcall(function()
+                local swDef = defs.findSubclass("Shipwright")
+                if not swDef then return nil, nil end
+                local en = (type(prog.expToNext) == "function") and prog.expToNext(swDef, rec) or nil
+                return prog.resolve(swDef, rec), en
+            end)
+            if okRes then
+                if type(expNext) == "number" then
+                    info.expNext = expNext
+                end
+                if type(resolved) == "table" then
+                    if resolved.WoodPlankRepairHP then
+                        info.hpPerPlank = tonumber(resolved.WoodPlankRepairHP.Value)
+                    end
+                    if resolved.WoodPlankRepairMaxHP then
+                        info.maxHpPerPlank = tonumber(resolved.WoodPlankRepairMaxHP.Value) or 0
+                    end
+                    if resolved.WoodPlankBreakChance then
+                        info.breakChance = tonumber(resolved.WoodPlankBreakChance.Value)
+                    end
+                    if resolved.IgnoreStun and resolved.IgnoreStun.Value == true then
+                        info.ignoreStun = true
+                    end
+                end
+            end
+        end
+        if not info.expNext and info.level and info.level < 25 then
+            -- Fallback to exact ReplicatedStorage.EXPFunction formula (docId: 1828)
+            info.expNext = math.ceil(2 * (info.level ^ 2.3) + 30) + 54
+        end
+        if type(rec.Branches) == "table" then
+            local parts = {}
+            for addr, br in pairs(rec.Branches) do
+                if type(br) == "table" and (tonumber(br.Rank) or 0) >= 1 then
+                    local segs = string.split(tostring(addr), "/")
+                    local short = segs[#segs] or tostring(addr)
+                    table.insert(parts, short .. " R" .. tostring(br.Rank))
+                end
+            end
+            table.sort(parts)
+            if #parts > 0 then
+                info.branches = parts
+                info.branchesText = table.concat(parts, ", ")
+            end
+        end
+    end
+
+    State.RepairStats.level = info.level
+    State.RepairStats.exp = info.exp
+    State.RepairStats.expNext = info.expNext
+    State.RepairStats.nextMilestone = info.nextMilestone
+    State.RepairStats.hpPerPlank = info.hpPerPlank
+    State.RepairStats.maxHpPerPlank = info.maxHpPerPlank
+    State.RepairStats.ignoreStun = info.ignoreStun
+    State.RepairStats.branches = info.branchesText
+    return info
+end
+
+function Support.IsCharacterStunned(char)
+    if not char then return false end
+    local stunVal = char:FindFirstChild("Stun")
+    if stunVal and stunVal:IsA("ValueBase") and (tonumber(stunVal.Value) or 0) > 0 then
+        return true
+    end
+    local busyVal = char:FindFirstChild("Busy")
+    if busyVal and busyVal:IsA("ValueBase") and busyVal.Value == true then
+        return true
+    end
+    return false
+end
+
+function Support.GetBoatHealthExtended(boat)
+    local hp, maxHp = Boat.GetHealth(boat)
+    local origMax = (boat and tonumber(boat:GetAttribute("OriginalMaxHealth"))) or maxHp
+    if origMax < maxHp then origMax = maxHp end
+    local lockedHp = math.max(0, origMax - maxHp)
+    return hp, maxHp, origMax, lockedHp
+end
+
+function Support.GetTargetBoatForRepair()
+    local own = Boat.FindOwnBoat()
+    if Config.RepairTargetMode ~= "Barco Aliado Cercano" then
+        return own
+    end
+    local _, hrp = Util.GetCharacter()
+    local myPos = hrp and hrp.Position or Vector3.zero
+    if own then
+        local hp, maxHp, origMax = Support.GetBoatHealthExtended(own)
+        local refMax = Config.RepairOriginalMaxHP and origMax or maxHp
+        if refMax > 0 and hp > 0 and (hp < refMax or (Config.RepairOriginalMaxHP and maxHp < origMax)) then
+            return own
+        end
+    end
+    local boatsFolder = workspace:FindFirstChild("Boats")
+    if not boatsFolder then return own end
+    local best, bestDist = nil, 180
+    for _, model in ipairs(boatsFolder:GetChildren()) do
+        if model:IsA("Model") and not Boat.IsNpcShip(model) then
+            local hp, maxHp, origMax = Support.GetBoatHealthExtended(model)
+            local refMax = Config.RepairOriginalMaxHP and origMax or maxHp
+            if refMax > 0 and hp > 0 and (hp < refMax or (Config.RepairOriginalMaxHP and maxHp < origMax)) then
+                local pos = Util.GetModelPivotPos(model)
+                if pos then
+                    local d = (pos - myPos).Magnitude
+                    if d < bestDist then
+                        best = model
+                        bestDist = d
+                    end
+                end
+            end
+        end
+    end
+    return best or own
+end
+
+function Support.UpdateMiniGameText(hammerInst, modeLabel)
+    if not hammerInst then
+        State.RepairStats.mgText = modeLabel or "N/A"
+        return
+    end
+    local mgProg = tonumber(hammerInst:GetAttribute("MiniGameProgress"))
+    local mgGoal = tonumber(hammerInst:GetAttribute("MiniGameGoal"))
+    local mgHp = tonumber(hammerInst:GetAttribute("MiniGameHP"))
+    if mgProg and mgGoal then
+        State.RepairStats.mgText = string.format("%d/%d (+%d HP)", mgProg, mgGoal, mgHp or 0)
+    else
+        State.RepairStats.mgText = modeLabel or (hammerInst:GetAttribute("MiniGameEnabled") and "Activo" or "Normal")
+    end
+end
+
+function Support.DisconnectHammerNet()
+    if State.RepairNetConn then
+        pcall(function() State.RepairNetConn:Disconnect() end)
+        State.RepairNetConn = nil
+    end
+    if type(State.RepairAttrConns) == "table" then
+        for _, c in ipairs(State.RepairAttrConns) do
+            pcall(function() c:Disconnect() end)
+        end
+        table.clear(State.RepairAttrConns)
+    else
+        State.RepairAttrConns = {}
+    end
+    State.RepairHammerRef = nil
+    State.RepairGoalCache = nil
+    State.RepairIsRepairing = false
+    State.RepairFrozen = false
+end
+
+function Support.AttachHammerNet(hammerInst)
+    if State.RepairHammerRef == hammerInst and State.RepairNetConn then
+        return
+    end
+    Support.DisconnectHammerNet()
+    State.RepairHammerRef = hammerInst
+    if not hammerInst then return end
+
+    State.RepairIsRepairing = hammerInst:GetAttribute("Repairing") == true
+    local initGoal = hammerInst:GetAttribute("MiniGameGoalPosition")
+    if type(initGoal) == "number" then
+        State.RepairGoalCache = initGoal
+    end
+
+    local netEv = hammerInst:FindFirstChild("Network")
+    if netEv and netEv:IsA("RemoteEvent") then
+        State.RepairNetConn = netEv.OnClientEvent:Connect(function(payload)
+            if type(payload) ~= "table" then return end
+            if payload.Grade then
+                local g = tostring(payload.Grade)
+                State.RepairStats.lastGrade = g
+                if type(payload.Fill) == "number" then
+                    State.RepairStats.lastFill = payload.Fill
+                end
+                if type(payload.Tag) == "string" then
+                    State.RepairStats.lastTag = payload.Tag
+                end
+                if g == "Perfect" then
+                    State.RepairStats.perfect = State.RepairStats.perfect + 1
+                elseif g == "Regular" then
+                    State.RepairStats.regular = State.RepairStats.regular + 1
+                elseif g == "Fail" then
+                    State.RepairStats.fail = State.RepairStats.fail + 1
+                end
+            elseif payload.Freeze == 1 then
+                State.RepairFrozen = true
+            elseif payload.Freeze == 0 then
+                State.RepairFrozen = false
+                State.RepairFreezeReleased = true
+            end
+        end)
+    end
+
+    -- Mirror RepairHammer's attribute signals so chained swings never desync
+    pcall(function()
+        table.insert(State.RepairAttrConns, hammerInst:GetAttributeChangedSignal("Restart"):Connect(function()
+            State.RepairRestartSeq = (State.RepairRestartSeq or 0) + 1
+        end))
+        table.insert(State.RepairAttrConns, hammerInst:GetAttributeChangedSignal("MiniGameGoalPosition"):Connect(function()
+            local g = hammerInst:GetAttribute("MiniGameGoalPosition")
+            if type(g) == "number" then
+                State.RepairGoalCache = g
+            end
+        end))
+        table.insert(State.RepairAttrConns, hammerInst:GetAttributeChangedSignal("Repairing"):Connect(function()
+            State.RepairIsRepairing = hammerInst:GetAttribute("Repairing") == true
+        end))
+        table.insert(State.RepairAttrConns, hammerInst:GetAttributeChangedSignal("Update"):Connect(function()
+            Support.UpdateMiniGameText(hammerInst, nil)
+        end))
+    end)
+end
+
+function Support.FindHammerInstance()
+    local char = LocalPlayer.Character
+    if char then
+        local direct = char:FindFirstChild("_RepairHammer")
+        if direct and direct:GetAttribute("OwnerId") == LocalPlayer.UserId then
+            return direct
+        end
+    end
+    for _, inst in ipairs(CollectionService:GetTagged("RepairHammer")) do
+        if inst:GetAttribute("OwnerId") == LocalPlayer.UserId then
+            return inst
+        end
+    end
+    return nil
+end
+
+function Support.WarnOnce(msg)
+    if os.clock() - (State.RepairLastWarn or 0) >= 12 then
+        State.RepairLastWarn = os.clock()
+        Util.Notify("Shipwright", msg, 4)
+    end
+end
+
+function Support.EnsureOnBoatDeck(boat, hrp, hum, markerWorldPos, waitForModePoll)
+    if not boat or not hrp or not hum then return false end
+    local insideFn = Support.GetInsideShipCheck()
+
+    local function isInside(pos)
+        if not insideFn then
+            local p = Util.GetModelPivotPos(boat)
+            return p ~= nil and (pos - p).Magnitude <= 55
+        end
+        local ok, inside = pcall(insideFn, pos, boat)
+        return ok and inside == true
+    end
+
+    -- Dismount before swinging hammer (LocalSeat/RepairHammer closes hammer if seated/leaving)
+    if Boat.GetDrivenBoat() or hum.Sit then
+        pcall(function() hum.Jump = false end)
+        Boat.Dismount()
+        task.wait(0.25)
+    end
+
+    -- Prefer minigame marker spot on deck if provided and inside ship bounds
+    if markerWorldPos then
+        local mTarget = markerWorldPos + Vector3.new(0, 3.0, 0)
+        if isInside(mTarget) then
+            local moved = false
+            if (hrp.Position - markerWorldPos).Magnitude > 4.5 then
+                pcall(function() hum.Jump = false end)
+                Util.SafeMoveTo(CFrame.new(mTarget))
+                moved = true
+            end
+            -- RepairHammer polls marker distance every 0.2s in RenderSteppedUpdate
+            if moved or waitForModePoll then
+                local rsCtrl = Support.GetRepairShipController()
+                local waitStart = os.clock()
+                local minWait = moved and 0.24 or 0.05
+                local maxWait = waitForModePoll and 0.45 or 0.25
+                while Util.IsAlive() and (os.clock() - waitStart) < maxWait do
+                    if (os.clock() - waitStart) >= minWait then
+                        if not waitForModePoll or not rsCtrl or rsCtrl.mode == "Minigame" then
+                            break
+                        end
+                    end
+                    task.wait(0.03)
+                end
+            end
+            return true
+        end
+    end
+
+    if isInside(hrp.Position) then
+        return true
+    end
+
+    -- Fallback: move onto deck near helm or pivot
+    local helm = Boat.GetHelm(boat)
+    local deckPos = (helm and (helm.Position + Vector3.new(0, 4.5, 0))) or (boat:GetPivot() * CFrame.new(0, 5.5, 0)).Position
+    pcall(function() hum.Jump = false end)
+    Util.SafeMoveTo(CFrame.new(deckPos))
+    task.wait(0.24)
+    return isInside(hrp.Position)
+end
+
+function Support.EnsureHammerOut(boat, profile)
+    local existing = Support.FindHammerInstance()
+    if existing then
+        local boatObj = existing:FindFirstChild("Boat")
+        if boat and boatObj and boatObj:IsA("ObjectValue") and boatObj.Value ~= nil and boatObj.Value ~= boat then
+            -- Hammer is bound to another boat (e.g. switched Own <-> Allied): cleanup and re-summon
+            local cleanup = existing:FindFirstChild("Cleanup")
+            if cleanup and cleanup:IsA("RemoteEvent") then
+                pcall(function() cleanup:FireServer() end)
+            end
+            Support.DisconnectHammerNet()
+            task.wait(0.18)
+        else
+            Support.AttachHammerNet(existing)
+            return existing
+        end
+    end
+
+    -- Verify Shipwright subclass (warn clearly if not equipped)
+    profile = profile or Support.GetShipwrightProfile()
+    if profile.equipped and profile.equipped ~= "" and profile.equipped ~= "Shipwright" then
+        State.RepairStats.status = "Equipa Shipwright"
+        Support.WarnOnce("Tu subclase equipada es '" .. tostring(profile.equipped) .. "'. Equipa Shipwright para reparar.")
+        return nil
+    end
+
+    -- Verified Update 31 summon protocol from Controllers.UI.SubclassTool (docId: 1440)
+    local sc = Support.GetSubclassController()
+    local okReq = false
+    if sc and type(sc.UseSubclass) == "function" then
+        local ok, res = pcall(function() return sc:UseSubclass({ Action = "RequestHammer" }) end)
+        okReq = ok and res == true
+    end
+    if not okReq then
+        local subRF = Util.GetRemoteFunction("SubclassAction")
+        if subRF then
+            local ok, res = pcall(function() return subRF:InvokeServer("RequestHammer", nil) end)
+            okReq = ok and res == true
+        end
+    end
+
+    if not okReq then
+        State.RepairStats.status = "Sin martillo/cooldown"
+        return nil
+    end
+
+    local waitStart = os.clock()
+    while Util.IsAlive() and (os.clock() - waitStart) < 1.6 do
+        local h = Support.FindHammerInstance()
+        if h then
+            Support.AttachHammerNet(h)
+            task.wait(0.10)
+            return h
+        end
+        task.wait(0.08)
+    end
+    return nil
+end
+
+function Support.StopRepair(sendCleanup)
+    local h = State.RepairHammerRef or Support.FindHammerInstance()
+    if sendCleanup and h and h.Parent then
+        local cleanup = h:FindFirstChild("Cleanup")
+        if cleanup and cleanup:IsA("RemoteEvent") then
+            pcall(function() cleanup:FireServer() end)
+        end
+    end
+    Support.DisconnectHammerNet()
+    State.ActiveRepair = false
+    State.ManualRepair = false
+    State.RepairFreezeReleased = false
+    State.RepairNoProgressSwings = 0
+    State.RepairStats.mode = "Idle"
+    if State.RepairStats.status == "Reparando..." then
+        State.RepairStats.status = "En espera"
+    end
+end
+
+function Support.ComputeNextPerfectElapsed(elapsed, speed, goal, maxSafeLate)
+    -- Matches RepairSwing.fill(t, speed) triangle wave (period = 2 * speed)
+    -- Note: GOAL_RANGE is [0.3, 1.0]; at goal=1.0 both peaks coincide cleanly
+    local period = 2 * speed
+    if period <= 0.01 then return elapsed end
+    local late = maxSafeLate or 0.02
+    local cycle = math.floor(math.max(elapsed, 0) / period) * period
+    local candidates = {
+        cycle + goal * speed,
+        cycle + (2 - goal) * speed,
+        cycle + period + goal * speed,
+        cycle + period + (2 - goal) * speed,
+    }
+    for _, t in ipairs(candidates) do
+        if t >= elapsed - late then
+            return t
+        end
+    end
+    return cycle + period + goal * speed
+end
+
+function Support.PerformSingleSwing(hammerInst, boat, hrp, hum, profile)
+    local m1Down = hammerInst:FindFirstChild("M1Down")
+    local m1Up = hammerInst:FindFirstChild("M1UP")
+    if not m1Down or not m1Up then return false, "no_remotes" end
+
+    -- Pause cleanly if stunned/busy without Heavy Hammer (IgnoreStun)
+    if (not profile or not profile.ignoreStun) and Support.IsCharacterStunned(LocalPlayer.Character) then
+        State.RepairStats.status = "Stuneado (sin Heavy Hammer)"
+        task.wait(0.15)
+        return false, "stunned"
+    end
+
+    local miniCapable = hammerInst:GetAttribute("MiniGameCanBeEnabled") == true
+    local miniEnabled = hammerInst:GetAttribute("MiniGameEnabled") == true
+    local markerObj = hammerInst:FindFirstChild("Marker")
+    local markerAtt = markerObj and markerObj.Value
+    local hasValidMarker = (markerAtt ~= nil and markerAtt:IsA("Attachment"))
+
+    local wantMinigame = false
+    if Config.RepairMode == "Solo Minigame (Perfect)" then
+        if not (miniCapable and miniEnabled and hasValidMarker) then
+            State.RepairStats.mode = "Espera"
+            State.RepairStats.mgText = "Esperando marca"
+            State.RepairStats.status = "Esperando Minigame..."
+            task.wait(0.2)
+            return false, "wait_minigame"
+        end
+        wantMinigame = true
+    elseif Config.RepairMode == "Auto (Minigame Perfect)" then
+        wantMinigame = miniCapable and miniEnabled and hasValidMarker
+    else
+        wantMinigame = false
+    end
+
+    local markerPos = wantMinigame and markerAtt.WorldPosition or nil
+    if not Support.EnsureOnBoatDeck(boat, hrp, hum, markerPos, wantMinigame) then
+        State.RepairStats.status = "Fuera del barco"
+        return false, "outside"
+    end
+
+    -- Re-read live marker position after moving (waves rock ServerSim boats)
+    local mode = "Default"
+    if wantMinigame and markerAtt and markerAtt.Parent then
+        local liveMarkerPos = markerAtt.WorldPosition
+        local radius = tonumber(hammerInst:GetAttribute("MiniGameRadius")) or 6
+        local reach = radius * 0.5 + (hrp.Size.Y * 1.1 + hum.HipHeight)
+        if (liveMarkerPos - hrp.Position).Magnitude <= reach then
+            mode = "Minigame"
+        elseif Config.RepairMode == "Solo Minigame (Perfect)" then
+            State.RepairStats.status = "Acercandose a marca..."
+            task.wait(0.1)
+            return false, "wait_minigame"
+        end
+    elseif Config.RepairMode == "Solo Minigame (Perfect)" then
+        task.wait(0.1)
+        return false, "wait_minigame"
+    end
+
+    State.RepairStats.mode = mode
+    Support.UpdateMiniGameText(hammerInst, (mode == "Minigame") and "Activo" or "Normal")
+
+    -- Wait official MinSwingTime before firing M1Down (RepairHammer line 165)
+    local minSwing = math.clamp(tonumber(hammerInst:GetAttribute("MinSwingTime")) or 0.12, 0.05, 1.0)
+    task.wait(minSwing)
+    if not Util.IsAlive() or (not Config.AutoRepairBoat and not State.ManualRepair) then
+        return false, "stopped"
+    end
+    if not hammerInst.Parent then
+        return false, "despawned"
+    end
+    if (not profile or not profile.ignoreStun) and Support.IsCharacterStunned(LocalPlayer.Character) then
+        State.RepairStats.status = "Stuneado (sin Heavy Hammer)"
+        return false, "stunned"
+    end
+
+    -- Avoid accidental jump triggering PlayerJumpAttempted -> premature M1Up
+    pcall(function() hum.Jump = false end)
+
+    local prevSwingStart = tonumber(hammerInst:GetAttribute("SwingStart")) or 0
+    local prevRestartSeq = State.RepairRestartSeq or 0
+    State.RepairFreezeReleased = false
+    pcall(function() m1Down:FireServer(mode) end)
+
+    local rsMod = Support.GetRepairSwingModule()
+    local serverLag = (rsMod and tonumber(rsMod.LAG_ALLOWANCE)) or 0.12
+    local lagAllow = math.clamp(serverLag - 0.01, 0.04, 0.15)
+
+    local t0 = os.clock()
+    if mode == "Minigame" then
+        -- Wait for fresh SwingStart attribute OR Restart signal from server
+        local swingStart = prevSwingStart
+        while Util.IsAlive() and (os.clock() - t0) < 0.75 do
+            local cur = tonumber(hammerInst:GetAttribute("SwingStart")) or 0
+            local restarted = (State.RepairRestartSeq or 0) ~= prevRestartSeq
+            if (cur > 0 and cur ~= prevSwingStart) or restarted then
+                swingStart = (cur > 0) and cur or workspace:GetServerTimeNow()
+                break
+            end
+            if not hammerInst.Parent or State.RepairFreezeReleased then break end
+            RunService.Heartbeat:Wait()
+        end
+        if swingStart <= 0 then
+            swingStart = workspace:GetServerTimeNow()
+        end
+
+        local defaultSpeed = (rsMod and tonumber(rsMod.SPEED)) or 0.8
+        local speed = math.max(tonumber(hammerInst:GetAttribute("MiniGameSpeed")) or defaultSpeed, 0.15)
+        local maxWait = math.max(speed * 4.0, 3.2)
+        local waitStart = os.clock()
+        local sent = false
+        local lastGoal = 0.6
+
+        while Util.IsAlive() and (Config.AutoRepairBoat or State.ManualRepair) and hammerInst.Parent and (os.clock() - waitStart) < maxWait do
+            if State.RepairFreezeReleased then break end
+            local rawGoal = State.RepairGoalCache
+            if type(rawGoal) ~= "number" then
+                rawGoal = tonumber(hammerInst:GetAttribute("MiniGameGoalPosition"))
+            end
+            -- GOAL_RANGE in RepairSwing is [0.3, 1.0]; do NOT cap at 0.99
+            local goal = math.clamp(rawGoal or (rsMod and tonumber(rsMod.GOAL_START)) or 0.6, 0.05, 1.0)
+            lastGoal = goal
+            speed = math.max(tonumber(hammerInst:GetAttribute("MiniGameSpeed")) or speed, 0.15)
+
+            -- Latency compensation targeting serverArrival ~= tPerfect + 0.03s (center of [tPerfect, tPerfect + 0.12])
+            local okPing, rtt = pcall(function() return LocalPlayer:GetNetworkPing() end)
+            local oneWay = (okPing and type(rtt) == "number") and math.clamp(rtt * 0.5, 0, 0.15) or 0.04
+            local lead = math.clamp(oneWay - 0.03, 0, 0.075)
+            local maxSafeLate = math.max(0.0, serverLag - 0.015 - oneWay)
+
+            local elapsed = workspace:GetServerTimeNow() - swingStart
+            local tPerfect = Support.ComputeNextPerfectElapsed(elapsed, speed, goal, maxSafeLate)
+            local predictedArrival = elapsed + oneWay
+
+            -- Only send when packet is guaranteed to land inside server [tPerfect, tPerfect + LAG_ALLOWANCE]
+            -- Otherwise skip this peak and nail the next bounce cleanly!
+            if elapsed >= (tPerfect - lead) and predictedArrival >= (tPerfect - 0.004) and predictedArrival <= (tPerfect + serverLag - 0.015) then
+                State.RepairStats.lastPingMs = math.floor(oneWay * 2000 + 0.5)
+                if rsMod and type(rsMod.fill) == "function" then
+                    State.RepairStats.lastErrFill = math.abs(rsMod.fill(tPerfect, speed) - goal)
+                else
+                    State.RepairStats.lastErrFill = 0
+                end
+                pcall(function() m1Up:FireServer(tPerfect) end)
+                sent = true
+                break
+            end
+            RunService.RenderStepped:Wait()
+        end
+        if not sent and hammerInst.Parent then
+            local elapsed = workspace:GetServerTimeNow() - swingStart
+            local bestT = Support.ComputeNextPerfectElapsed(elapsed, speed, lastGoal, lagAllow)
+            local safeSend = math.clamp(bestT, math.max(0, elapsed - lagAllow), elapsed)
+            pcall(function() m1Up:FireServer(safeSend) end)
+        end
+    else
+        local waitTime = math.clamp(tonumber(hammerInst:GetAttribute("RepairSpeed")) or 0.9, 0.2, 3.0)
+        local endAt = os.clock() + waitTime
+        while Util.IsAlive() and (Config.AutoRepairBoat or State.ManualRepair) and hammerInst.Parent and os.clock() < endAt do
+            if State.RepairFreezeReleased then break end
+            task.wait(0.05)
+        end
+        if hammerInst.Parent then
+            pcall(function() m1Up:FireServer() end)
+        end
+    end
+
+    -- Wait briefly for server Freeze==0 release so next swing doesn't overlap
+    local relStart = os.clock()
+    while Util.IsAlive() and hammerInst.Parent and not State.RepairFreezeReleased and (os.clock() - relStart) < 0.7 do
+        if not State.RepairIsRepairing and hammerInst:GetAttribute("Repairing") == false then
+            break
+        end
+        task.wait(0.03)
+    end
+    task.wait(0.06)
+    return true, "swung"
+end
+
+function Support.StepRepair()
+    if not Config.AutoRepairBoat and not State.ManualRepair then
+        if State.ActiveRepair then
+            Support.StopRepair(true)
+        end
+        return false
+    end
+
+    -- Always keep Shipwright profile & exact Wooden Plank count fresh
+    local profile = Support.GetShipwrightProfile()
+    local planks = Support.GetPlankCount()
+    if planks ~= nil and planks > 0 then
+        State.RepairNoPlankUntil = 0
+    end
+    if planks ~= nil and planks <= 0 then
+        State.RepairStats.status = "Sin Wooden Planks (0)"
+        State.RepairNoPlankUntil = os.clock() + 10
+        if Config.AutoRefillPlanks and profile.isShipwright then
+            local tf = Support.EnsureTreeFarm()
+            if tf and type(tf.IsRunning) == "function" and not tf.IsRunning() then
+                State.RepairStats.status = "Refarming Planks (TreeFarm)"
+                pcall(tf.Start, "WoodenPlank")
+            end
+        else
+            Support.WarnOnce("No tienes Wooden Planks (0/99). Rompe arboles o activa Tree Farm.")
+        end
+        if State.ActiveRepair or State.ManualRepair then
+            Support.StopRepair(true)
+        end
+        return false
+    end
+
+    if os.clock() < (State.RepairNoPlankUntil or 0) then
+        if not State.ManualRepair then
+            State.ActiveRepair = false
+            return false
+        end
+    end
+
+    local boat = Support.GetTargetBoatForRepair()
+    if not boat then
+        State.RepairStats.targetName = "Ninguno"
+        State.RepairStats.hpText = "0 / 0"
+        State.RepairStats.lockedHp = 0
+        if State.ActiveRepair then Support.StopRepair(true) end
+        return false
+    end
+
+    local hp, maxHp, origMax, lockedHp = Support.GetBoatHealthExtended(boat)
+    local refMax = Config.RepairOriginalMaxHP and origMax or maxHp
+    local pct = (refMax > 0) and (hp / refMax) * 100 or 100
+    State.RepairStats.targetName = boat.Name
+    State.RepairStats.lockedHp = lockedHp
+    if lockedHp > 0 then
+        State.RepairStats.hpText = string.format("%d / %d (Orig %d | Lock %d | %d%%)", math.floor(hp), math.floor(maxHp), math.floor(origMax), math.floor(lockedHp), math.floor(pct))
+    else
+        State.RepairStats.hpText = string.format("%d / %d (%d%%)", math.floor(hp), math.floor(maxHp), math.floor(pct))
+    end
+
+    local startThresh = State.ManualRepair and 100 or Config.RepairThreshold
+    local stopThresh = State.ManualRepair and 99.9 or math.max(Config.RepairStopAt, Config.RepairThreshold)
+    local needsMaxOnly = Config.RepairOriginalMaxHP and hp >= maxHp and lockedHp > 0
+
+    -- Guard Hull Mechanic requirement when only locked MaxHP remains
+    if needsMaxOnly then
+        if (profile.maxHpPerPlank or 0) <= 0 then
+            State.RepairStats.status = "Max actual (sin Hull Mechanic)"
+            if State.ActiveRepair or State.ManualRepair then
+                Support.StopRepair(true)
+            end
+            return false
+        elseif Config.RepairMode == "Default (Rapido)" then
+            State.RepairStats.status = "Usa Minigame para MaxHP"
+            Support.WarnOnce("Hull Mechanic solo recupera MaxHP en modo Minigame.")
+            if State.ActiveRepair or State.ManualRepair then
+                Support.StopRepair(true)
+            end
+            return false
+        end
+    end
+
+    -- Hysteresis: enter repair below startThresh, exit at stopThresh
+    if not State.ActiveRepair then
+        if refMax <= 0 or hp <= 0 or (pct >= startThresh and not needsMaxOnly) then
+            State.RepairStats.status = "HP suficiente"
+            return false
+        end
+        State.ActiveRepair = true
+        State.RepairNoProgressSwings = 0
+    elseif refMax <= 0 or hp <= 0 or (pct >= stopThresh and not needsMaxOnly) then
+        State.RepairStats.status = "Reparado (" .. tostring(math.floor(pct)) .. "%)"
+        Support.StopRepair(true)
+        return false
+    end
+
+    local char, hrp, hum = Util.GetCharacter()
+    if not char or not hrp or not hum then return false end
+
+    State.RepairStats.status = "Reparando..."
+    State.SailThrottle = 0
+    State.SailSteer = 0
+    Boat.SetBoost(false)
+
+    -- Make sure player is on deck BEFORE summoning hammer
+    if not Support.EnsureOnBoatDeck(boat, hrp, hum, nil, false) then
+        State.RepairStats.status = "Acercandose al barco"
+        return true
+    end
+
+    local hammerInst = Support.EnsureHammerOut(boat, profile)
+    if not hammerInst then
+        if State.ManualRepair then
+            State.ManualRepair = false
+            State.ActiveRepair = false
+        end
+        return true
+    end
+
+    local hpBefore, maxHpBefore = hp, maxHp
+    State.LastRepairTick = os.clock()
+    local swung, reason = Support.PerformSingleSwing(hammerInst, boat, hrp, hum, profile)
+
+    -- Stall safeguard: check BOTH HP and MaxHP so Hull Mechanic MaxHP repairs count as progress
+    if swung then
+        local hpAfter, maxHpAfter = Support.GetBoatHealthExtended(boat)
+        if hpAfter <= hpBefore and maxHpAfter <= maxHpBefore then
+            State.RepairNoProgressSwings = (State.RepairNoProgressSwings or 0) + 1
+            if State.RepairNoProgressSwings >= 4 then
+                State.RepairNoPlankUntil = os.clock() + 15
+                State.RepairStats.status = "Sin progreso (Planks?)"
+                Support.WarnOnce("Sin aumento de HP ni MaxHP tras 4 golpes. Revisa Wooden Planks o Hull Mechanic.")
+                Support.StopRepair(true)
+                return false
+            end
+        else
+            State.RepairNoProgressSwings = 0
+        end
+    elseif reason ~= "wait_minigame" and reason ~= "stunned" then
+        task.wait(0.1)
+    end
+
+    return true
+end
+
+function Support.EnsureTreeFarm()
+    if Polar.TreeFarm and type(Polar.TreeFarm.Start) == "function" then
+        return Polar.TreeFarm
+    end
+    if getgenv().PolarTreeFarm and type(getgenv().PolarTreeFarm.Start) == "function" then
+        Polar.TreeFarm = getgenv().PolarTreeFarm
+        return Polar.TreeFarm
+    end
+    if type(getgenv().PolarLoadScript) == "function" then
+        pcall(getgenv().PolarLoadScript, "polar_tree_farm.lua")
+    elseif readfile then
+        for _, p in ipairs({ "polar_tree_farm.lua", "polarhub_repo/polar_tree_farm.lua" }) do
+            local okRead, src = pcall(readfile, p)
+            if okRead and type(src) == "string" and #src > 100 then
+                local fn = loadstring(src)
+                if fn then pcall(fn) end
+                break
+            end
+        end
+    end
+    return Polar.TreeFarm or getgenv().PolarTreeFarm
+end
+
+function Support.BuildCampfire()
+    local planks = Support.GetPlankCount()
+    if planks ~= nil and planks <= 0 then
+        Util.Notify("Campfire", "Necesitas al menos 1 Wooden Plank (0/99).", 4)
+        return false
+    end
+    local useRF = Util.GetRemoteFunction("UseMaterial")
+    if not useRF then
+        Util.Notify("Campfire", "Remoto UseMaterial no disponible.", 3)
+        return false
+    end
+    -- Verified in Controllers.UI.Inventory.RemoteUtil (docId: 1384 line 623) & MaterialActions
+    local ok, res = pcall(function()
+        return useRF:InvokeServer("Wooden Plank", "Build Campfire")
+    end)
+    if ok then
+        Util.Notify("Campfire", "Fogata solicitada (" .. tostring(res) .. ").", 3)
+        return true
+    end
+    Util.Notify("Campfire", "No se pudo construir la fogata.", 3)
+    return false
+end
+
+function Support.TryFirePerfectNow(rsCtrl, hammerInst, swingStart, forceAllowSkip)
+    if not rsCtrl or not hammerInst or not hammerInst.Parent then return false, "invalid" end
+    if type(swingStart) ~= "number" or swingStart <= 0 then return false, "no_start" end
+    local m1Up = hammerInst:FindFirstChild("M1UP")
+    if not m1Up or not m1Up:IsA("RemoteEvent") then return false, "no_remote" end
+
+    local rsMod = Support.GetRepairSwingModule()
+    local serverLag = (rsMod and tonumber(rsMod.LAG_ALLOWANCE)) or 0.12
+    local defaultSpeed = (rsMod and tonumber(rsMod.SPEED)) or 0.8
+    local speed = math.max(tonumber(hammerInst:GetAttribute("MiniGameSpeed")) or defaultSpeed, 0.15)
+    local rawGoal = State.RepairGoalCache
+    if type(rawGoal) ~= "number" then
+        rawGoal = tonumber(hammerInst:GetAttribute("MiniGameGoalPosition"))
+    end
+    local goal = math.clamp(rawGoal or (rsMod and tonumber(rsMod.GOAL_START)) or 0.6, 0.05, 1.0)
+
+    local okPing, rtt = pcall(function() return LocalPlayer:GetNetworkPing() end)
+    local oneWay = (okPing and type(rtt) == "number") and math.clamp(rtt * 0.5, 0, 0.15) or 0.04
+    local lead = math.clamp(oneWay - 0.03, 0, 0.075)
+    local maxSafeLate = math.max(0.0, serverLag - 0.015 - oneWay)
+    local elapsed = workspace:GetServerTimeNow() - swingStart
+    local tPerfect = Support.ComputeNextPerfectElapsed(elapsed, speed, goal, maxSafeLate)
+    local predictedArrival = elapsed + oneWay
+
+    if forceAllowSkip then
+        -- Immediate check used when player releases M1 manually: snap if ANY peak is inside LAG_ALLOWANCE
+        local snapT = Support.ComputeNextPerfectElapsed(elapsed, speed, goal, math.max(0.0, serverLag - 0.01 - oneWay))
+        if predictedArrival >= (snapT - 0.008) and predictedArrival <= (snapT + serverLag - 0.01) then
+            State.LastAutoPerfectSwingStart = swingStart
+            State.PendingPerfectSwing = nil
+            State.RepairStats.lastPingMs = math.floor(oneWay * 2000 + 0.5)
+            State.RepairStats.lastErrFill = (rsMod and type(rsMod.fill) == "function") and math.abs(rsMod.fill(snapT, speed) - goal) or 0
+            pcall(function() rsCtrl:Cancel() end)
+            pcall(function() m1Up:FireServer(snapT) end)
+            return true, "snapped"
+        end
+        return false, "out_of_window"
+    end
+
+    if elapsed >= (tPerfect - lead) and predictedArrival >= (tPerfect - 0.004) and predictedArrival <= (tPerfect + serverLag - 0.015) then
+        State.LastAutoPerfectSwingStart = swingStart
+        State.PendingPerfectSwing = nil
+        State.RepairStats.lastPingMs = math.floor(oneWay * 2000 + 0.5)
+        State.RepairStats.lastErrFill = (rsMod and type(rsMod.fill) == "function") and math.abs(rsMod.fill(tPerfect, speed) - goal) or 0
+        pcall(function() rsCtrl:Cancel() end)
+        pcall(function() m1Up:FireServer(tPerfect) end)
+        return true, "auto_perfect"
+    end
+    return false, "wait"
+end
+
+function Support.RestorePerfectClickAssist()
+    if State.AutoPerfectConn then
+        pcall(function() State.AutoPerfectConn:Disconnect() end)
+        State.AutoPerfectConn = nil
+    end
+    State.PendingPerfectSwing = nil
+    if State.RepairShipHookRef and State.OriginalRepairM1Up then
+        pcall(function()
+            State.RepairShipHookRef.M1Up = State.OriginalRepairM1Up
+        end)
+    end
+    State.RepairShipHookRef = nil
+    State.OriginalRepairM1Up = nil
+    if State.RepairStats.status == "Auto-Perfect activo" then
+        State.RepairStats.status = "En espera"
+    end
+end
+
+function Support.InstallPerfectClickAssist()
+    if State.AutoPerfectConn and State.RepairShipHookRef then
+        return true
+    end
+    local rsCtrl = Support.GetRepairShipController()
+    if not rsCtrl or type(rsCtrl.M1Up) ~= "function" then
+        Util.Notify("Click Asegurado", "No se pudo cargar RepairShip controller.", 3)
+        return false
+    end
+
+    Support.RestorePerfectClickAssist()
+    local origM1Up = rsCtrl.M1Up
+    State.RepairShipHookRef = rsCtrl
+    State.OriginalRepairM1Up = origM1Up
+
+    -- Hook RepairShip.M1Up so manual releases either snap to exact tPerfect
+    -- or defer smoothly until the next guaranteed Perfect peak (no Fail waste!)
+    rsCtrl.M1Up = function(self, ...)
+        if not Util.IsAlive() or not Config.AutoPerfectClick or State.ActiveRepair then
+            return origM1Up(self, ...)
+        end
+        if self.mode ~= "Minigame" then
+            return origM1Up(self, ...)
+        end
+        local inst = self.instance
+        if not inst or not inst.Parent then
+            return origM1Up(self, ...)
+        end
+        local swingStart = tonumber(self.swingStart) or 0
+        if swingStart > 0 and State.LastAutoPerfectSwingStart == swingStart then
+            -- Already fired exact tPerfect for this swing; prevent duplicate M1UP
+            pcall(function() self:Cancel() end)
+            return
+        end
+
+        -- 1. If user released anywhere near a peak inside LAG_ALLOWANCE, snap immediately to exact tPerfect!
+        local snapped = Support.TryFirePerfectNow(self, inst, swingStart, true)
+        if snapped then
+            return
+        end
+
+        -- 2. If user tapped/released early & AutoPerfectRelease is ON, defer M1UP until exact tPerfect!
+        if Config.AutoPerfectRelease and swingStart > 0 then
+            local pend = State.PendingPerfectSwing
+            if not pend or pend.swingStart ~= swingStart then
+                State.PendingPerfectSwing = {
+                    rsCtrl = self,
+                    inst = inst,
+                    swingStart = swingStart,
+                    queuedAt = os.clock(),
+                }
+            end
+            return
+        end
+
+        return origM1Up(self, ...)
+    end
+
+    -- RenderStepped watcher: fires M1UP at exact Perfect even while holding (zero timing needed!)
+    State.AutoPerfectConn = RunService.RenderStepped:Connect(function()
+        if not Util.IsAlive() or not Config.AutoPerfectClick then
+            return
+        end
+        if State.ActiveRepair then
+            State.PendingPerfectSwing = nil
+            return
+        end
+
+        -- Keep Net/Attribute listeners attached during manual repair so live stats update
+        local h = Support.FindHammerInstance()
+        if h and State.RepairHammerRef ~= h then
+            Support.AttachHammerNet(h)
+        end
+
+        local pend = State.PendingPerfectSwing
+        if pend then
+            if not pend.inst or not pend.inst.Parent or (os.clock() - pend.queuedAt) > 2.5 or pend.rsCtrl.mode ~= "Minigame" then
+                State.PendingPerfectSwing = nil
+            else
+                local fired = Support.TryFirePerfectNow(pend.rsCtrl, pend.inst, pend.swingStart, false)
+                if fired then
+                    State.RepairStats.status = "Auto-Perfect activo"
+                    return
+                end
+            end
+        end
+
+        if Config.AutoPerfectRelease and rsCtrl.mode == "Minigame" and rsCtrl.fillConnection ~= nil then
+            local inst = rsCtrl.instance
+            local swingStart = tonumber(rsCtrl.swingStart) or 0
+            if inst and inst.Parent and swingStart > 0 and State.LastAutoPerfectSwingStart ~= swingStart then
+                local fired = Support.TryFirePerfectNow(rsCtrl, inst, swingStart, false)
+                if fired then
+                    State.RepairStats.status = "Auto-Perfect activo"
+                end
+            end
+        end
+    end)
+
+    State.RepairStats.status = "Auto-Perfect activo"
+    return true
+end
+
+function Support.StepPlatter()
+    if not Config.AutoEatPlatter then return end
+    if os.clock() - State.LastPlatterTick < 2.5 then return end
+
+    local _, hrp = Util.GetCharacter()
+    if not hrp then return end
+
+    local platterMod = Util.SafeRequire("PlatterMod", function()
+        return require(ReplicatedStorage.Modules.Data.Subclasses.Platter)
+    end)
+    if not platterMod or type(platterMod.read) ~= "function" then return end
+
+    local folder = ReplicatedStorage:FindFirstChild(platterMod.FOLDER or "ChefPlatters")
+    if not folder then return end
+
+    local bc = Boat.GetBoatController()
+    local rf = Util.GetRemoteFunction(platterMod.REMOTE or "ChefPlatter")
+    if not rf then return end
+
+    for _, holder in ipairs(folder:GetChildren()) do
+        local ok, data = pcall(platterMod.read, holder)
+        if ok and data and data.left > 0 and not data.eaten[LocalPlayer.UserId] then
+            local worldPos = nil
+            if data.boat and data.boat.Parent then
+                local pose = nil
+                if bc and type(bc.getDrawnPose) == "function" then
+                    local okP, p = pcall(bc.getDrawnPose, data.boat)
+                    if okP and typeof(p) == "CFrame" then pose = p end
+                end
+                if not pose then pose = data.boat:GetPivot() end
+                worldPos = (pose * data.spot).Position
+            else
+                worldPos = data.spot.Position
+            end
+
+            if worldPos and (worldPos - hrp.Position).Magnitude <= 12 then
+                State.LastPlatterTick = os.clock()
+                pcall(function() rf:InvokeServer(data.id) end)
+                return
+            end
+        end
+    end
+end
+
+-- ==============================================================================
+-- AUTO FISHING (Update 31 FishingClient & CatchingMinigame Protocol)
+-- ==============================================================================
+local Fishing = {}
+
+function Fishing.EnsureListener()
+    if State.FishingConn then return end
+    local remoteEv = Util.GetRemoteEvent("FishingRemote")
+    if not remoteEv then return end
+    State.FishingConn = remoteEv.OnClientEvent:Connect(function(plr, key, fishData)
+        if plr ~= LocalPlayer then return end
+        if key == "SpawnFishOnBob" then
+            State.FishingCurrentFish = fishData
+            State.FishingBite = true
+        elseif key == "ResetBiting" then
+            State.FishingBite = false
+        elseif key == "ReeledIn" then
+            State.FishingBite = false
+            State.FishingCurrentFish = nil
+        end
+    end)
+    table.insert(State.Connections, State.FishingConn)
+end
+
+function Fishing.GetRequestRF()
+    local fr = ReplicatedStorage:FindFirstChild("FishReplicated")
+    return fr and fr:FindFirstChild("FishingRequest")
+end
+
+function Fishing.GetJobsAPI()
+    return Util.SafeRequire("JobsReplicated", function()
+        return require(ReplicatedStorage.JobsReplicated)
+    end)
+end
+
+function Fishing.FindWaterTarget(hrp)
+    local waterY = Util.GetWaterHeight(hrp.Position.X, hrp.Position.Z)
+    local fwd = hrp.CFrame.LookVector
+    local origin = hrp.Position + Vector3.new(fwd.X, 0, fwd.Z).Unit * 18
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    local ignore = { LocalPlayer.Character }
+    for _, name in ipairs({ "Characters", "Enemies" }) do
+        local f = workspace:FindFirstChild(name)
+        if f then table.insert(ignore, f) end
+    end
+    rayParams.FilterDescendantsInstances = ignore
+
+    local res = workspace:Raycast(origin + Vector3.new(0, 60, 0), Vector3.new(0, -350, 0), rayParams)
+    if res then
+        if CollectionService:HasTag(res.Instance, "WaterBody") or res.Position.Y <= waterY + 2 then
+            return Vector3.new(res.Position.X, math.max(res.Position.Y, waterY), res.Position.Z), true
+        end
+    end
+    if origin.Y >= waterY - 2 then
+        return Vector3.new(origin.X, waterY, origin.Z), true
+    end
+    return Vector3.new(origin.X, waterY, origin.Z), false
+end
+
+function Fishing.SellFish(corrupted)
+    local jobs = Fishing.GetJobsAPI()
+    if not jobs or type(jobs.InvokeServer) ~= "function" then
+        Util.Notify("Fishing", "JobsReplicated no disponible.", 3)
+        return
+    end
+    local action = corrupted and "SellCorruptedFish" or "SellFish"
+    local ok, res = pcall(jobs.InvokeServer, "FishingNPC", action)
+    Util.Notify("Fishing", ok and tostring(res or "Venta completada.") or "Error al vender peces.", 3)
+end
+
+function Fishing.ClaimFreeRod()
+    local jobs = Fishing.GetJobsAPI()
+    if not jobs or type(jobs.InvokeServer) ~= "function" then return end
+    local ok, res = pcall(jobs.InvokeServer, "FishingNPC", "FirstTimeFreeRod")
+    Util.Notify("Fishing", ok and tostring(res or "Cana reclamada.") or "No disponible o ya tienes cana.", 3)
+end
+
+function Fishing.StepOnce()
+    Fishing.EnsureListener()
+    local char, hrp = Util.GetCharacter()
+    if not char or not hrp then return end
+
+    -- Check bait
+    local data = LocalPlayer:FindFirstChild("Data")
+    local fishData = data and data:FindFirstChild("FishingData")
+    local bait = fishData and fishData:GetAttribute("SelectedBait")
+    if (not bait or bait == "None") and not LocalPlayer:GetAttribute("FishingRoomCatch") then
+        Util.Notify("Fishing", "Equipa un cebo (Bait) antes de pescar.", 4)
+        task.wait(3)
+        return
+    end
+
+    -- Check combat / busy flags matching FishingClient:IsInCombatOrBusy
+    local lastDmg = (char:GetAttribute("LastDamageTakenAt") or 0) + 1
+    if workspace:GetServerTimeNow() < lastDmg then
+        task.wait(1)
+        return
+    end
+    local busy = char:FindFirstChild("Busy")
+    if busy and busy:IsA("BoolValue") and busy.Value then
+        task.wait(0.6)
+        return
+    end
+
+    -- Equip Fishing Rod
+    local alreadyEquipped = char:FindFirstChildOfClass("Tool")
+    local rod = Util.EquipToolMatching(function(t)
+        return t:FindFirstChild("FishingRodData") ~= nil
+    end)
+    if not rod then
+        Util.Notify("Fishing", "No se encontro una cana de pescar en el inventario.", 4)
+        task.wait(3)
+        return
+    end
+    if rod ~= alreadyEquipped then
+        task.wait(0.35)
+    end
+
+    local rf = Fishing.GetRequestRF()
+    if not rf then
+        task.wait(2)
+        return
+    end
+
+    local targetPos, validWater = Fishing.FindWaterTarget(hrp)
+    if not validWater then
+        task.wait(1.5)
+        return
+    end
+
+    local boat = nil
+    local relPos = nil
+    local fpMod = Util.SafeRequire("FishingPosition", function()
+        return require(ReplicatedStorage.FishReplicated.FishingPosition)
+    end)
+    if fpMod and type(fpMod.getBoatFloor) == "function" and type(fpMod.getBoatFromDescendant) == "function" then
+        pcall(function()
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            local seatPart = (hum and hum.SeatPart) or fpMod.getBoatFloor(hrp.CFrame)
+            boat = fpMod.getBoatFromDescendant(seatPart)
+            if boat then
+                relPos = boat:GetPivot():PointToObjectSpace(targetPos)
+            end
+        end)
+    end
+
+    State.FishingBite = false
+    State.FishingCurrentFish = nil
+
+    pcall(function() rf:InvokeServer("StartCasting") end)
+    task.wait(0.35)
+    local okCast, bobberId, rejected = pcall(function()
+        return rf:InvokeServer("CastLineAtLocation", targetPos, Config.CastStrength, true, boat, relPos)
+    end)
+    if not okCast or not bobberId or rejected then
+        pcall(function() rf:InvokeServer("ReeledIn") end)
+        task.wait(1)
+        return
+    end
+
+    -- Wait up to 22s for SpawnFishOnBob
+    local waitStart = os.clock()
+    while Util.IsAlive() and Config.AutoFish and not State.FishingBite and (os.clock() - waitStart) < 22 do
+        task.wait(0.1)
+    end
+
+    if not Util.IsAlive() or not Config.AutoFish or not State.FishingBite then
+        pcall(function() rf:InvokeServer("ReeledIn") end)
+        task.wait(0.5)
+        return
+    end
+
+    local fish = State.FishingCurrentFish
+    State.FishingBite = false
+    pcall(function() rf:InvokeServer("Catching", true, { fastBite = true }) end)
+
+    task.wait(math.clamp(Config.CatchDelay, 0.8, 5.0))
+
+    if fish and fish.BossBattle then
+        Util.Notify("Fishing", "Boss Battle enganchado! Revisa la pantalla.", 5)
+        pcall(function() rf:InvokeServer("ProceedBossBattle") end)
+        task.wait(3)
+        return
+    end
+
+    local hasTreasure = (type(fish) == "table" and fish.TreasureData ~= nil) and 1 or 0
+    local okCatch, caught = pcall(function()
+        return rf:InvokeServer("Catch", 1, hasTreasure, 0.9)
+    end)
+    task.wait(0.35)
+    if okCatch and caught then
+        pcall(function() rf:InvokeServer("RemoveBobberFish") end)
+    end
+    pcall(function() rf:InvokeServer("ReeledIn") end)
+    task.wait(0.5)
+end
+
+-- ==============================================================================
+-- INTEL RADAR & INSTANT DETECTION ENGINE (1: Geography, 2: Spawns & Tags)
+-- Pure read-only: zero remotes, zero mutations, per-feature & per-notify toggles
+-- ==============================================================================
+local Intel = {}
+
+local INTEL_DANGER_NAMES = {
+    [0] = "None",
+    [1] = "Low",
+    [2] = "Medium",
+    [3] = "High",
+    [4] = "Extreme",
+    [5] = "Crazy",
+    [6] = "????",
+}
+
+local INTEL_SPECIAL_LOCATIONS = {
+    ["Frozen Dimension"] = "Frozen",
+    ["Kitsune Island"] = "Kitsune",
+    ["Mirage Island"] = "Mirage",
+    ["Prehistoric Island"] = "Prehistoric",
+    ["Treasure Island"] = "Treasure",
+}
+
+local INTEL_STATIC_LOCATIONS = {
+    ["Sea"] = true,
+    ["Port Town"] = true,
+    ["Hydra Island"] = true,
+    ["Great Tree"] = true,
+    ["Floating Turtle"] = true,
+    ["Castle on the Sea"] = true,
+    ["Haunted Castle"] = true,
+    ["Sea of Treats"] = true,
+    ["Tiki Outpost"] = true,
+    ["Submerged Island"] = true,
+    ["Mansion"] = true,
+    ["Peanut Island"] = true,
+    ["Peanut Land"] = true,
+    ["Ice Cream Island"] = true,
+    ["Ice Cream Land"] = true,
+    ["Cake Island"] = true,
+    ["Cake Land"] = true,
+    ["Chocolate Island"] = true,
+    ["Chocolate Land"] = true,
+    ["Candy Island"] = true,
+    ["Candy Cane Land"] = true,
+    ["Boat Castle"] = true,
+    ["Haunted Mansion"] = true,
+    ["North Pole"] = true,
+    ["Cafe"] = true,
+    ["Colosseum"] = true,
+    ["Green Zone"] = true,
+    ["Snow Mountain"] = true,
+    ["Hot and Cold"] = true,
+    ["Cursed Ship"] = true,
+    ["Forgotten Island"] = true,
+    ["Kingdom of Rose"] = true,
+    ["Ice Castle"] = true,
+}
+
+local INTEL_IMPOSTER_INFO = {
+    Shark = { label = "Shark", group = "Shark", notifyKey = "NotifyImpShark" },
+    Terrorshark = { label = "Terrorshark", group = "Terrorshark", notifyKey = "NotifyImpTerrorshark" },
+    TerrorsharkGreen = { label = "Terrorshark Verde", group = "Terrorshark", notifyKey = "NotifyImpTerrorshark" },
+    TerrorsharkOrange = { label = "Terrorshark Naranja", group = "Terrorshark", notifyKey = "NotifyImpTerrorshark" },
+    TerrorsharkPurple = { label = "Terrorshark Morado", group = "Terrorshark", notifyKey = "NotifyImpTerrorshark" },
+    TerrorsharkRed = { label = "Terrorshark Rojo", group = "Terrorshark", notifyKey = "NotifyImpTerrorshark" },
+    SeaBeastNeckCrimson = { label = "Sea Beast Crimson", group = "SeaBeast", notifyKey = "NotifyImpSeaBeast" },
+    SeaBeastNeckJade = { label = "Sea Beast Jade", group = "SeaBeast", notifyKey = "NotifyImpSeaBeast" },
+    SeaBeastNeckSlate = { label = "Sea Beast Slate", group = "SeaBeast", notifyKey = "NotifyImpSeaBeast" },
+    WreckHull = { label = "Wreck Hull (Naufragio)", group = "Wreck", notifyKey = "NotifyImpWreck" },
+    MysticIsland = { label = "Mirage Island", group = "Mirage", notifyKey = "NotifyImpMirage" },
+    PrehistoricIsland = { label = "Prehistoric Island", group = "Prehistoric", notifyKey = "NotifyImpPrehistoric" },
+    LeviathanGate = { label = "Leviathan Gate (Frozen)", group = "LeviathanGate", notifyKey = "NotifyImpLeviathanGate" },
+    ShipwreckIsland = { label = "Shipwreck Island (Haunted)", group = "Shipwreck", notifyKey = "NotifyImpShipwreck" },
+    TreasureIslandSand = { label = "Treasure Island (Sand)", group = "Treasure", notifyKey = "NotifyImpTreasure" },
+    TreasureIslandTiny = { label = "Treasure Island (Tiny)", group = "Treasure", notifyKey = "NotifyImpTreasure" },
+    TreasureIslandTree = { label = "Treasure Island (Tree)", group = "Treasure", notifyKey = "NotifyImpTreasure" },
+}
+
+local INTEL_FALLBACK_REVEAL = {
+    Venom = 16.571428571428573,
+    NorthDragon = 11.355,
+    Pain = 18.142857142857142,
+    Dark = 18.28571428571429,
+    Demonic = 0.7,
+    Skyward = 0.7,
+    Burning = 0.7,
+    Crystal = 0.7,
+}
+
+local INTEL_COMPASS = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" }
+
+function Intel.GetSeaMap()
+    return Util.SafeRequire("SeaMap", function()
+        return require(ReplicatedStorage.Modules.World.SeaMap)
+    end)
+end
+
+function Intel.GetSeaChartLogic()
+    return Util.SafeRequire("SeaChartLogic", function()
+        return require(ReplicatedStorage.React.Components.SeaChart.Logic)
+    end)
+end
+
+function Intel.GetFogPlaces()
+    return Util.SafeRequire("FogPlaces", function()
+        return require(ReplicatedStorage.Modules.World.SeaWaves.FogPlaces)
+    end)
+end
+
+function Intel.GetCloudBank()
+    return Util.SafeRequire("CloudBank", function()
+        return require(ReplicatedStorage.Modules.VolumetricCloud.Layouts.Bank)
+    end)
+end
+
+function Intel.GetWildSitesMod()
+    return Util.SafeRequire("WildSitesMod", function()
+        return require(ReplicatedStorage.Modules.World.WildIslands.Sites)
+    end)
+end
+
+function Intel.GetSeaFalls()
+    return Util.SafeRequire("SeaFalls", function()
+        return require(ReplicatedStorage.Modules.World.SeaFalls)
+    end)
+end
+
+function Intel.GetSeaImpostersMod()
+    return Util.SafeRequire("SeaImpostersMod", function()
+        return require(ReplicatedStorage.Modules.World.SeaImposters)
+    end)
+end
+
+function Intel.GetDemonicTimeline()
+    return Util.SafeRequire("DemonicTimeline", function()
+        return require(ReplicatedStorage.Modules.Demonic.Timeline)
+    end)
+end
+
+function Intel.GetSeaBed()
+    return Util.SafeRequire("SeaBed", function()
+        return require(ReplicatedStorage.Modules.World.SeaBed)
+    end)
+end
+
+function Intel.GetSeaSinkMod()
+    return Util.SafeRequire("SeaIslandSink", function()
+        return require(ReplicatedStorage.Modules.World.SeaIslandMasses.Sink)
+    end)
+end
+
+function Intel.GetPlayerPos()
+    local _, hrp = Util.GetCharacter()
+    if hrp then return hrp.Position end
+    local cam = workspace.CurrentCamera
+    if cam then return cam.CFrame.Position end
+    return Vector3.zero
+end
+
+function Intel.Bearing(fromPos, tx, tz)
+    local dx = tx - fromPos.X
+    local dz = tz - fromPos.Z
+    local d = math.sqrt(dx * dx + dz * dz)
+    if d < 1 then return "-", 0 end
+    local ang = math.atan2(dx, -dz)
+    if ang < 0 then ang = ang + math.pi * 2 end
+    local idx = (math.floor((ang + math.pi / 8) / (math.pi / 4)) % 8) + 1
+    return INTEL_COMPASS[idx] or "N", d
+end
+
+function Intel.FmtDist(fromPos, tx, tz)
+    local dir, d = Intel.Bearing(fromPos, tx, tz)
+    if d < 1 then return "0 st" end
+    return string.format("%d st %s", math.floor(d + 0.5), dir)
+end
+
+function Intel.FmtClock(sec)
+    sec = math.max(0, math.floor(tonumber(sec) or 0))
+    local m = math.floor(sec / 60)
+    local s = sec % 60
+    return string.format("%02d:%02d", m, s)
+end
+
+function Intel.DisconnectKey(key)
+    local st = State.Intel
+    local list = st.Connections[key]
+    if list then
+        for _, c in ipairs(list) do
+            pcall(function() c:Disconnect() end)
+        end
+        st.Connections[key] = nil
+    end
+    st.ActiveFlags[key] = false
+end
+
+function Intel.AddConn(key, conn)
+    if not conn then return end
+    local st = State.Intel
+    if not st.Connections[key] then
+        st.Connections[key] = {}
+    end
+    table.insert(st.Connections[key], conn)
+end
+
+function Intel.ClearInstConns(inst)
+    if not inst then return end
+    local map = State.Intel.InstConns
+    local list = map[inst]
+    if list then
+        for _, c in ipairs(list) do
+            pcall(function() c:Disconnect() end)
+        end
+        map[inst] = nil
+    end
+end
+
+function Intel.AddInstConn(inst, conn)
+    if not inst or not conn then return end
+    local map = State.Intel.InstConns
+    if not map[inst] then
+        map[inst] = {}
+    end
+    table.insert(map[inst], conn)
+end
+
+function Intel.PushLog(title, desc)
+    local st = State.Intel
+    local t = os.date("%H:%M:%S")
+    table.insert(st.RecentAlerts, 1, string.format("[%s] %s: %s", t, tostring(title), tostring(desc):gsub("\n", " | ")))
+    while #st.RecentAlerts > 8 do
+        table.remove(st.RecentAlerts)
+    end
+end
+
+function Intel.Notify(dedupeKey, notifyCfgKey, title, desc, duration, customCooldown, bypassMaster)
+    Intel.PushLog(title, desc)
+    if not bypassMaster then
+        if not Config.IntelEnabled or not Config.IntelNotifyMaster then
+            return false
+        end
+    end
+    if notifyCfgKey and Config[notifyCfgKey] == false then
+        return false
+    end
+    local cd = customCooldown
+    if cd == nil then
+        cd = tonumber(Config.IntelNotifyCooldown) or 8
+    end
+    local now = os.clock()
+    if dedupeKey and cd > 0 then
+        local prev = State.Intel.Cooldowns[dedupeKey]
+        if prev and (now - prev) < cd then
+            return false
+        end
+        State.Intel.Cooldowns[dedupeKey] = now
+    end
+    Util.Notify(title, desc, duration or 4.5)
+    return true
+end
+
+function Intel.GetRevealDuration(kind)
+    local tl = Intel.GetDemonicTimeline()
+    if tl and type(tl.REVEAL) == "table" and type(tl.REVEAL[kind]) == "number" then
+        return tl.REVEAL[kind]
+    end
+    return INTEL_FALLBACK_REVEAL[kind]
+end
+
+function Intel.GetSinkTuning()
+    local sk = Intel.GetSeaSinkMod()
+    if sk and type(sk.SETTINGS) == "table" then
+        return tonumber(sk.SETTINGS.RUMBLE) or 15, tonumber(sk.SETTINGS.SECONDS) or 35, sk.START or "SinkStart", sk.DROP or "SinkDrop", sk.TAG or "SinkingIsland"
+    end
+    return 15, 35, "SinkStart", "SinkDrop", "SinkingIsland"
+end
+
+function Intel.GetFogBanks()
+    local sm = Intel.GetSeaMap()
+    local fp = Intel.GetFogPlaces()
+    if not sm or not fp or type(sm.get) ~= "function" or type(fp.get) ~= "function" then
+        return {}
+    end
+    local rev = (type(sm.getRevision) == "function") and sm.getRevision() or 0
+    local fc = State.Intel.FogCache
+    if fc.rev == rev and #fc.banks > 0 then
+        return fc.banks
+    end
+    local ok, mapData = pcall(sm.get)
+    if not ok or not mapData then
+        return {}
+    end
+    local ok2, list = pcall(fp.get, mapData)
+    if not ok2 or type(list) ~= "table" then
+        return {}
+    end
+    fc.rev = rev
+    fc.banks = list
+    return list
+end
+
+function Intel.BankDistance(bank, x, z)
+    local cb = Intel.GetCloudBank()
+    if cb and type(cb.outside) == "function" then
+        local ok, out = pcall(cb.outside, bank, x, z)
+        if ok and type(out) == "number" and out == out then
+            return out
+        end
+    end
+    local dx = x - (bank.x or 0)
+    local dz = z - (bank.z or 0)
+    local r = bank.reach or bank.radius or 3500
+    return math.sqrt(dx * dx + dz * dz) - r
+end
+
+function Intel.GetWildSitesList()
+    local ws = Intel.GetWildSitesMod()
+    if ws and type(ws.get) == "function" then
+        local ok, list = pcall(ws.get)
+        if ok and type(list) == "table" and #list > 0 then
+            return list
+        end
+    end
+    local folder = ReplicatedStorage:FindFirstChild("WildSites")
+    if not folder then return {} end
+    local out = {}
+    for _, ch in ipairs(folder:GetChildren()) do
+        local attrs = ch:GetAttributes()
+        if type(attrs.x) == "number" and type(attrs.z) == "number" then
+            table.insert(out, attrs)
+        end
+    end
+    return out
+end
+
+function Intel.GetImposterWorldPos(inst)
+    if not inst or not inst.Parent then return nil, nil, false end
+    local sheet = inst:GetAttribute("Sheet")
+    local pivot = inst:GetAttribute("Pivot")
+    if type(sheet) ~= "string" or typeof(pivot) ~= "CFrame" then
+        return sheet, nil, false
+    end
+    local pos = pivot.Position
+    local sim = Intel.GetSeaImpostersMod()
+    if sim and type(sim.sheet) == "function" then
+        local ok, info = pcall(sim.sheet, sheet)
+        if ok and type(info) == "table" and typeof(info.BoundsOffset) == "CFrame" then
+            local offsetPos = (pivot * info.BoundsOffset).Position
+            if Vector3.new(offsetPos.X - pivot.X, 0, offsetPos.Z - pivot.Z).Magnitude > 100 then
+                pos = offsetPos
+            end
+        end
+    end
+    local link = inst:FindFirstChild("Stands")
+    local hasModel = (link and link:IsA("ObjectValue") and link.Value ~= nil) == true
+    return sheet, pos, hasModel
+end
+
+function Intel.GetIslandRadiusAttrName()
+    local sb = Intel.GetSeaBed()
+    if sb and type(sb.ISLAND_RADIUS_ATTRIBUTE) == "string" then
+        return sb.ISLAND_RADIUS_ATTRIBUTE
+    end
+    return "IslandRadius"
+end
+
+function Intel.ClassifyLocation(part)
+    if not part or not part:IsA("BasePart") then return nil, nil end
+    local name = part.Name
+    if name == "Sea" or string.find(name, "Trial", 1, true) then
+        return nil, nil
+    end
+    local specialKind = INTEL_SPECIAL_LOCATIONS[name]
+    local radiusAttr = part:GetAttribute(Intel.GetIslandRadiusAttrName())
+    local hasRadius = (type(radiusAttr) == "number")
+    if specialKind then
+        return "Special", specialKind
+    end
+    if hasRadius and not INTEL_STATIC_LOCATIONS[name] then
+        return "Dungeon", "Dungeon"
+    end
+    return nil, nil
+end
+
+function Intel.FmtBiomeName(b)
+    if type(b) == "string" then return b end
+    if type(b) == "table" then
+        return tostring(b.label or b.name or b.key or b.id or "?")
+    end
+    return "?"
+end
+
+-- ---------------------- [2] Event-Driven Watchers ----------------------
+
+function Intel.ProcessImposter(inst, silent)
+    if not Config.IntelEnabled or not Config.IntelImposters then return end
+    if not inst or not inst.Parent then return end
+    local sheet, pos, hasModel = Intel.GetImposterWorldPos(inst)
+    if type(sheet) ~= "string" or not pos then
+        return
+    end
+    local seen = State.Intel.ImposterSeen[inst]
+    if not seen then
+        seen = {}
+        State.Intel.ImposterSeen[inst] = seen
+    end
+    if seen.sheet == sheet and seen.notified then
+        seen.pos = pos
+        seen.hasModel = hasModel
+        return
+    end
+    seen.sheet = sheet
+    seen.pos = pos
+    seen.hasModel = hasModel
+    seen.parts = inst:GetAttribute("Parts")
+    seen.notified = true
+
+    if silent then return end
+
+    local meta = INTEL_IMPOSTER_INFO[sheet]
+    local myPos = Intel.GetPlayerPos()
+    local distTxt = Intel.FmtDist(myPos, pos.X, pos.Z)
+    local partsTxt = (type(seen.parts) == "number") and (" | " .. tostring(seen.parts) .. "p") or ""
+    local stageTxt = hasModel and "3D" or "Card"
+    if meta then
+        local isNoisy = (meta.group == "Shark" or meta.group == "Wreck")
+        Intel.Notify(
+            "Imp:" .. sheet .. ":" .. tostring(inst.Name),
+            meta.notifyKey,
+            "Radar: " .. meta.label,
+            string.format("%s | %s%s\nX:%d Z:%d", distTxt, stageTxt, partsTxt, math.floor(pos.X), math.floor(pos.Z)),
+            isNoisy and 3.0 or 5.0,
+            isNoisy and 5 or 3
+        )
+    else
+        Intel.Notify(
+            "Imp:Unknown:" .. sheet,
+            "NotifyImpUnknown",
+            "Imposter Nuevo: " .. sheet,
+            string.format("%s | %s%s\nX:%d Z:%d", distTxt, stageTxt, partsTxt, math.floor(pos.X), math.floor(pos.Z)),
+            5.0,
+            4
+        )
+    end
+end
+
+function Intel.BindImposterInst(inst, silent)
+    if not inst or not inst.Parent then return end
+    Intel.ClearInstConns(inst)
+    Intel.ProcessImposter(inst, silent)
+    Intel.AddInstConn(inst, inst.AttributeChanged:Connect(function()
+        if Util.IsAlive() and Config.IntelEnabled and Config.IntelImposters then
+            pcall(Intel.ProcessImposter, inst, false)
+        end
+    end))
+end
+
+function Intel.ProcessMass(inst, silent)
+    if not Config.IntelEnabled or not Config.IntelIslandMasses then return end
+    if not inst or not inst.Parent then return end
+    local frame = inst:GetAttribute("Frame")
+    if typeof(frame) ~= "CFrame" then return end
+    local key = inst:GetAttribute("Key")
+    local width = tonumber(inst:GetAttribute("Width")) or 0
+    local iName = inst:GetAttribute("IslandName")
+    local displayName = (type(iName) == "string" and iName ~= "") and iName or ("Lair #" .. tostring(key or inst.Name))
+    local standing = inst:GetAttribute("Standing") == true
+    local riftKind = inst:GetAttribute("RiftKind")
+    local riftStart = inst:GetAttribute("RiftStart")
+    local rumbleSec, sinkSec, startAttr = Intel.GetSinkTuning()
+    local sinkStart = inst:GetAttribute(startAttr)
+
+    local rec = State.Intel.MassSeen[inst]
+    if not rec then
+        rec = { spawn = false, reveal = false, standing = false, sink = false }
+        State.Intel.MassSeen[inst] = rec
+    end
+
+    local myPos = Intel.GetPlayerPos()
+    local center = frame.Position
+    local dir, rawDist = Intel.Bearing(myPos, center.X, center.Z)
+    local edgeDist = math.max(rawDist - width * 0.5, 0)
+    local distTxt = string.format("%d st %s", math.floor(edgeDist + 0.5), dir)
+    rec.name = displayName
+    rec.pos = center
+    rec.width = width
+    rec.standing = standing
+    rec.riftKind = riftKind
+
+    if not rec.spawn then
+        rec.spawn = true
+        if not silent then
+            Intel.Notify(
+                "MassSpawn:" .. tostring(key or inst.Name),
+                "NotifyMassSpawn",
+                "LAIR Detectada",
+                string.format("%s\nBorde: %s\nX:%d Z:%d", displayName, distTxt, math.floor(center.X), math.floor(center.Z)),
+                6.0,
+                2
+            )
+        end
+    end
+
+    if type(riftKind) == "string" and type(riftStart) == "number" and not rec.reveal then
+        rec.reveal = true
+        if not silent then
+            local revDur = Intel.GetRevealDuration(riftKind) or 0
+            local rem = math.max(0, (riftStart + revDur) - workspace:GetServerTimeNow())
+            Intel.Notify(
+                "MassReveal:" .. tostring(key or inst.Name) .. ":" .. riftKind,
+                "NotifyMassReveal",
+                "LAIR Rift: " .. riftKind,
+                string.format("%s | %s\nReveal resta: %.1fs", displayName, distTxt, rem),
+                5.5,
+                2
+            )
+        end
+    end
+
+    if standing and not rec.standingAlert then
+        rec.standingAlert = true
+        if not silent then
+            Intel.Notify(
+                "MassStand:" .. tostring(key or inst.Name),
+                "NotifyMassStanding",
+                "LAIR Lista (Standing)",
+                string.format("%s | %s\nX:%d Z:%d", displayName, distTxt, math.floor(center.X), math.floor(center.Z)),
+                4.5,
+                3
+            )
+        end
+    end
+
+    if type(sinkStart) == "number" and not rec.sink then
+        rec.sink = true
+        if not silent then
+            local elapsed = math.max(0, workspace:GetServerTimeNow() - sinkStart)
+            local phaseTxt = (elapsed < rumbleSec)
+                and string.format("Temblor (%.0fs/%ds)", elapsed, rumbleSec)
+                or string.format("Hundiendo (%.0fs/%ds)", elapsed - rumbleSec, sinkSec)
+            Intel.Notify(
+                "MassSink:" .. tostring(key or inst.Name),
+                "NotifyMassSink",
+                "LAIR Hundiendose!",
+                string.format("%s | %s\n%s", displayName, distTxt, phaseTxt),
+                6.0,
+                2
+            )
+        end
+    end
+end
+
+function Intel.BindMassInst(inst, silent)
+    if not inst or not inst.Parent then return end
+    Intel.ClearInstConns(inst)
+    Intel.ProcessMass(inst, silent)
+    Intel.AddInstConn(inst, inst.AttributeChanged:Connect(function()
+        if Util.IsAlive() and Config.IntelEnabled and Config.IntelIslandMasses then
+            pcall(Intel.ProcessMass, inst, false)
+        end
+    end))
+end
+
+function Intel.ProcessWildChild(inst, silent)
+    if not Config.IntelEnabled or not Config.IntelWildSites then return end
+    if not inst or not inst.Parent then return end
+    local x = tonumber(inst:GetAttribute("x"))
+    local z = tonumber(inst:GetAttribute("z"))
+    if not x or not z then return end
+    local id = inst:GetAttribute("id") or inst.Name
+    local size = tostring(inst:GetAttribute("size") or "?")
+    local sight = tonumber(inst:GetAttribute("sight"))
+    local key = tostring(id)
+    local rec = State.Intel.WildSeen[key]
+    if not rec then
+        rec = { spawn = false, near = false }
+        State.Intel.WildSeen[key] = rec
+    end
+    rec.x, rec.z, rec.size, rec.sight = x, z, size, sight
+    if not rec.spawn then
+        rec.spawn = true
+        if not silent then
+            local myPos = Intel.GetPlayerPos()
+            local distTxt = Intel.FmtDist(myPos, x, z)
+            if sight then
+                Intel.Notify(
+                    "WildFog:" .. key,
+                    "NotifyWildHiddenInFog",
+                    "WildIsland Oculta (Niebla)",
+                    string.format("ID %s | %s | %s\nReveal < %d st", key, size, distTxt, math.floor(sight)),
+                    5.5,
+                    3
+                )
+            else
+                Intel.Notify(
+                    "Wild:" .. key,
+                    "NotifyWildSpawn",
+                    "WildIsland (" .. size .. ")",
+                    string.format("ID %s | %s\nX:%d Z:%d", key, distTxt, math.floor(x), math.floor(z)),
+                    4.0,
+                    4
+                )
+            end
+        end
+    end
+end
+
+function Intel.ProcessLocation(part, silent)
+    if not Config.IntelEnabled or not Config.IntelLocations then return end
+    local cat, kind = Intel.ClassifyLocation(part)
+    if not cat then return end
+    if State.Intel.LocSeen[part] then return end
+    State.Intel.LocSeen[part] = true
+    if silent then return end
+
+    local myPos = Intel.GetPlayerPos()
+    local p = part.Position
+    local distTxt = Intel.FmtDist(myPos, p.X, p.Z)
+    local r = part:GetAttribute(Intel.GetIslandRadiusAttrName())
+    local rTxt = (type(r) == "number") and (" | R:" .. tostring(math.floor(r))) or ""
+    if cat == "Dungeon" then
+        Intel.Notify(
+            "LocDng:" .. part.Name .. ":" .. math.floor(p.X),
+            "NotifyLocDungeon",
+            "Dungeon Island (Loc)",
+            string.format("%s | %s%s\nX:%d Z:%d", part.Name, distTxt, rTxt, math.floor(p.X), math.floor(p.Z)),
+            6.0,
+            3
+        )
+    else
+        Intel.Notify(
+            "LocSpec:" .. tostring(kind),
+            "NotifyLocSpecial",
+            "Isla Especial: " .. tostring(kind),
+            string.format("%s | %s%s\nX:%d Z:%d", part.Name, distTxt, rTxt, math.floor(p.X), math.floor(p.Z)),
+            5.5,
+            4
+        )
+    end
+end
+
+function Intel.ProcessRift(inst, silent)
+    if not Config.IntelEnabled or not Config.IntelDungeonRift then return end
+    if not inst or not inst.Parent then return end
+    local kind = tostring(inst:GetAttribute("RiftKind") or "?")
+    local entered = tonumber(inst:GetAttribute("RiftEntered")) or 0
+    local deadline = tonumber(inst:GetAttribute("RiftDeadline"))
+    local riftClose = inst:GetAttribute("RiftClose")
+    local stage = inst.Parent and inst.Parent:GetAttribute("DemonicStage") or nil
+    local pos = Util.GetModelPivotPos(inst) or Vector3.zero
+    local distTxt = Intel.FmtDist(Intel.GetPlayerPos(), pos.X, pos.Z)
+
+    local rec = State.Intel.RiftSeen[inst]
+    if not rec then
+        rec = { spawn = false, opened = false, closing = false, entered = entered }
+        State.Intel.RiftSeen[inst] = rec
+    end
+
+    if not rec.spawn then
+        rec.spawn = true
+        if not silent then
+            local extra = ""
+            if deadline then
+                extra = string.format(" | %.0fs", math.max(0, deadline - workspace:GetServerTimeNow()))
+            end
+            Intel.Notify(
+                "Rift:" .. inst.Name .. ":" .. kind,
+                "NotifyDungeonRift",
+                "DungeonRift: " .. kind,
+                string.format("%s | %s%s\nX:%d Z:%d", distTxt, tostring(stage or "Spawning"), extra, math.floor(pos.X), math.floor(pos.Z)),
+                6.0,
+                2
+            )
+        end
+    end
+
+    if stage == "Open" and not rec.opened then
+        rec.opened = true
+        if not silent then
+            Intel.Notify(
+                "RiftOpen:" .. kind,
+                "NotifyRiftState",
+                "Rift ABIERTO: " .. kind,
+                string.format("%s | Entraron: %d", distTxt, entered),
+                5.0,
+                2
+            )
+        end
+    end
+
+    if typeof(riftClose) == "number" and not rec.closing then
+        rec.closing = true
+        if not silent then
+            Intel.Notify(
+                "RiftClose:" .. kind,
+                "NotifyRiftState",
+                "Rift CERRANDO: " .. kind,
+                string.format("%s | Entraron: %d", distTxt, entered),
+                4.5,
+                2
+            )
+        end
+    elseif entered > (rec.entered or 0) then
+        rec.entered = entered
+        if not silent then
+            Intel.Notify(
+                "RiftEnter:" .. kind .. ":" .. tostring(entered),
+                "NotifyRiftState",
+                "Rift " .. kind .. " (+Jugador)",
+                string.format("Entraron: %d | %s", entered, distTxt),
+                3.5,
+                2
+            )
+        end
+    end
+end
+
+function Intel.BindRiftInst(inst, silent)
+    if not inst or not inst.Parent then return end
+    Intel.ClearInstConns(inst)
+    Intel.ProcessRift(inst, silent)
+    Intel.AddInstConn(inst, inst.AttributeChanged:Connect(function()
+        if Util.IsAlive() and Config.IntelEnabled and Config.IntelDungeonRift then
+            pcall(Intel.ProcessRift, inst, false)
+        end
+    end))
+    if inst.Parent then
+        Intel.AddInstConn(inst, inst.Parent.AttributeChanged:Connect(function(attr)
+            if attr == "DemonicStage" and Util.IsAlive() and Config.IntelEnabled and Config.IntelDungeonRift then
+                pcall(Intel.ProcessRift, inst, false)
+            end
+        end))
+    end
+end
+
+function Intel.ProcessPool(inst, silent)
+    if not Config.IntelEnabled or not Config.IntelDemonicPool then return end
+    if not inst or not inst.Parent then return end
+    if State.Intel.PoolSeen[inst] then return end
+    local dng = tostring(inst:GetAttribute("Dungeon") or "?")
+    local scale = tonumber(inst:GetAttribute("PoolScale"))
+    State.Intel.PoolSeen[inst] = dng
+    if silent then return end
+    local pos = Util.GetModelPivotPos(inst) or Vector3.zero
+    local distTxt = Intel.FmtDist(Intel.GetPlayerPos(), pos.X, pos.Z)
+    local scTxt = scale and string.format(" | Esc:%.1f", scale) or ""
+    Intel.Notify(
+        "Pool:" .. dng .. ":" .. math.floor(pos.X),
+        "NotifyDemonicPool",
+        "DemonicPool: " .. dng,
+        string.format("%s%s\nX:%d Z:%d", distTxt, scTxt, math.floor(pos.X), math.floor(pos.Z)),
+        5.5,
+        3
+    )
+end
+
+function Intel.ProcessSinkTag(inst, silent)
+    if not Config.IntelEnabled or not Config.IntelSinkingTag then return end
+    if not inst or not inst.Parent then return end
+    if State.Intel.SinkSeen[inst] then return end
+    State.Intel.SinkSeen[inst] = true
+    if silent then return end
+    local rumbleSec, sinkSec, startAttr = Intel.GetSinkTuning()
+    local sinkStart = inst:GetAttribute(startAttr)
+    local pos = Util.GetModelPivotPos(inst) or Vector3.zero
+    local distTxt = Intel.FmtDist(Intel.GetPlayerPos(), pos.X, pos.Z)
+    local phaseTxt = "Iniciando"
+    if type(sinkStart) == "number" then
+        local elapsed = math.max(0, workspace:GetServerTimeNow() - sinkStart)
+        phaseTxt = (elapsed < rumbleSec)
+            and string.format("Temblor %.0fs/%ds", elapsed, rumbleSec)
+            or string.format("Bajando %.0fs/%ds", elapsed - rumbleSec, sinkSec)
+    end
+    Intel.Notify(
+        "SinkTag:" .. tostring(inst.Name),
+        "NotifySinkingTag",
+        "Isla Hundiendose!",
+        string.format("%s | %s\n%s", inst.Name, distTxt, phaseTxt),
+        5.5,
+        2
+    )
+end
+
+function Intel.AttachFolderWatcher(key, parent, folderName, onChild, onRemove, silentInit)
+    local st = State.Intel
+    if st.ActiveFlags[key] then return end
+    local folder = parent and parent:FindFirstChild(folderName)
+    if not folder then
+        -- Wait passively for folder creation on parent
+        if parent and not st.Connections[key .. "_wait"] then
+            st.Connections[key .. "_wait"] = {
+                parent.ChildAdded:Connect(function(ch)
+                    if ch.Name == folderName and Util.IsAlive() then
+                        Intel.DisconnectKey(key .. "_wait")
+                        pcall(Intel.SyncWatchers, false)
+                    end
+                end),
+            }
+        end
+        return
+    end
+    Intel.DisconnectKey(key .. "_wait")
+    st.ActiveFlags[key] = true
+    for _, ch in ipairs(folder:GetChildren()) do
+        pcall(onChild, ch, silentInit)
+    end
+    Intel.AddConn(key, folder.ChildAdded:Connect(function(ch)
+        if Util.IsAlive() then
+            pcall(onChild, ch, false)
+        end
+    end))
+    Intel.AddConn(key, folder.ChildRemoved:Connect(function(ch)
+        Intel.ClearInstConns(ch)
+        if onRemove then pcall(onRemove, ch) end
+    end))
+end
+
+function Intel.AttachTagWatcher(key, tagName, onInst, onRemove, silentInit)
+    local st = State.Intel
+    if st.ActiveFlags[key] then return end
+    st.ActiveFlags[key] = true
+    for _, inst in ipairs(CollectionService:GetTagged(tagName)) do
+        pcall(onInst, inst, silentInit)
+    end
+    Intel.AddConn(key, CollectionService:GetInstanceAddedSignal(tagName):Connect(function(inst)
+        if Util.IsAlive() then
+            pcall(onInst, inst, false)
+        end
+    end))
+    Intel.AddConn(key, CollectionService:GetInstanceRemovedSignal(tagName):Connect(function(inst)
+        Intel.ClearInstConns(inst)
+        if onRemove then pcall(onRemove, inst) end
+    end))
+end
+
+function Intel.SyncWatchers(silentInit)
+    local st = State.Intel
+    if not Config.IntelEnabled then
+        Intel.StopAll()
+        return
+    end
+
+    -- SeaImposters
+    if Config.IntelImposters then
+        Intel.AttachFolderWatcher("Imposters", ReplicatedStorage, "SeaImposters",
+            function(ch, sil) Intel.BindImposterInst(ch, sil) end,
+            function(ch) st.ImposterSeen[ch] = nil end,
+            silentInit)
+    else
+        Intel.DisconnectKey("Imposters")
+        Intel.DisconnectKey("Imposters_wait")
+    end
+
+    -- SeaIslandMasses (Lairs)
+    if Config.IntelIslandMasses then
+        Intel.AttachFolderWatcher("Masses", ReplicatedStorage, "SeaIslandMasses",
+            function(ch, sil) Intel.BindMassInst(ch, sil) end,
+            function(ch) st.MassSeen[ch] = nil end,
+            silentInit)
+    else
+        Intel.DisconnectKey("Masses")
+        Intel.DisconnectKey("Masses_wait")
+    end
+
+    -- WildSites
+    if Config.IntelWildSites then
+        Intel.AttachFolderWatcher("WildSites", ReplicatedStorage, "WildSites",
+            function(ch, sil)
+                Intel.ClearInstConns(ch)
+                Intel.ProcessWildChild(ch, sil)
+                Intel.AddInstConn(ch, ch.AttributeChanged:Connect(function()
+                    if Util.IsAlive() and Config.IntelEnabled and Config.IntelWildSites then
+                        pcall(Intel.ProcessWildChild, ch, false)
+                    end
+                end))
+            end,
+            function(ch)
+                local id = ch:GetAttribute("id") or ch.Name
+                st.WildSeen[tostring(id)] = nil
+            end,
+            silentInit)
+    else
+        Intel.DisconnectKey("WildSites")
+        Intel.DisconnectKey("WildSites_wait")
+    end
+
+    -- Locations (_WorldOrigin.Locations)
+    local wo = workspace:FindFirstChild("_WorldOrigin")
+    if Config.IntelLocations and wo then
+        Intel.AttachFolderWatcher("Locations", wo, "Locations",
+            function(ch, sil) Intel.ProcessLocation(ch, sil) end,
+            function(ch) st.LocSeen[ch] = nil end,
+            silentInit)
+    else
+        Intel.DisconnectKey("Locations")
+        Intel.DisconnectKey("Locations_wait")
+    end
+
+    -- Tags: DungeonRift, DemonicPool, SinkingIsland
+    if Config.IntelDungeonRift then
+        Intel.AttachTagWatcher("DungeonRift", "DungeonRift",
+            function(inst, sil) Intel.BindRiftInst(inst, sil) end,
+            function(inst) st.RiftSeen[inst] = nil end,
+            silentInit)
+    else
+        Intel.DisconnectKey("DungeonRift")
+    end
+
+    if Config.IntelDemonicPool then
+        Intel.AttachTagWatcher("DemonicPool", "DemonicPool",
+            function(inst, sil) Intel.ProcessPool(inst, sil) end,
+            function(inst) st.PoolSeen[inst] = nil end,
+            silentInit)
+    else
+        Intel.DisconnectKey("DemonicPool")
+    end
+
+    if Config.IntelSinkingTag then
+        local _, _, _, _, sinkTag = Intel.GetSinkTuning()
+        Intel.AttachTagWatcher("SinkingTag", sinkTag,
+            function(inst, sil) Intel.ProcessSinkTag(inst, sil) end,
+            function(inst) st.SinkSeen[inst] = nil end,
+            silentInit)
+    else
+        Intel.DisconnectKey("SinkingTag")
+    end
+end
+
+function Intel.StopAll()
+    local st = State.Intel
+    local keys = {}
+    for k in pairs(st.Connections) do
+        table.insert(keys, k)
+    end
+    for _, k in ipairs(keys) do
+        Intel.DisconnectKey(k)
+    end
+    for inst, list in pairs(st.InstConns) do
+        for _, c in ipairs(list) do
+            pcall(function() c:Disconnect() end)
+        end
+        st.InstConns[inst] = nil
+    end
+    for k in pairs(st.ActiveFlags) do
+        st.ActiveFlags[k] = false
+    end
+end
+
+function Intel.ResetDedupe()
+    local st = State.Intel
+    table.clear(st.Cooldowns)
+    table.clear(st.HazardSeen)
+    table.clear(st.FogState.nearNotified)
+    table.clear(st.WildSeen)
+    table.clear(st.BossSeen)
+    st.DangerState.level = nil
+    st.DangerState.borderKey = nil
+    st.ExploreState.exploring = nil
+    st.ExploreState.calm = nil
+    st.WeatherState.intensity = nil
+    st.WeatherState.windDeg = nil
+    st.WeatherState.windSpd = nil
+    st.WeatherState.biome = nil
+    st.FallsState.zone = "Safe"
+    -- Rebind weak caches cleanly
+    st.ImposterSeen = setmetatable({}, { __mode = "k" })
+    st.MassSeen = setmetatable({}, { __mode = "k" })
+    st.LocSeen = setmetatable({}, { __mode = "k" })
+    st.RiftSeen = setmetatable({}, { __mode = "k" })
+    st.PoolSeen = setmetatable({}, { __mode = "k" })
+    st.SinkSeen = setmetatable({}, { __mode = "k" })
+end
+
+-- ---------------------- [1 & 2] Periodic Tick (1s) ----------------------
+
+function Intel.Tick(pos)
+    if not Config.IntelEnabled then return end
+    local st = State.Intel
+    local now = workspace:GetServerTimeNow()
+    local clk = os.clock()
+    local silentInit = not st.StartedOnce
+
+    Intel.SyncWatchers(silentInit)
+
+    local sm = Intel.GetSeaMap()
+    local sw = Util.GetSeaWaves()
+    local px, pz = pos.X, pos.Z
+    local geo = {
+        dangerLv = 0,
+        dangerName = "None",
+        ringShare = 0,
+        borderDist = nil,
+        borderLevel = nil,
+        borderDir = "-",
+        toShore = nil,
+        toRim = nil,
+        inRocky = false,
+        exploring = false,
+        swell = 0,
+        calmFactor = 1,
+        fogCount = 0,
+        fogInsideIdx = nil,
+        fogNearestIdx = nil,
+        fogNearestDist = nil,
+        fogNearestDir = "-",
+        fogHiddenBanks = 0,
+        wildTotal = 0,
+        wildHidden = 0,
+        wildNearTxt = "Ninguna",
+        intensity = 0,
+        windSpd = 0,
+        windDeg = 0,
+        biome = "?",
+        fallsZone = "Safe",
+        hazardsTxt = "0",
+    }
+
+    -- 1A. SeaMap & Danger Rings
+    if Config.IntelDanger then
+        local dInfo = Util.GetDangerInfo(px, pz)
+        local scl = Intel.GetSeaChartLogic()
+        local near = nil
+        if scl and type(scl.near) == "function" then
+            local okN, res = pcall(scl.near, px, pz)
+            if okN and type(res) == "table" then near = res end
+        end
+        local lv = near and near.level or dInfo.level or 0
+        local share = near and near.share or dInfo.percent or 0
+        local dName = INTEL_DANGER_NAMES[lv] or tostring(dInfo.text or "None")
+        geo.dangerLv = lv
+        geo.dangerName = dName
+        geo.ringShare = math.floor(share * 100 + 0.5)
+
+        if sm and type(sm.toShore) == "function" then
+            local okS, ts = pcall(sm.toShore, px, pz)
+            if okS and type(ts) == "number" and ts < 1e9 then geo.toShore = ts end
+        end
+        if sm and type(sm.toRim) == "function" then
+            local okR, tr = pcall(sm.toRim, px, pz)
+            if okR and type(tr) == "number" and tr < 1e9 then geo.toRim = tr end
+        end
+        if sm and type(sm.inRockySea) == "function" then
+            local okRk, rk = pcall(sm.inRockySea, px, pz)
+            geo.inRocky = okRk and rk == true
+        end
+
+        if near and near.border then
+            geo.borderLevel = near.border.level
+            geo.borderDist = near.border.distance
+            if type(scl.nearestOn) == "function" then
+                local okP, bx, bz = pcall(scl.nearestOn, near.border, px, pz)
+                if okP and type(bx) == "number" and type(bz) == "number" then
+                    geo.borderDir = Intel.Bearing(pos, bx, bz)
+                end
+            end
+        end
+
+        local ds = st.DangerState
+        if ds.level == nil then
+            ds.level = lv
+            ds.lastLevelAt = clk
+        elseif lv ~= ds.level and (clk - ds.lastLevelAt) >= 2.5 then
+            -- Hysteresis deadband prevents flapping right on a ring seam
+            local realChange = (lv > ds.level and share >= 0.03) or (lv < ds.level and share <= 0.96)
+            if realChange then
+                local prev = ds.level
+                ds.level = lv
+                ds.lastLevelAt = clk
+                local dirWord = (lv > prev) and "Subiste" or "Bajaste"
+                local bInfo = geo.borderDist
+                    and string.format("\nSig Lv%d: %d st %s", geo.borderLevel or (lv + 1), math.floor(geo.borderDist), geo.borderDir)
+                    or ""
+                Intel.Notify(
+                    "DangerLv",
+                    "NotifyDangerLevel",
+                    string.format("Danger Lv %d -> %d (%s)", prev, lv, dName),
+                    string.format("%s | Anillo: %d%%%s", dirWord, geo.ringShare, bInfo),
+                    4.0,
+                    2.5
+                )
+            end
+        end
+
+        local thresh = tonumber(Config.DangerBorderAlertDist) or 400
+        if Config.NotifyDangerBorder and geo.borderDist and geo.borderDist > 0 and geo.borderDist <= thresh then
+            local bKey = tostring(lv) .. "->" .. tostring(geo.borderLevel)
+            if ds.borderKey ~= bKey then
+                ds.borderKey = bKey
+                Intel.Notify(
+                    "DangerBorder:" .. bKey,
+                    "NotifyDangerBorder",
+                    "Cerca de Danger Lv " .. tostring(geo.borderLevel),
+                    string.format("Borde a %d st %s", math.floor(geo.borderDist), geo.borderDir),
+                    3.5,
+                    12
+                )
+            end
+        elseif geo.borderDist and geo.borderDist > thresh + 150 then
+            ds.borderKey = nil
+        end
+    end
+
+    -- 1B. SeaWaves.isExploring / Swell / Calm + session timer
+    if Config.IntelExploring and sw then
+        local es = st.ExploreState
+        local dt = es.lastTick and math.clamp(clk - es.lastTick, 0, 5) or 0
+        es.lastTick = clk
+
+        local isExp = false
+        local swell = 0
+        local calmF = 1
+        if type(sw.isExploring) == "function" then
+            local okE, res = pcall(sw.isExploring, px, pz)
+            isExp = okE and res == true
+        end
+        if type(sw.getSwell) == "function" then
+            local okSw, res = pcall(sw.getSwell, px, pz)
+            if okSw and type(res) == "number" then swell = res end
+        end
+        if type(sw.getCalm) == "function" then
+            local okC, res = pcall(sw.getCalm, px, pz)
+            if okC and type(res) == "number" then calmF = res end
+        end
+        geo.exploring = isExp
+        geo.swell = swell
+        geo.calmFactor = calmF
+
+        if isExp then
+            es.totalSec = es.totalSec + dt
+            es.runSec = es.runSec + dt
+            local lv = geo.dangerLv or 0
+            es.byLevel[lv] = (es.byLevel[lv] or 0) + dt
+        else
+            es.runSec = 0
+        end
+
+        if es.exploring == nil then
+            es.exploring = isExp
+        elseif es.exploring ~= isExp then
+            es.exploring = isExp
+            Intel.Notify(
+                "Exploring:" .. tostring(isExp),
+                "NotifyExploring",
+                isExp and "Aguas de Exploracion" or "Saliste de Exploracion",
+                isExp
+                    and string.format("Swell: %.2f | Danger Lv%d (%s)", swell, geo.dangerLv, geo.dangerName)
+                    or string.format("Zona costera/segura | Total: %s", Intel.FmtClock(es.totalSec)),
+                3.8,
+                5
+            )
+        end
+
+        local inCalm = calmF < 0.35
+        if es.calm == nil then
+            es.calm = inCalm
+        elseif es.calm ~= inCalm then
+            es.calm = inCalm
+            Intel.Notify(
+                "Calm:" .. tostring(inCalm),
+                "NotifyCalmZone",
+                inCalm and "Entraste a Zona Calma" or "Saliste de Zona Calma",
+                string.format("CalmFactor: %.2f", calmF),
+                3.2,
+                8
+            )
+        end
+    end
+
+    -- 1C. WildSites list (also feeds FogBank hidden-island count)
+    local wildList = {}
+    if Config.IntelWildSites or Config.IntelFogBanks then
+        wildList = Intel.GetWildSitesList()
+    end
+
+    -- 1D. FogPlaces (12 banks) + Bank.outside containment
+    if Config.IntelFogBanks then
+        local banks = Intel.GetFogBanks()
+        geo.fogCount = #banks
+        local insideIdx = nil
+        local bestIdx, bestDist, bestDir = nil, math.huge, "-"
+        local bankHasHidden = {}
+
+        for _, w in ipairs(wildList) do
+            if w.sight ~= nil and type(w.x) == "number" and type(w.z) == "number" then
+                for i, b in ipairs(banks) do
+                    local d = Intel.BankDistance(b, w.x, w.z)
+                    if d <= (tonumber(w.reach) or 350) then
+                        bankHasHidden[i] = (bankHasHidden[i] or 0) + 1
+                    end
+                end
+            end
+        end
+        for _, cnt in pairs(bankHasHidden) do
+            if cnt > 0 then geo.fogHiddenBanks = geo.fogHiddenBanks + 1 end
+        end
+
+        for i, b in ipairs(banks) do
+            local outDist = Intel.BankDistance(b, px, pz)
+            local dir = Intel.Bearing(pos, b.x or 0, b.z or 0)
+            if outDist <= 0 then
+                insideIdx = i
+            end
+            if outDist < bestDist then
+                bestDist = outDist
+                bestIdx = i
+                bestDir = dir
+            end
+        end
+
+        geo.fogInsideIdx = insideIdx
+        geo.fogNearestIdx = bestIdx
+        geo.fogNearestDist = (bestIdx ~= nil) and math.max(bestDist, 0) or nil
+        geo.fogNearestDir = bestDir
+        geo.fogInsideHidden = insideIdx and (bankHasHidden[insideIdx] or 0) or 0
+        geo.fogNearestHidden = bestIdx and (bankHasHidden[bestIdx] or 0) or 0
+
+        local fs = st.FogState
+        if not silentInit then
+            if insideIdx and fs.insideIndex ~= insideIdx then
+                fs.insideIndex = insideIdx
+                local hiddenN = bankHasHidden[insideIdx] or 0
+                local extra = (hiddenN > 0) and string.format("\nWildIsland oculta: %d!", hiddenN) or "\nSin WildIsland marcada"
+                Intel.Notify(
+                    "FogEnter:" .. tostring(insideIdx),
+                    "NotifyFogEnter",
+                    string.format("Banco de Niebla #%d/%d", insideIdx, #banks),
+                    string.format("Dentro | R:%d st%s", math.floor(banks[insideIdx].radius or 0), extra),
+                    4.5,
+                    4
+                )
+            elseif not insideIdx and fs.insideIndex ~= nil then
+                local prevIdx = fs.insideIndex
+                fs.insideIndex = nil
+                Intel.Notify(
+                    "FogExit:" .. tostring(prevIdx),
+                    "NotifyFogEnter",
+                    "Saliste de Niebla #" .. tostring(prevIdx),
+                    bestIdx and string.format("Mas cercano: #%d (%d st %s)", bestIdx, math.floor(math.max(bestDist, 0)), bestDir) or "",
+                    3.2,
+                    4
+                )
+            end
+
+            local nearThresh = tonumber(Config.FogNearAlertDist) or 900
+            if not insideIdx and bestIdx and bestDist <= nearThresh and bestDist > 0 then
+                if not fs.nearNotified[bestIdx] then
+                    fs.nearNotified[bestIdx] = true
+                    local hiddenN = bankHasHidden[bestIdx] or 0
+                    Intel.Notify(
+                        "FogNear:" .. tostring(bestIdx),
+                        "NotifyFogNear",
+                        string.format("Niebla #%d Cercana", bestIdx),
+                        string.format("Borde: %d st %s%s", math.floor(bestDist), bestDir, hiddenN > 0 and (" | " .. hiddenN .. " Wild oculta") or ""),
+                        4.0,
+                        15
+                    )
+                end
+            elseif bestIdx and bestDist > nearThresh + 400 then
+                fs.nearNotified[bestIdx] = nil
+            end
+        else
+            fs.insideIndex = insideIdx
+        end
+    end
+
+    -- 1E. WildSites proximity & hidden reveal alerts
+    if Config.IntelWildSites then
+        geo.wildTotal = #wildList
+        local bestW, bestWD = nil, math.huge
+        local nearLim = tonumber(Config.WildNearAlertDist) or 1200
+        for _, w in ipairs(wildList) do
+            if type(w.x) == "number" and type(w.z) == "number" then
+                if w.sight ~= nil then geo.wildHidden = geo.wildHidden + 1 end
+                local dir, d = Intel.Bearing(pos, w.x, w.z)
+                if d < bestWD then
+                    bestWD = d
+                    bestW = { w = w, dir = dir, dist = d }
+                end
+                local key = tostring(w.id or (math.floor(w.x) .. "_" .. math.floor(w.z)))
+                local rec = st.WildSeen[key]
+                if not rec then
+                    rec = { spawn = false, near = false }
+                    st.WildSeen[key] = rec
+                end
+                if not silentInit and not rec.near then
+                    local revealD = tonumber(w.sight) or nearLim
+                    if d <= revealD then
+                        rec.near = true
+                        Intel.Notify(
+                            "WildNear:" .. key,
+                            "NotifyWildNear",
+                            string.format("WildIsland %s (%s)", tostring(w.size or "?"), w.sight and "NIEBLA" or "Abierta"),
+                            string.format("%d st %s | R:%d", math.floor(d), dir, math.floor(w.reach or 0)),
+                            4.5,
+                            10
+                        )
+                    end
+                elseif d > (tonumber(w.sight) or nearLim) + 500 then
+                    rec.near = false
+                end
+            end
+        end
+        if bestW then
+            geo.wildNearTxt = string.format("%s %d st %s%s", tostring(bestW.w.size or "?"), math.floor(bestW.dist), bestW.dir, bestW.w.sight and " [Niebla]" or "")
+        end
+    end
+
+    -- 1F. Dynamic Hazards (Storms, Vortices, Twisters, RogueWaves, Blizzards)
+    if Config.IntelHazards and sw then
+        local cStorm, cVort, cTw, cRogue, cBliz = 0, 0, 0, 0, 0
+        local aliveNow = {}
+
+        if sw.Storms and type(sw.Storms.getStorms) == "function" then
+            pcall(function()
+                for i, s in ipairs(sw.Storms.getStorms()) do
+                    if not s.ends or now < s.ends then
+                        cStorm = cStorm + 1
+                        local k = "Storm:" .. math.floor(s.x or 0) .. ":" .. math.floor(s.z or 0) .. ":" .. tostring(math.floor(s.start or i))
+                        aliveNow[k] = true
+                        if not st.HazardSeen[k] then
+                            st.HazardSeen[k] = true
+                            if not silentInit then
+                                Intel.Notify(k, "NotifyStorms", "Tormenta Activa",
+                                    string.format("%s | R:%d | x%.1f", Intel.FmtDist(pos, s.x or 0, s.z or 0), math.floor(s.radius or 0), 1 + (s.boost or 0)), 4.2, 6)
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+        if sw.Vortices and type(sw.Vortices.getVortices) == "function" then
+            pcall(function()
+                for i, v in ipairs(sw.Vortices.getVortices()) do
+                    if type(sw.Vortices.isActive) ~= "function" or sw.Vortices.isActive(v, now) then
+                        cVort = cVort + 1
+                        local k = "Vortex:" .. math.floor(v.x or 0) .. ":" .. math.floor(v.z or 0) .. ":" .. tostring(math.floor(v.start or i))
+                        aliveNow[k] = true
+                        if not st.HazardSeen[k] then
+                            st.HazardSeen[k] = true
+                            if not silentInit then
+                                Intel.Notify(k, "NotifyVortices", "Vortice Activo!",
+                                    string.format("%s | R:%d", Intel.FmtDist(pos, v.x or 0, v.z or 0), math.floor(v.radius or 0)), 4.5, 6)
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+        if sw.Twisters and type(sw.Twisters.getTwisters) == "function" then
+            pcall(function()
+                for i, tw in ipairs(sw.Twisters.getTwisters()) do
+                    if type(sw.Twisters.isActive) ~= "function" or sw.Twisters.isActive(tw, now) then
+                        cTw = cTw + 1
+                        local tx, tz = tw.x or 0, tw.z or 0
+                        if type(sw.Twisters.position) == "function" then
+                            local okP, rx, rz = pcall(sw.Twisters.position, tw, now)
+                            if okP and type(rx) == "number" and type(rz) == "number" then tx, tz = rx, rz end
+                        end
+                        local k = "Twister:" .. tostring(tw.id or tw.seed or i)
+                        aliveNow[k] = true
+                        if not st.HazardSeen[k] then
+                            st.HazardSeen[k] = true
+                            if not silentInit then
+                                Intel.Notify(k, "NotifyTwisters", "Twister Activo!",
+                                    string.format("%s | Alt:%d", Intel.FmtDist(pos, tx, tz), math.floor(tw.height or 700)), 4.5, 6)
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+        if sw.RogueWaves and type(sw.RogueWaves.getWaves) == "function" then
+            pcall(function()
+                for i, w in ipairs(sw.RogueWaves.getWaves()) do
+                    if type(sw.RogueWaves.isActive) ~= "function" or sw.RogueWaves.isActive(w, now) then
+                        cRogue = cRogue + 1
+                        local wx, wz = w.x or 0, w.z or 0
+                        if type(sw.RogueWaves.center) == "function" then
+                            local okP, rx, rz = pcall(sw.RogueWaves.center, w, now)
+                            if okP and type(rx) == "number" and type(rz) == "number" then wx, wz = rx, rz end
+                        end
+                        local k = "Rogue:" .. tostring(w.id or i)
+                        aliveNow[k] = true
+                        if not st.HazardSeen[k] then
+                            st.HazardSeen[k] = true
+                            if not silentInit then
+                                Intel.Notify(k, "NotifyRogueWaves", "Rogue Wave!",
+                                    string.format("%s | Alt:%d", Intel.FmtDist(pos, wx, wz), math.floor(w.height or 210)), 4.5, 6)
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+        if sw.Blizzards and type(sw.Blizzards.getBlizzards) == "function" then
+            pcall(function()
+                for i, b in ipairs(sw.Blizzards.getBlizzards()) do
+                    if not b.ends or now < b.ends then
+                        cBliz = cBliz + 1
+                        local k = "Blizzard:" .. math.floor(b.x or 0) .. ":" .. math.floor(b.z or 0) .. ":" .. tostring(math.floor(b.start or i))
+                        aliveNow[k] = true
+                        if not st.HazardSeen[k] then
+                            st.HazardSeen[k] = true
+                            if not silentInit then
+                                Intel.Notify(k, "NotifyBlizzards", "Blizzard Activo",
+                                    string.format("%s | R:%d", Intel.FmtDist(pos, b.x or 0, b.z or 0), math.floor(b.radius or 0)), 4.2, 6)
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+
+        -- Prune departed hazards so future spawns at same coords alert again
+        for k in pairs(st.HazardSeen) do
+            if not aliveNow[k] then
+                st.HazardSeen[k] = nil
+            end
+        end
+        geo.hazardsTxt = string.format("St:%d Vx:%d Tw:%d Rw:%d Bz:%d", cStorm, cVort, cTw, cRogue, cBliz)
+    end
+
+    -- 1G. Weather (Intensity, Wind, Biome)
+    if Config.IntelWeather and sw then
+        local ws = st.WeatherState
+        if type(sw.getIntensity) == "function" then
+            local okI, iv = pcall(sw.getIntensity, now)
+            if okI and type(iv) == "number" then
+                geo.intensity = iv
+                if ws.intensity == nil then
+                    ws.intensity = iv
+                elseif math.abs(iv - ws.intensity) >= 0.25 then
+                    local prev = ws.intensity
+                    ws.intensity = iv
+                    Intel.Notify("Intensity", "NotifyIntensity", "Intensidad del Mar",
+                        string.format("%.2f -> %.2f", prev, iv), 3.2, 12)
+                end
+            end
+        end
+        if sw.Wind and type(sw.Wind.sample) == "function" then
+            local okW, wx, wz = pcall(sw.Wind.sample, px, pz, now)
+            if okW and type(wx) == "number" and type(wz) == "number" then
+                local spd = math.sqrt(wx * wx + wz * wz)
+                local deg = math.deg(math.atan2(wx, -wz))
+                if deg < 0 then deg = deg + 360 end
+                geo.windSpd = spd
+                geo.windDeg = deg
+                if ws.windDeg == nil then
+                    ws.windDeg = deg
+                    ws.windSpd = spd
+                else
+                    local diff = math.abs(deg - ws.windDeg)
+                    if diff > 180 then diff = 360 - diff end
+                    if diff >= 40 or math.abs(spd - (ws.windSpd or 0)) >= 4 then
+                        ws.windDeg = deg
+                        ws.windSpd = spd
+                        local dirIdx = (math.floor((deg + 22.5) / 45) % 8) + 1
+                        Intel.Notify("WindShift", "NotifyWind", "Cambio de Viento",
+                            string.format("%s (%d deg) | %.1f u/s", INTEL_COMPASS[dirIdx] or "N", math.floor(deg), spd), 3.2, 15)
+                    end
+                end
+            end
+        end
+        if sw.Biomes and type(sw.Biomes.getDominant) == "function" then
+            local okB, b = pcall(sw.Biomes.getDominant, px, pz)
+            if okB and b ~= nil then
+                local bName = Intel.FmtBiomeName(b)
+                geo.biome = bName
+                if ws.biome == nil then
+                    ws.biome = bName
+                elseif ws.biome ~= bName then
+                    local prev = ws.biome
+                    ws.biome = bName
+                    Intel.Notify("Biome", "NotifyBiome", "Cambio de Bioma",
+                        string.format("%s -> %s", prev, bName), 3.2, 10)
+                end
+            end
+        end
+    end
+
+    -- 1H. SeaFalls Rim safety
+    if Config.IntelSeaFalls then
+        local sf = Intel.GetSeaFalls()
+        local zone = "Safe"
+        local pullSpd = 0
+        if sf then
+            local okOut, isOut = pcall(sf.isOutside, pos)
+            local okOv, isOv = pcall(sf.isOver, px, pz)
+            local okP, isPull = pcall(sf.isPulled, px, pz)
+            if okOut and isOut then zone = "Outside"
+            elseif okOv and isOv then zone = "Over"
+            elseif okP and isPull then zone = "Pulled" end
+            if geo.toRim and type(sf.pullBy) == "function" then
+                local okPb, ps = pcall(sf.pullBy, geo.toRim)
+                if okPb and type(ps) == "number" then pullSpd = ps end
+            end
+        end
+        geo.fallsZone = zone
+        local prevZ = st.FallsState.zone
+        if prevZ ~= zone then
+            st.FallsState.zone = zone
+            if zone ~= "Safe" and not silentInit then
+                local rimTxt = geo.toRim and tostring(math.floor(geo.toRim)) or "?"
+                local title = (zone == "Pulled") and "PELIGRO: Borde SeaFalls" or "CRITICO: Cayendo en SeaFalls!"
+                Intel.Notify("SeaFalls:" .. zone, "NotifySeaFalls", title,
+                    string.format("Rim: %s st | Pull: %.1f u/s", rimTxt, pullSpd), 5.5, 4)
+            end
+        end
+    end
+
+    -- 2G. SeaBosses (KingGravelhead up to 9,000+ st)
+    local bossCount = 0
+    local bossSummary = "Ninguno"
+    if Config.IntelSeaBosses then
+        local sbMod = Combat.GetSeaBossesMod()
+        if sbMod and type(sbMod.getBodies) == "function" then
+            local okB, bodies = pcall(sbMod.getBodies)
+            if okB and type(bodies) == "table" then
+                local aliveIds = {}
+                local closestD, closestTxt = math.huge, nil
+                for _, body in ipairs(bodies) do
+                    bossCount = bossCount + 1
+                    local id = tostring(body.id or body.seed or bossCount)
+                    aliveIds[id] = true
+                    local headPos = nil
+                    if type(sbMod.headAt) == "function" then
+                        local okH, hp = pcall(sbMod.headAt, body, now)
+                        if okH and typeof(hp) == "Vector3" then headPos = hp end
+                    end
+                    local distTxt = headPos and Intel.FmtDist(pos, headPos.X, headPos.Z) or "?"
+                    local dNum = headPos and (Vector3.new(headPos.X - px, 0, headPos.Z - pz).Magnitude) or math.huge
+                    if dNum < closestD then
+                        closestD = dNum
+                        closestTxt = string.format("%s [%s] %s", tostring(body.kind or "Boss"), tostring(body.mode or "?"), distTxt)
+                    end
+                    local prev = st.BossSeen[id]
+                    if not prev then
+                        st.BossSeen[id] = { mode = body.mode, kind = body.kind }
+                        if not silentInit then
+                            Intel.Notify("SeaBoss:" .. id, "NotifySeaBosses",
+                                "SeaBoss: " .. tostring(body.kind or "Boss"),
+                                string.format("%s | Modo: %s | Esc:%.1f", distTxt, tostring(body.mode or "?"), tonumber(body.scale) or 1), 6.0, 3)
+                        end
+                    elseif prev.mode ~= body.mode then
+                        local oldMode = prev.mode
+                        prev.mode = body.mode
+                        if not silentInit then
+                            Intel.Notify("SeaBossMode:" .. id .. ":" .. tostring(body.mode), "NotifySeaBossMode",
+                                tostring(body.kind or "Boss") .. " Modo",
+                                string.format("%s -> %s | %s", tostring(oldMode), tostring(body.mode), distTxt), 4.0, 5)
+                        end
+                    end
+                end
+                for id in pairs(st.BossSeen) do
+                    if not aliveIds[id] then st.BossSeen[id] = nil end
+                end
+                if closestTxt then bossSummary = closestTxt end
+            end
+        end
+    end
+
+    -- Build live Spawn snapshot counts
+    local sp = {
+        impIsles = 0,
+        impTerror = 0,
+        impBeast = 0,
+        impShark = 0,
+        impWreck = 0,
+        impOther = 0,
+        masses = 0,
+        massesSinking = 0,
+        rifts = 0,
+        pools = 0,
+        sinks = 0,
+        locDungeon = 0,
+        locSpecial = 0,
+        bosses = bossCount,
+        bossSummary = bossSummary,
+        nearestRare = "Ninguno",
+    }
+    local rareBestDist, rareBestTxt = math.huge, nil
+
+    local impFolder = ReplicatedStorage:FindFirstChild("SeaImposters")
+    if impFolder and Config.IntelImposters then
+        for _, ch in ipairs(impFolder:GetChildren()) do
+            local sheet, ipos = Intel.GetImposterWorldPos(ch)
+            local meta = sheet and INTEL_IMPOSTER_INFO[sheet]
+            if meta then
+                if meta.group == "Shark" then sp.impShark = sp.impShark + 1
+                elseif meta.group == "Terrorshark" then sp.impTerror = sp.impTerror + 1
+                elseif meta.group == "SeaBeast" then sp.impBeast = sp.impBeast + 1
+                elseif meta.group == "Wreck" then sp.impWreck = sp.impWreck + 1
+                else sp.impIsles = sp.impIsles + 1 end
+                if ipos and meta.group ~= "Shark" and meta.group ~= "Wreck" then
+                    local dir, d = Intel.Bearing(pos, ipos.X, ipos.Z)
+                    if d < rareBestDist then
+                        rareBestDist = d
+                        rareBestTxt = string.format("%s (%d st %s)", meta.label, math.floor(d), dir)
+                    end
+                end
+            elseif sheet then
+                sp.impOther = sp.impOther + 1
+            end
+        end
+    end
+
+    local massFolder = ReplicatedStorage:FindFirstChild("SeaIslandMasses")
+    if massFolder and Config.IntelIslandMasses then
+        local _, _, startAttr = Intel.GetSinkTuning()
+        for _, ch in ipairs(massFolder:GetChildren()) do
+            local fr = ch:GetAttribute("Frame")
+            if typeof(fr) == "CFrame" then
+                sp.masses = sp.masses + 1
+                if type(ch:GetAttribute(startAttr)) == "number" then
+                    sp.massesSinking = sp.massesSinking + 1
+                end
+                local nm = ch:GetAttribute("IslandName")
+                local rk = ch:GetAttribute("RiftKind")
+                local dir, d = Intel.Bearing(pos, fr.Position.X, fr.Position.Z)
+                local w = tonumber(ch:GetAttribute("Width")) or 0
+                local ed = math.max(d - w * 0.5, 0)
+                if ed < rareBestDist then
+                    rareBestDist = ed
+                    local tag = (type(rk) == "string") and (" [" .. rk .. "]") or ""
+                    rareBestTxt = string.format("LAIR %s%s (%d st %s)", tostring(nm or ch:GetAttribute("Key") or "?"), tag, math.floor(ed), dir)
+                end
+            end
+        end
+    end
+
+    local wo = workspace:FindFirstChild("_WorldOrigin")
+    local locs = wo and wo:FindFirstChild("Locations")
+    if locs and Config.IntelLocations then
+        for _, ch in ipairs(locs:GetChildren()) do
+            local cat = Intel.ClassifyLocation(ch)
+            if cat == "Dungeon" then
+                sp.locDungeon = sp.locDungeon + 1
+                local p = ch.Position
+                local dir, d = Intel.Bearing(pos, p.X, p.Z)
+                if d < rareBestDist then
+                    rareBestDist = d
+                    rareBestTxt = string.format("Dng:%s (%d st %s)", ch.Name, math.floor(d), dir)
+                end
+            elseif cat == "Special" then
+                sp.locSpecial = sp.locSpecial + 1
+            end
+        end
+    end
+
+    if Config.IntelDungeonRift then
+        local list = CollectionService:GetTagged("DungeonRift")
+        sp.rifts = #list
+        for _, r in ipairs(list) do
+            local rp = Util.GetModelPivotPos(r)
+            if rp then
+                local dir, d = Intel.Bearing(pos, rp.X, rp.Z)
+                if d < rareBestDist then
+                    rareBestDist = d
+                    rareBestTxt = string.format("Rift:%s (%d st %s)", tostring(r:GetAttribute("RiftKind") or "?"), math.floor(d), dir)
+                end
+            end
+        end
+    end
+    if Config.IntelDemonicPool then
+        sp.pools = #CollectionService:GetTagged("DemonicPool")
+    end
+    if Config.IntelSinkingTag then
+        local _, _, _, _, sinkTag = Intel.GetSinkTuning()
+        sp.sinks = #CollectionService:GetTagged(sinkTag)
+    end
+    if rareBestTxt then sp.nearestRare = rareBestTxt end
+
+    st.GeoSnapshot = geo
+    st.SpawnSnapshot = sp
+
+    -- Single clean summary toast on startup if rare targets already exist
+    if silentInit then
+        st.StartedOnce = true
+        local bits = {}
+        if sp.masses > 0 then table.insert(bits, sp.masses .. " Lair") end
+        if sp.rifts > 0 then table.insert(bits, sp.rifts .. " Rift") end
+        if sp.impIsles > 0 then table.insert(bits, sp.impIsles .. " IslaEsp") end
+        if sp.impTerror > 0 then table.insert(bits, sp.impTerror .. " Terror") end
+        if sp.impBeast > 0 then table.insert(bits, sp.impBeast .. " SB") end
+        if sp.bosses > 0 then table.insert(bits, sp.bosses .. " SeaBoss") end
+        if sp.locDungeon > 0 then table.insert(bits, sp.locDungeon .. " LocDng") end
+        if #bits > 0 then
+            Intel.Notify("InitSummary", nil, "Intel Sea Events Activo", table.concat(bits, " | ") .. "\n" .. sp.nearestRare, 5.0, 2)
+        end
+    end
+
+    -- Refresh Polar Hub Intel Paragraphs
+    local es = st.ExploreState
+    local borderTxt = geo.borderDist
+        and string.format("Sig Lv%d: %d st %s", geo.borderLevel or (geo.dangerLv + 1), math.floor(geo.borderDist), geo.borderDir)
+        or "Tope alcanzado"
+    local shoreRimTxt = string.format("Costa: %s | Rim: %s | Falls: %s",
+        geo.toShore and (tostring(math.floor(geo.toShore)) .. "st") or "?",
+        geo.toRim and (tostring(math.floor(geo.toRim)) .. "st") or "?",
+        geo.fallsZone)
+    Util.SetPara(
+        UI.ParaIntelGeo,
+        "Geografia y Peligro (SeaMap / SeaWaves)",
+        string.format(
+            "Danger Lv%d (%s) %d%% | %s\nExplorar: %s (Swell %.2f | Run %s | Tot %s)\nCalm: %.2f | Int: %.2f | Bioma: %s\nViento: %.1f u/s (%d deg) | %s\n%s",
+            geo.dangerLv, geo.dangerName, geo.ringShare, borderTxt,
+            geo.exploring and "SI" or "NO", geo.swell, Intel.FmtClock(es.runSec), Intel.FmtClock(es.totalSec),
+            geo.calmFactor, geo.intensity, geo.biome,
+            geo.windSpd, math.floor(geo.windDeg), geo.hazardsTxt,
+            shoreRimTxt
+        )
+    )
+
+    local fogPosTxt = "N/A"
+    if geo.fogInsideIdx then
+        fogPosTxt = string.format("DENTRO #%d/%d (Wild ocultas: %d)", geo.fogInsideIdx, geo.fogCount, geo.fogInsideHidden or 0)
+    elseif geo.fogNearestIdx then
+        fogPosTxt = string.format("Cercano #%d: %d st %s%s", geo.fogNearestIdx, math.floor(geo.fogNearestDist or 0), geo.fogNearestDir, (geo.fogNearestHidden or 0) > 0 and (" [" .. geo.fogNearestHidden .. " Wild]") or "")
+    end
+    Util.SetPara(
+        UI.ParaIntelFog,
+        "Bancos de Niebla (12) y WildSites",
+        string.format(
+            "Niebla: %d bancos (%d con Wild oculta)\n%s\nWildSites: %d total (%d en niebla)\nCercana: %s",
+            geo.fogCount, geo.fogHiddenBanks, fogPosTxt,
+            geo.wildTotal, geo.wildHidden, geo.wildNearTxt
+        )
+    )
+
+    Util.SetPara(
+        UI.ParaIntelSpawns,
+        "Deteccion Instantanea (Activos Ahora)",
+        string.format(
+            "Raro cercano: %s\nLairs: %d (Hundiendo: %d) | LocDng: %d | Spec: %d\nRifts: %d | Pools: %d | Sinking: %d\nImposters -> Islas:%d | Terror:%d | SB:%d | Shark:%d | Wreck:%d\nSeaBoss: %d (%s)",
+            sp.nearestRare,
+            sp.masses, sp.massesSinking, sp.locDungeon, sp.locSpecial,
+            sp.rifts, sp.pools, sp.sinks,
+            sp.impIsles, sp.impTerror, sp.impBeast, sp.impShark, sp.impWreck,
+            sp.bosses, sp.bossSummary
+        )
+    )
+
+    local alertTxt = (#st.RecentAlerts > 0) and table.concat(st.RecentAlerts, "\n") or "Sin alertas aun."
+    Util.SetPara(UI.ParaIntelAlerts, "Historial Alertas Polar Hub", alertTxt)
+end
+
+function Intel.ShowFogSummaryNotify()
+    local pos = Intel.GetPlayerPos()
+    local banks = Intel.GetFogBanks()
+    if #banks == 0 then
+        Util.Notify("Bancos de Niebla", "SeaMap/FogPlaces aun no esta listo.", 3.5)
+        return
+    end
+    local wildList = Intel.GetWildSitesList()
+    local ranked = {}
+    for i, b in ipairs(banks) do
+        local outD = Intel.BankDistance(b, pos.X, pos.Z)
+        local dir = Intel.Bearing(pos, b.x or 0, b.z or 0)
+        local hidden = 0
+        for _, w in ipairs(wildList) do
+            if w.sight ~= nil and type(w.x) == "number" and type(w.z) == "number" then
+                if Intel.BankDistance(b, w.x, w.z) <= (tonumber(w.reach) or 350) then
+                    hidden = hidden + 1
+                end
+            end
+        end
+        table.insert(ranked, { idx = i, d = outD, dir = dir, hidden = hidden })
+    end
+    table.sort(ranked, function(a, b) return a.d < b.d end)
+    local lines = {}
+    for i = 1, math.min(3, #ranked) do
+        local r = ranked[i]
+        table.insert(lines, string.format("#%d: %s %s%s", r.idx, r.d <= 0 and "DENTRO" or (math.floor(r.d) .. "st"), r.dir, r.hidden > 0 and (" [W:" .. r.hidden .. "]") or ""))
+    end
+    Util.Notify("Niebla (" .. tostring(#banks) .. " bancos)", table.concat(lines, "\n"), 6.0)
+end
+
+function Intel.ShowSpawnsSummaryNotify()
+    local sp = State.Intel.SpawnSnapshot or {}
+    local msg = string.format(
+        "Lairs:%d Rifts:%d Pools:%d\nTerror:%d SB:%d Islas:%d\nBoss:%d | LocDng:%d\n%s",
+        sp.masses or 0, sp.rifts or 0, sp.pools or 0,
+        sp.impTerror or 0, sp.impBeast or 0, sp.impIsles or 0,
+        sp.bosses or 0, sp.locDungeon or 0, tostring(sp.nearestRare or "Ninguno")
+    )
+    Util.Notify("Resumen Spawns", msg, 6.0)
+end
+
+function Intel.ShowGeoSummaryNotify()
+    local g = State.Intel.GeoSnapshot or {}
+    local es = State.Intel.ExploreState
+    local msg = string.format(
+        "Lv%d (%s) %d%% | Exp:%s\nRun:%s Tot:%s\nSig:%s | Falls:%s\n%s",
+        g.dangerLv or 0, tostring(g.dangerName or "None"), g.ringShare or 0, g.exploring and "SI" or "NO",
+        Intel.FmtClock(es.runSec), Intel.FmtClock(es.totalSec),
+        g.borderDist and (math.floor(g.borderDist) .. "st " .. tostring(g.borderDir)) or "MAX",
+        tostring(g.fallsZone or "Safe"), tostring(g.hazardsTxt or "0")
+    )
+    Util.Notify("Resumen Geografia", msg, 6.0)
+end
+
+-- ==============================================================================
+-- WALK ON WATER (Dynamic SeaWaves Pad)
+-- ==============================================================================
+local function UpdateWaterPad()
+    local needPad = Config.WalkOnWater and not Boat.GetDrivenBoat()
+    local _, hrp = Util.GetCharacter()
+    if needPad and hrp then
+        if not State.WaterPad or not State.WaterPad.Parent then
+            local p = Instance.new("Part")
+            p.Name = "Polar_SeaWalkPad"
+            p.Size = Vector3.new(26, 2, 26)
+            p.Anchored = true
+            p.CanCollide = true
+            p.Transparency = 1
+            p.Parent = workspace
+            State.WaterPad = p
+        end
+        local wy = Util.GetWaterHeight(hrp.Position.X, hrp.Position.Z)
+        State.WaterPad.CFrame = CFrame.new(hrp.Position.X, wy - 0.8, hrp.Position.Z)
+    elseif State.WaterPad then
+        pcall(function() State.WaterPad:Destroy() end)
+        State.WaterPad = nil
+    end
+end
+
+-- ==============================================================================
+-- CLEANUP HANDLER
+-- ==============================================================================
+local function FullStopAll()
+    Config.AutoSail = false
+    Config.AutoReboard = false
+    Config.AutoHuntEvents = false
+    Config.AutoTurretCannon = false
+    Config.AutoBroadsideVolley = false
+    Config.AutoAzureEmbers = false
+    Config.AutoPrehistoricDefend = false
+    Config.AutoPrehistoricEggs = false
+    Config.AutoDigTreasure = false
+    Config.AutoChefDrops = false
+    Config.AutoRepairBoat = false
+    Config.AutoPerfectClick = false
+    Config.AutoEatPlatter = false
+    Config.AutoFish = false
+    Config.AutoSellFish = false
+    Config.WalkOnWater = false
+    Config.MirageGearESP = false
+    Config.IntelEnabled = false
+
+    State.ActiveCombat = false
+    State.ActiveIslandTask = false
+    Intel.StopAll()
+    Support.RestorePerfectClickAssist()
+    Support.StopRepair(true)
+    Boat.RestoreInputHook()
+    Util.CancelMovement()
+    Islands.UpdateMirageESP()
+    if State.WaterPad then
+        pcall(function() State.WaterPad:Destroy() end)
+        State.WaterPad = nil
+    end
+end
+
+getgenv()._PolarSeaEventsCleanup = function()
+    FullStopAll()
+    for _, conn in ipairs(State.Connections) do
+        pcall(function() conn:Disconnect() end)
+    end
+    table.clear(State.Connections)
+end
+
+-- ==============================================================================
+-- BACKGROUND LOOPS (All session-guarded & yielding cleanly)
+-- ==============================================================================
+
+-- 1. Walk on water pad updater
+task.spawn(function()
+    while Util.IsAlive() do
+        pcall(UpdateWaterPad)
+        task.wait(Config.WalkOnWater and 0.08 or 0.4)
+    end
+end)
+
+-- 2. Main Sea Events Orchestrator (Combat, Islands, Sailing, Reboard)
+task.spawn(function()
+    while Util.IsAlive() do
+        local ok, err = pcall(function()
+            local _, hrp = Util.GetCharacter()
+            if not hrp then
+                State.ActiveCombat = false
+                State.ActiveIslandTask = false
+                task.wait(0.6)
+                return
+            end
+
+            -- A. Special island / loot tasks (highest quick-grab priority)
+            local islandBusy = false
+            if Islands.StepAzureEmbers() then islandBusy = true end
+            if not islandBusy and Islands.StepPrehistoric() then islandBusy = true end
+            if not islandBusy and Islands.StepBuriedTreasure() then islandBusy = true end
+            if not islandBusy and Islands.StepChefDrops() then islandBusy = true end
+            State.ActiveIslandTask = islandBusy
+            if islandBusy then
+                if State.ActiveRepair then
+                    Support.StopRepair(true)
+                end
+                Boat.SetBoost(false)
+                return
+            end
+
+            -- B. Sea Event Combat
+            if Config.AutoHuntEvents then
+                local targets = Combat.FindAllTargets(Config.EventRange)
+                local target = targets[1]
+                if target then
+                    if State.ActiveRepair then
+                        Support.StopRepair(true)
+                    end
+                    if not State.ActiveCombat then
+                        State.ActiveCombat = true
+                        State.SailThrottle = 0
+                        State.SailSteer = 0
+                        Boat.SetBoost(false)
+                        if Boat.GetDrivenBoat() then
+                            Boat.Dismount()
+                        end
+                    end
+                    Combat.AttackTarget(target)
+                    return
+                elseif State.ActiveCombat then
+                    State.ActiveCombat = false
+                    Util.CancelMovement()
+                    if Config.ReturnToBoat or Config.AutoReboard then
+                        local ownBoat = Boat.FindOwnBoat()
+                        if ownBoat then
+                            Boat.SitOnHelm(ownBoat)
+                        end
+                    end
+                end
+            elseif State.ActiveCombat then
+                State.ActiveCombat = false
+                Util.CancelMovement()
+            end
+
+            -- B2. Shipwright Repair (runs continuously with hysteresis and pauses sail safely)
+            local repairing = Support.StepRepair()
+            if repairing and Config.RepairPauseSail then
+                return
+            end
+
+            -- C. Auto Reboard / Auto Buy selected boat when exploring sea
+            local driven = Boat.GetDrivenBoat()
+            if not driven and not State.ActiveRepair and (Config.AutoReboard or Config.AutoSail) then
+                local ownBoat = Boat.FindOwnBoat()
+                if not ownBoat and Config.AutoSail and (os.clock() - (State.LastAutoBuyTick or 0)) >= 8 then
+                    if not State.AutoBuyBlockedBoats[Config.SelectedBoat] then
+                        State.LastAutoBuyTick = os.clock()
+                        Boat.BuyBoat(Config.SelectedBoat)
+                        task.wait(0.8)
+                        ownBoat = Boat.FindOwnBoat()
+                    end
+                end
+                if ownBoat then
+                    Boat.SitOnHelm(ownBoat)
+                    driven = Boat.GetDrivenBoat()
+                end
+            end
+
+            -- D. Auto Sail (ServerSim via Input.sampleAxes hook + legacy VehicleSeat)
+            if Config.AutoSail and driven and not State.ActiveRepair then
+                Boat.InstallInputHook()
+                local root = Boat.GetHelm(driven) or driven.PrimaryPart
+                if root then
+                    local hx, hz = Hazards.DesiredHeadingVector(root.Position)
+                    local ax, az = Hazards.ComputeAvoidance(root.Position)
+                    local dx, dz = hx + ax, hz + az
+                    local mag = math.sqrt(dx * dx + dz * dz)
+                    if mag > 0.001 then
+                        dx, dz = dx / mag, dz / mag
+                    else
+                        dx, dz = 0, -1
+                    end
+
+                    local look = root.CFrame.LookVector
+                    local right = root.CFrame.RightVector
+                    local lx, lz = look.X, look.Z
+                    local lmag = math.sqrt(lx * lx + lz * lz)
+                    if lmag > 0.001 then lx, lz = lx / lmag, lz / lmag end
+                    local rx, rz = right.X, right.Z
+                    local rmag = math.sqrt(rx * rx + rz * rz)
+                    if rmag > 0.001 then rx, rz = rx / rmag, rz / rmag end
+
+                    local sideDot = dx * rx + dz * rz
+                    local fwdDot = dx * lx + dz * lz
+                    local steer = math.clamp(sideDot * 2.0, -1, 1)
+                    if fwdDot < -0.2 then
+                        steer = (sideDot >= 0) and 1 or -1
+                    elseif Config.CruiseSmoothSteer and (ax * ax + az * az) < 0.01 and fwdDot > 0.85 then
+                        -- Keep helm inside Sim.Cruise.TUNING.STEADY_HELM (0.3) so +20% cruise builds up
+                        steer = math.clamp(sideDot * 1.4, -0.28, 0.28)
+                    end
+
+                    State.SailThrottle = 1
+                    State.SailSteer = steer
+
+                    -- Legacy non-ServerSim VehicleSeat fallback
+                    local bu = Boat.GetBoatUtil()
+                    local isServerBoat = bu and type(bu.isServerBoat) == "function" and bu.isServerBoat(driven)
+                    if not isServerBoat and root:IsA("VehicleSeat") then
+                        pcall(function()
+                            root.ThrottleFloat = 1
+                            root.SteerFloat = steer
+                        end)
+                    end
+
+                    -- Smart Boost (cycles cleanly based on live Sim.Booster fuel)
+                    Boat.UpdateAutoBoost(Config.AutoBoost)
+                end
+            else
+                State.SailThrottle = 0
+                State.SailSteer = 0
+                Boat.SetBoost(false)
+                if not Config.AutoSail and State.InputHooked then
+                    Boat.RestoreInputHook()
+                end
+            end
+
+            -- E. Support Automation
+            Cannons.StepTurret()
+            Cannons.StepBroadside()
+            Support.StepPlatter()
+        end)
+        if not ok then
+            warn("[Polar SeaEvents] Loop warning: " .. tostring(err))
+        end
+        task.wait(0.15)
+    end
+end)
+
+-- 3. Auto Fishing loop (isolated so waits don't block radar/combat)
+task.spawn(function()
+    while Util.IsAlive() do
+        if Config.AutoFish then
+            pcall(Fishing.StepOnce)
+            if Config.AutoSellFish and (os.clock() - State.LastFishSell) >= 60 then
+                State.LastFishSell = os.clock()
+                pcall(Fishing.SellFish, false)
+            end
+        else
+            if Config.AutoSellFish and (os.clock() - State.LastFishSell) >= 60 then
+                State.LastFishSell = os.clock()
+                pcall(Fishing.SellFish, false)
+            end
+            task.wait(0.5)
+        end
+    end
+end)
+
+-- 4. Sea Radar & ESP Updater (1s cadence, zero server spam)
+task.spawn(function()
+    while Util.IsAlive() do
+        pcall(function()
+            Islands.UpdateMirageESP()
+            local _, hrp = Util.GetCharacter()
+            local pos = hrp and hrp.Position or Vector3.zero
+            if Config.IntelEnabled then
+                pcall(Intel.Tick, pos)
+            end
+            if not Config.RadarEnabled then return end
+
+            -- Danger & Weather
+            local dInfo = Util.GetDangerInfo(pos.X, pos.Z)
+            local hz = Hazards.GetSummary(pos.X, pos.Z)
+            local sw = Util.GetSeaWaves()
+            local windStr = "N/A"
+            if sw and sw.Wind and type(sw.Wind.sample) == "function" then
+                local okW, wx, wz = pcall(sw.Wind.sample, pos.X, pos.Z, workspace:GetServerTimeNow())
+                if okW and type(wx) == "number" and type(wz) == "number" then
+                    windStr = string.format("%.1f u/s", math.sqrt(wx * wx + wz * wz))
+                end
+            end
+            local wy = Util.GetWaterHeight(pos.X, pos.Z)
+            Util.SetPara(
+                UI.ParaDanger,
+                "Peligro y Clima",
+                string.format(
+                    "Danger Lv: %d (%s) | Sig: %d%%\nPos: %d, %d, %d | Agua Y: %.1f | Viento: %s\nWaves: %d | Twisters: %d | Vortices: %d | Storms: %d | Blizzards: %d",
+                    dInfo.level or 0, tostring(dInfo.text or "None"), math.floor((dInfo.percent or 0) * 100),
+                    math.floor(pos.X), math.floor(pos.Y), math.floor(pos.Z), wy, windStr,
+                    hz.rogue, hz.twister, hz.vortex, hz.storm, hz.blizzard
+                )
+            )
+
+            -- Boat Telemetry
+            local boat = Boat.FindOwnBoat()
+            if boat then
+                local hp, maxHp, origMax, lockedHp = Support.GetBoatHealthExtended(boat)
+                local pct = maxHp > 0 and math.floor((hp / maxHp) * 100) or 0
+                local bu = Boat.GetBoatUtil()
+                local isSrv = bu and type(bu.isServerBoat) == "function" and bu.isServerBoat(boat)
+                local anchorTxt = "Desconocido"
+                local wl = Boat.GetWindlass()
+                if wl and type(wl.read) == "function" and type(wl.settings) == "function" then
+                    local okA, aPos = pcall(function()
+                        return wl.read(boat, wl.settings(boat), workspace:GetServerTimeNow())
+                    end)
+                    if okA and type(aPos) == "number" then
+                        anchorTxt = (aPos >= 0.9) and "Anclado" or (aPos <= 0.1 and "Levantada" or string.format("%d%%", math.floor(aPos * 100)))
+                    end
+                end
+                local tel = Boat.GetSailingTelemetry()
+                local fuelStr = "N/A"
+                if tel.fuelKind and type(tel.fuel) == "number" then
+                    fuelStr = string.format("%s %d%%", tel.fuelKind, math.floor(tel.fuel * 100 + 0.5))
+                end
+                State.LastBoatFuelText = fuelStr
+                local hpLine = (lockedHp > 0)
+                    and string.format("HP: %d / %d (Orig %d | Lock %d | %d%%)", math.floor(hp), math.floor(maxHp), math.floor(origMax), math.floor(lockedHp), pct)
+                    or string.format("HP: %d / %d (%d%%)", math.floor(hp), math.floor(maxHp), pct)
+                local boostExtra = ""
+                if tel.hasBooster then
+                    boostExtra = string.format("\nBoost: %s | Lift: %.1fst | CD: %dt | Cruise: +%d%%", tostring(State.LastBoostReason), tel.lift, tel.boostCooldown, tel.cruiseBonusPct)
+                elseif tel.cruise > 0 or tel.windBoost ~= 0 then
+                    boostExtra = string.format("\nCruise: +%d%% | Wind: %+.0f%% | Vel: %.0f/%.0f", tel.cruiseBonusPct, tel.windBoost * 100, math.abs(tel.speed), tel.maxSpeed)
+                end
+                Util.SetPara(
+                    UI.ParaBoat,
+                    "Barco Actual",
+                    string.format(
+                        "Barco: %s (%s)\n%s\nFuel: %s | Ancla: %s | Piloto: %s%s",
+                        boat.Name, isSrv and "ServerSim" or "Legacy",
+                        hpLine,
+                        fuelStr, anchorTxt, Config.AutoSail and "Activo" or "Inactivo",
+                        boostExtra
+                    )
+                )
+            else
+                Util.SetPara(UI.ParaBoat, "Barco Actual", "Ningun barco propio detectado.\nUsa 'Comprar / Spawnear Barco'.")
+            end
+
+            -- Special Islands & Moon
+            local phase = Lighting:GetAttribute("MoonPhase")
+            local isBlue = Lighting:GetAttribute("IsBlueMoon") == true
+            local miragePos = Util.GetIslandPosition("MysticIsland", "Mirage")
+            local kitPos = Util.GetIslandPosition("KitsuneIsland", "Kitsune")
+            local prePos, preObj = Util.GetIslandPosition("PrehistoricIsland", "Prehistoric")
+            local frzPos = Util.GetIslandPosition("Frozen Dimension", "Frozen")
+            local trsPos = Util.GetIslandPosition("Treasure Island", "Treasure")
+
+            local function fmtIsle(label, p)
+                if not p then return label .. ": No" end
+                return string.format("%s: %dm", label, math.floor((p - pos).Magnitude))
+            end
+
+            local relicStr = ""
+            if preObj then
+                local core = preObj:FindFirstChild("Core")
+                local rel = core and core:FindFirstChild("PrehistoricRelic")
+                local rh = rel and rel:FindFirstChild("Health")
+                local rm = rel and rel:FindFirstChild("MaxHealth")
+                if rh and rm then
+                    relicStr = string.format(" (Reliquia %d/%d)", math.floor(rh.Value), math.floor(rm.Value))
+                end
+            end
+
+            Util.SetPara(
+                UI.ParaIslands,
+                "Islas Especiales y Luna",
+                string.format(
+                    "Luna Fase: %s | Blue Moon: %s\n%s | %s\n%s%s\n%s | %s",
+                    tostring(phase or "?"), isBlue and "Si" or "No",
+                    fmtIsle("Mirage", miragePos), fmtIsle("Kitsune", kitPos),
+                    fmtIsle("Prehistoric", prePos), relicStr,
+                    fmtIsle("Frozen", frzPos), fmtIsle("Treasure", trsPos)
+                )
+            )
+
+            -- Sea Targets
+            local list = Combat.FindAllTargets(4000)
+            local counts = { SeaBoss = 0, Leviathan = 0, SeaBeast = 0, Terrorshark = 0, Shark = 0, FishCrew = 0, Ship = 0 }
+            local closest = "Ninguno"
+            if list[1] then
+                closest = string.format("%s (%dm)", list[1].name, math.floor(list[1].dist))
+            end
+            for _, t in ipairs(list) do
+                if counts[t.category] ~= nil then
+                    counts[t.category] = counts[t.category] + 1
+                end
+            end
+            Util.SetPara(
+                UI.ParaThreats,
+                "Amenazas Activas (<4000m)",
+                string.format(
+                    "Cercano: %s\nKingGravelhead: %d | Leviathan: %d | SeaBeast: %d\nTerrorshark: %d | Shark/Piranha: %d | FishCrew: %d | Ships: %d",
+                    closest, counts.SeaBoss, counts.Leviathan, counts.SeaBeast,
+                    counts.Terrorshark, counts.Shark, counts.FishCrew, counts.Ship
+                )
+            )
+
+            -- Shipwright Repair Status
+            Support.GetShipwrightProfile()
+            Support.GetPlankCount()
+            local rs = State.RepairStats
+            local plankStr = (rs.planks ~= nil) and (tostring(rs.planks) .. "/99") or "?"
+            local lvStr = (rs.level ~= nil) and tostring(rs.level) or "?"
+            local hpPlankStr = (rs.hpPerPlank ~= nil) and ("+" .. tostring(rs.hpPerPlank)) or "?"
+            local maxPlankStr = (rs.maxHpPerPlank ~= nil and rs.maxHpPerPlank > 0) and ("+" .. tostring(rs.maxHpPerPlank)) or "0"
+            local ultExtra = ""
+            if type(rs.lastFill) == "number" then
+                ultExtra = string.format(" (%.0f%%%s)", rs.lastFill * 100, (rs.lastTag and rs.lastTag ~= "") and (" " .. rs.lastTag) or "")
+            end
+            local xpLine = ""
+            if rs.expNext and rs.expNext > 0 and rs.level and rs.level < 25 then
+                local remXp = math.max(0, rs.expNext - (rs.exp or 0))
+                local planksRep = math.ceil(remXp / 4)
+                local planksTree = math.ceil(remXp / 10)
+                xpLine = string.format("\nXP: %d/%d (%s) | ~%d rep / ~%d arb", math.floor(rs.exp or 0), math.floor(rs.expNext), tostring(rs.nextMilestone), planksRep, planksTree)
+            elseif rs.level and rs.level >= 25 then
+                xpLine = "\nXP: MAX (Lv25 Heavy Hammer)"
+            end
+            local timingLine = ""
+            if type(rs.lastPingMs) == "number" then
+                timingLine = string.format(" | RTT: %dms | Err: %.3f", rs.lastPingMs, rs.lastErrFill or 0)
+            end
+            Util.SetPara(
+                UI.ParaRepair,
+                "Estado de Reparacion (Shipwright)",
+                string.format(
+                    "Estado: %s | Subclase: %s (Lv %s)%s\nPlanks: %s | HP/p: %s | MaxHP/p: %s | NoStun: %s\nBarco: %s | HP: %s\nModo: %s | Minigame: %s\nPerfect: %d | Regular: %d | Fail: %d | Ult: %s%s%s",
+                    tostring(rs.status), tostring(rs.subclass), lvStr, xpLine,
+                    plankStr, hpPlankStr, maxPlankStr, rs.ignoreStun and "Si" or "No",
+                    tostring(rs.targetName), tostring(rs.hpText),
+                    tostring(rs.mode), tostring(rs.mgText),
+                    rs.perfect, rs.regular, rs.fail, tostring(rs.lastGrade), ultExtra, timingLine
+                )
+            )
+        end)
+        task.wait(1.0)
+    end
+end)
+
+-- ==============================================================================
+-- UI CONSTRUCTION (Polar Hub 'Sea Events' Tab)
+-- ==============================================================================
+local function BuildUI()
+    local Window = Polar.Window or getgenv().PolarWindow
+    if not Window or type(Window.MakeTab) ~= "function" then
+        warn("[Polar SeaEvents] Polar.Window not available; API loaded headless.")
+        return
+    end
+
+    local Tab = Window:MakeTab({ Title = "Sea Events" })
+    Polar.TabSeaEvents = Tab
+    getgenv().PolarTabSeaEvents = Tab
+
+    -- 1. Sea Radar & Status
+    local SecRadar = Tab:AddSection("Radar y Telemetria")
+    UI.ParaDanger = SecRadar:AddParagraph({ Title = "Peligro y Clima", Text = "Escaneando..." })
+    UI.ParaBoat = SecRadar:AddParagraph({ Title = "Barco Actual", Text = "Escaneando..." })
+    UI.ParaIslands = SecRadar:AddParagraph({ Title = "Islas Especiales y Luna", Text = "Escaneando..." })
+    UI.ParaThreats = SecRadar:AddParagraph({ Title = "Amenazas Activas", Text = "Escaneando..." })
+    SecRadar:AddToggle({
+        Name = "Activar Radar en Vivo",
+        Desc = "Actualiza telemetria marina cada segundo",
+        Default = Config.RadarEnabled,
+        Callback = function(v) Config.RadarEnabled = v end,
+    })
+
+    -- 1.5 Intel Geografia y Entorno (Bloque 1)
+    local SecIntelGeo = Tab:AddSection("Intel Geografia y Entorno")
+    UI.ParaIntelGeo = SecIntelGeo:AddParagraph({ Title = "Geografia y Peligro (SeaMap / SeaWaves)", Text = "Escaneando..." })
+    UI.ParaIntelFog = SecIntelGeo:AddParagraph({ Title = "Bancos de Niebla (12) y WildSites", Text = "Escaneando..." })
+    SecIntelGeo:AddToggle({
+        Name = "Activar Intel Radar (Master)",
+        Desc = "Control global de deteccion geografica y de spawns instantaneos",
+        Default = Config.IntelEnabled,
+        Callback = function(v)
+            Config.IntelEnabled = v
+            if v then
+                Intel.SyncWatchers(false)
+            else
+                Intel.StopAll()
+            end
+        end,
+    })
+    SecIntelGeo:AddToggle({
+        Name = "Notificaciones Intel (Master)",
+        Desc = "Silencia o permite todas las notificaciones de estado Polar Hub de Intel",
+        Default = Config.IntelNotifyMaster,
+        Callback = function(v) Config.IntelNotifyMaster = v end,
+    })
+    SecIntelGeo:AddSlider({
+        Name = "Cooldown Antispam Notif",
+        Min = 0,
+        Max = 30,
+        Default = Config.IntelNotifyCooldown,
+        Step = 1,
+        Decimals = 0,
+        Suffix = " s",
+        Callback = function(v) Config.IntelNotifyCooldown = v end,
+    })
+    SecIntelGeo:AddButton({ Name = "Resumen Geografia (Notify)", Callback = Intel.ShowGeoSummaryNotify })
+    SecIntelGeo:AddButton({ Name = "Ver 12 Bancos de Niebla (Notify)", Callback = Intel.ShowFogSummaryNotify })
+
+    -- Danger & Exploring
+    SecIntelGeo:AddToggle({ Name = "[1] Detectar Peligro y Anillos", Default = Config.IntelDanger, Callback = function(v) Config.IntelDanger = v end })
+    SecIntelGeo:AddToggle({ Name = "Notif: Cambio Nivel Danger (0..6)", Default = Config.NotifyDangerLevel, Callback = function(v) Config.NotifyDangerLevel = v end })
+    SecIntelGeo:AddToggle({ Name = "Notif: Cerca Borde Anillo", Default = Config.NotifyDangerBorder, Callback = function(v) Config.NotifyDangerBorder = v end })
+    SecIntelGeo:AddSlider({
+        Name = "Distancia Alerta Borde Danger",
+        Min = 100,
+        Max = 1200,
+        Default = Config.DangerBorderAlertDist,
+        Step = 50,
+        Decimals = 0,
+        Suffix = " st",
+        Callback = function(v) Config.DangerBorderAlertDist = v end,
+    })
+    SecIntelGeo:AddToggle({ Name = "[1] Detectar Aguas Exploracion", Default = Config.IntelExploring, Callback = function(v) Config.IntelExploring = v end })
+    SecIntelGeo:AddToggle({ Name = "Notif: Entrar/Salir Exploracion", Default = Config.NotifyExploring, Callback = function(v) Config.NotifyExploring = v end })
+    SecIntelGeo:AddToggle({ Name = "Notif: Entrar/Salir Zona Calma", Default = Config.NotifyCalmZone, Callback = function(v) Config.NotifyCalmZone = v end })
+
+    -- Fog Banks
+    SecIntelGeo:AddToggle({ Name = "[1] Detectar 12 Bancos Niebla", Default = Config.IntelFogBanks, Callback = function(v) Config.IntelFogBanks = v end })
+    SecIntelGeo:AddToggle({ Name = "Notif: Entrar/Salir Niebla", Default = Config.NotifyFogEnter, Callback = function(v) Config.NotifyFogEnter = v end })
+    SecIntelGeo:AddToggle({ Name = "Notif: Banco Niebla Cercano", Default = Config.NotifyFogNear, Callback = function(v) Config.NotifyFogNear = v end })
+    SecIntelGeo:AddSlider({
+        Name = "Distancia Alerta Niebla",
+        Min = 200,
+        Max = 2500,
+        Default = Config.FogNearAlertDist,
+        Step = 100,
+        Decimals = 0,
+        Suffix = " st",
+        Callback = function(v) Config.FogNearAlertDist = v end,
+    })
+
+    -- WildSites
+    SecIntelGeo:AddToggle({
+        Name = "[1] Detectar WildSites",
+        Default = Config.IntelWildSites,
+        Callback = function(v) Config.IntelWildSites = v; Intel.SyncWatchers(false) end,
+    })
+    SecIntelGeo:AddToggle({ Name = "Notif: Nueva WildSite Abierta", Default = Config.NotifyWildSpawn, Callback = function(v) Config.NotifyWildSpawn = v end })
+    SecIntelGeo:AddToggle({ Name = "Notif: WildSite Oculta en Niebla", Default = Config.NotifyWildHiddenInFog, Callback = function(v) Config.NotifyWildHiddenInFog = v end })
+    SecIntelGeo:AddToggle({ Name = "Notif: WildSite Cercana / Reveal", Default = Config.NotifyWildNear, Callback = function(v) Config.NotifyWildNear = v end })
+    SecIntelGeo:AddSlider({
+        Name = "Distancia Alerta WildSite",
+        Min = 300,
+        Max = 3000,
+        Default = Config.WildNearAlertDist,
+        Step = 100,
+        Decimals = 0,
+        Suffix = " st",
+        Callback = function(v) Config.WildNearAlertDist = v end,
+    })
+
+    -- Dynamic Hazards
+    SecIntelGeo:AddToggle({ Name = "[1] Detectar Peligros Dinamicos", Default = Config.IntelHazards, Callback = function(v) Config.IntelHazards = v end })
+    SecIntelGeo:AddToggle({ Name = "Notif: Storms (Tormentas)", Default = Config.NotifyStorms, Callback = function(v) Config.NotifyStorms = v end })
+    SecIntelGeo:AddToggle({ Name = "Notif: Vortices (Remolinos)", Default = Config.NotifyVortices, Callback = function(v) Config.NotifyVortices = v end })
+    SecIntelGeo:AddToggle({ Name = "Notif: Twisters (Tornados)", Default = Config.NotifyTwisters, Callback = function(v) Config.NotifyTwisters = v end })
+    SecIntelGeo:AddToggle({ Name = "Notif: Rogue Waves (Olas Gig.)", Default = Config.NotifyRogueWaves, Callback = function(v) Config.NotifyRogueWaves = v end })
+    SecIntelGeo:AddToggle({ Name = "Notif: Blizzards (Ventiscas)", Default = Config.NotifyBlizzards, Callback = function(v) Config.NotifyBlizzards = v end })
+
+    -- Weather & SeaFalls
+    SecIntelGeo:AddToggle({ Name = "[1] Detectar Clima/Viento/Bioma", Default = Config.IntelWeather, Callback = function(v) Config.IntelWeather = v end })
+    SecIntelGeo:AddToggle({ Name = "Notif: Cambio Intensidad Olas", Default = Config.NotifyIntensity, Callback = function(v) Config.NotifyIntensity = v end })
+    SecIntelGeo:AddToggle({ Name = "Notif: Cambio Viento", Default = Config.NotifyWind, Callback = function(v) Config.NotifyWind = v end })
+    SecIntelGeo:AddToggle({ Name = "Notif: Cambio Bioma Marino", Default = Config.NotifyBiome, Callback = function(v) Config.NotifyBiome = v end })
+    SecIntelGeo:AddToggle({ Name = "[1] Detectar Borde SeaFalls", Default = Config.IntelSeaFalls, Callback = function(v) Config.IntelSeaFalls = v end })
+    SecIntelGeo:AddToggle({ Name = "Notif: Alerta SeaFalls (Pull/Edge)", Default = Config.NotifySeaFalls, Callback = function(v) Config.NotifySeaFalls = v end })
+
+    -- 1.6 Intel Deteccion Instantanea (Bloque 2)
+    local SecIntelSpawns = Tab:AddSection("Intel Deteccion Instantanea")
+    UI.ParaIntelSpawns = SecIntelSpawns:AddParagraph({ Title = "Deteccion Instantanea (Activos Ahora)", Text = "Escaneando..." })
+    UI.ParaIntelAlerts = SecIntelSpawns:AddParagraph({ Title = "Historial Alertas Polar Hub", Text = "Sin alertas aun." })
+    SecIntelSpawns:AddButton({ Name = "Resumen Spawns Activos (Notify)", Callback = Intel.ShowSpawnsSummaryNotify })
+    SecIntelSpawns:AddButton({
+        Name = "Escanear Todo Ahora (Re-Alertar)",
+        Callback = function()
+            Intel.ResetDedupe()
+            State.Intel.StartedOnce = true
+            Intel.StopAll()
+            Intel.SyncWatchers(false)
+            Intel.Tick(Intel.GetPlayerPos())
+            Util.Notify("Intel Radar", "Cache reiniciado y escaneo completado.", 3)
+        end,
+    })
+
+    -- SeaImposters
+    SecIntelSpawns:AddToggle({
+        Name = "[2] Detectar SeaImposters",
+        Desc = "Detecta criaturas e islas antes de render 3D o tras la niebla",
+        Default = Config.IntelImposters,
+        Callback = function(v) Config.IntelImposters = v; Intel.SyncWatchers(false) end,
+    })
+    SecIntelSpawns:AddToggle({ Name = "Notif: Shark (Imposter)", Default = Config.NotifyImpShark, Callback = function(v) Config.NotifyImpShark = v end })
+    SecIntelSpawns:AddToggle({ Name = "Notif: Terrorshark + Colores", Default = Config.NotifyImpTerrorshark, Callback = function(v) Config.NotifyImpTerrorshark = v end })
+    SecIntelSpawns:AddToggle({ Name = "Notif: SeaBeast + Variantes", Default = Config.NotifyImpSeaBeast, Callback = function(v) Config.NotifyImpSeaBeast = v end })
+    SecIntelSpawns:AddToggle({ Name = "Notif: WreckHull (Naufragio)", Default = Config.NotifyImpWreck, Callback = function(v) Config.NotifyImpWreck = v end })
+    SecIntelSpawns:AddToggle({ Name = "Notif: Mirage Island (Imposter)", Default = Config.NotifyImpMirage, Callback = function(v) Config.NotifyImpMirage = v end })
+    SecIntelSpawns:AddToggle({ Name = "Notif: Prehistoric (Imposter)", Default = Config.NotifyImpPrehistoric, Callback = function(v) Config.NotifyImpPrehistoric = v end })
+    SecIntelSpawns:AddToggle({ Name = "Notif: Leviathan Gate (Frozen)", Default = Config.NotifyImpLeviathanGate, Callback = function(v) Config.NotifyImpLeviathanGate = v end })
+    SecIntelSpawns:AddToggle({ Name = "Notif: Shipwreck (Haunted)", Default = Config.NotifyImpShipwreck, Callback = function(v) Config.NotifyImpShipwreck = v end })
+    SecIntelSpawns:AddToggle({ Name = "Notif: Treasure Island (Imposter)", Default = Config.NotifyImpTreasure, Callback = function(v) Config.NotifyImpTreasure = v end })
+    SecIntelSpawns:AddToggle({ Name = "Notif: Sheets Nuevos/Desconocidos", Default = Config.NotifyImpUnknown, Callback = function(v) Config.NotifyImpUnknown = v end })
+
+    -- SeaIslandMasses (Lairs)
+    SecIntelSpawns:AddToggle({
+        Name = "[2] Detectar SeaIslandMasses (Lairs)",
+        Desc = "Detecta Lairs replicadas, reveal timeline, standing y hundimiento",
+        Default = Config.IntelIslandMasses,
+        Callback = function(v) Config.IntelIslandMasses = v; Intel.SyncWatchers(false) end,
+    })
+    SecIntelSpawns:AddToggle({ Name = "Notif: Spawn Nueva Lair", Default = Config.NotifyMassSpawn, Callback = function(v) Config.NotifyMassSpawn = v end })
+    SecIntelSpawns:AddToggle({ Name = "Notif: Reveal/Rift Lair", Default = Config.NotifyMassReveal, Callback = function(v) Config.NotifyMassReveal = v end })
+    SecIntelSpawns:AddToggle({ Name = "Notif: Lair Lista (Standing)", Default = Config.NotifyMassStanding, Callback = function(v) Config.NotifyMassStanding = v end })
+    SecIntelSpawns:AddToggle({ Name = "Notif: Lair Hundiendose", Default = Config.NotifyMassSink, Callback = function(v) Config.NotifyMassSink = v end })
+
+    -- Locations (_WorldOrigin.Locations)
+    SecIntelSpawns:AddToggle({
+        Name = "[2] Detectar Locations (Dungeon/Esp)",
+        Desc = "Usa IslandRadius para detectar islas Dungeon y especiales",
+        Default = Config.IntelLocations,
+        Callback = function(v) Config.IntelLocations = v; Intel.SyncWatchers(false) end,
+    })
+    SecIntelSpawns:AddToggle({ Name = "Notif: Location Dungeon", Default = Config.NotifyLocDungeon, Callback = function(v) Config.NotifyLocDungeon = v end })
+    SecIntelSpawns:AddToggle({ Name = "Notif: Location Especial", Default = Config.NotifyLocSpecial, Callback = function(v) Config.NotifyLocSpecial = v end })
+
+    -- CollectionService Tags
+    SecIntelSpawns:AddToggle({
+        Name = "[2] Detectar Tag DungeonRift",
+        Default = Config.IntelDungeonRift,
+        Callback = function(v) Config.IntelDungeonRift = v; Intel.SyncWatchers(false) end,
+    })
+    SecIntelSpawns:AddToggle({ Name = "Notif: DungeonRift Spawn", Default = Config.NotifyDungeonRift, Callback = function(v) Config.NotifyDungeonRift = v end })
+    SecIntelSpawns:AddToggle({ Name = "Notif: Rift Open/Close/Jugadores", Default = Config.NotifyRiftState, Callback = function(v) Config.NotifyRiftState = v end })
+    SecIntelSpawns:AddToggle({
+        Name = "[2] Detectar Tag DemonicPool",
+        Default = Config.IntelDemonicPool,
+        Callback = function(v) Config.IntelDemonicPool = v; Intel.SyncWatchers(false) end,
+    })
+    SecIntelSpawns:AddToggle({ Name = "Notif: DemonicPool (Venom/Dark/Pain)", Default = Config.NotifyDemonicPool, Callback = function(v) Config.NotifyDemonicPool = v end })
+    SecIntelSpawns:AddToggle({
+        Name = "[2] Detectar Tag SinkingIsland",
+        Default = Config.IntelSinkingTag,
+        Callback = function(v) Config.IntelSinkingTag = v; Intel.SyncWatchers(false) end,
+    })
+    SecIntelSpawns:AddToggle({ Name = "Notif: Tag SinkingIsland", Default = Config.NotifySinkingTag, Callback = function(v) Config.NotifySinkingTag = v end })
+
+    -- SeaBosses (KingGravelhead)
+    SecIntelSpawns:AddToggle({ Name = "[2] Detectar SeaBoss (9000+ st)", Default = Config.IntelSeaBosses, Callback = function(v) Config.IntelSeaBosses = v end })
+    SecIntelSpawns:AddToggle({ Name = "Notif: KingGravelhead / SeaBoss", Default = Config.NotifySeaBosses, Callback = function(v) Config.NotifySeaBosses = v end })
+    SecIntelSpawns:AddToggle({ Name = "Notif: Cambio Modo SeaBoss", Default = Config.NotifySeaBossMode, Callback = function(v) Config.NotifySeaBossMode = v end })
+
+    -- 2. Boat & Auto Sail
+    local SecBoat = Tab:AddSection("Barco y Piloto Automatico")
+    SecBoat:AddDropdown({
+        Name = "Barco a Comprar (Explorar Sea)",
+        Options = BOAT_OPTIONS,
+        Default = BOAT_ID_TO_LABEL[Config.SelectedBoat] or BOAT_OPTIONS[1],
+        Callback = function(v)
+            Config.SelectedBoat = BOAT_LABEL_TO_ID[v] or v
+            State.LastAutoBuyTick = 0
+        end,
+    })
+    SecBoat:AddButton({
+        Name = "Comprar / Spawnear Barco",
+        Callback = function()
+            State.LastAutoBuyTick = os.clock()
+            State.AutoBuyBlockedBoats[Config.SelectedBoat] = nil
+            Boat.BuyBoat(Config.SelectedBoat)
+        end,
+    })
+    SecBoat:AddButton({
+        Name = "Cotizar Refit de Barco (Beli)",
+        Callback = function()
+            local cost, bName = Boat.QuoteRefit()
+            Util.Notify("Refit Boat", (cost and cost > 0) and (tostring(bName) .. ": $" .. tostring(math.floor(cost))) or State.LastRefitQuote, 4)
+        end,
+    })
+    SecBoat:AddButton({
+        Name = "Refit Barco Ahora (Beli)",
+        Callback = function() Boat.RefitBoat() end,
+    })
+    SecBoat:AddButton({
+        Name = "Verificar Barcos Desbloqueados",
+        Callback = function() Boat.CheckUnlockedBoats() end,
+    })
+    SecBoat:AddButton({
+        Name = "Abordar Mi Barco",
+        Callback = function()
+            local b = Boat.FindOwnBoat()
+            if b then
+                local ok = Boat.SitOnHelm(b)
+                Util.Notify("Sea Events", ok and ("Abordaste " .. b.Name) or ("Acercandote a " .. b.Name), 3)
+            else
+                Util.Notify("Sea Events", "No se encontro ningun barco propio cercano.", 3)
+            end
+        end,
+    })
+    SecBoat:AddToggle({
+        Name = "Auto Abordar al Caer",
+        Desc = "Vuelve al timon limpiando movers (ServerSeat seguro)",
+        Default = Config.AutoReboard,
+        Callback = function(v) Config.AutoReboard = v end,
+    })
+    SecBoat:AddToggle({
+        Name = "Explorar Sea (Auto Navegar)",
+        Desc = "Si no tienes barco, compra el elegido arriba y navega usando Input oficial",
+        Default = Config.AutoSail,
+        Callback = function(v)
+            Config.AutoSail = v
+            if v then
+                State.LastAutoBuyTick = 0
+            else
+                Boat.RestoreInputHook()
+            end
+        end,
+    })
+    SecBoat:AddDropdown({
+        Name = "Modo de Rumbo",
+        Options = HEADING_MODES,
+        Default = Config.HeadingMode,
+        Callback = function(v) Config.HeadingMode = v end,
+    })
+    SecBoat:AddSlider({
+        Name = "Nivel de Peligro Objetivo",
+        Min = 1,
+        Max = 6,
+        Default = Config.TargetDanger,
+        Step = 1,
+        Decimals = 0,
+        Callback = function(v) Config.TargetDanger = v end,
+    })
+    SecBoat:AddToggle({
+        Name = "Auto Esquivar Peligros",
+        Desc = "Evita RogueWaves, Twisters, Vortices e islas",
+        Default = Config.AvoidHazards,
+        Callback = function(v) Config.AvoidHazards = v end,
+    })
+    SecBoat:AddToggle({
+        Name = "Auto Boost (The Sentinel)",
+        Desc = "Evita doble consumo (0.5s cooldown) y espera lift=0 para recargar",
+        Default = Config.AutoBoost,
+        Callback = function(v)
+            Config.AutoBoost = v
+            if not v then Boat.SetBoost(false) end
+        end,
+    })
+    SecBoat:AddDropdown({
+        Name = "Modo de Boost",
+        Options = BOOST_MODES,
+        Default = Config.BoostMode,
+        Callback = function(v) Config.BoostMode = v end,
+    })
+    SecBoat:AddSlider({
+        Name = "Altura Max Anti-Glide",
+        Min = 4,
+        Max = 120,
+        Default = Config.BoostMaxLift,
+        Step = 2,
+        Decimals = 0,
+        Suffix = " st",
+        Callback = function(v) Config.BoostMaxLift = v end,
+    })
+    SecBoat:AddToggle({
+        Name = "Cruise Suave (+20% Vel)",
+        Desc = "Mantiene timon <= 0.28 sin peligros para cargar el bonus Cruise",
+        Default = Config.CruiseSmoothSteer,
+        Callback = function(v) Config.CruiseSmoothSteer = v end,
+    })
+    SecBoat:AddToggle({
+        Name = "Caminar sobre el Agua",
+        Desc = "Plataforma dinamica sincronizada con SeaWaves.getHeight",
+        Default = Config.WalkOnWater,
+        Callback = function(v) Config.WalkOnWater = v end,
+    })
+
+    -- 3. Sea Event Farm
+    local SecFarm = Tab:AddSection("Combate de Eventos Marinos")
+    SecFarm:AddToggle({
+        Name = "Auto Hunt Sea Events",
+        Desc = "Desmonta, ataca objetivos priorizados y vuelve al barco",
+        Default = Config.AutoHuntEvents,
+        Callback = function(v)
+            Config.AutoHuntEvents = v
+            if not v then
+                State.ActiveCombat = false
+                Util.CancelMovement()
+            end
+        end,
+    })
+    SecFarm:AddToggle({ Name = "Cazar Sea Beasts", Default = Config.HuntSeaBeast, Callback = function(v) Config.HuntSeaBeast = v end })
+    SecFarm:AddToggle({ Name = "Cazar Terrorsharks", Default = Config.HuntTerrorshark, Callback = function(v) Config.HuntTerrorshark = v end })
+    SecFarm:AddToggle({ Name = "Cazar Sharks y Piranhas", Default = Config.HuntSharksPiranhas, Callback = function(v) Config.HuntSharksPiranhas = v end })
+    SecFarm:AddToggle({ Name = "Cazar Fish Crew", Default = Config.HuntFishCrew, Callback = function(v) Config.HuntFishCrew = v end })
+    SecFarm:AddToggle({ Name = "Cazar Barcos Enemigos", Default = Config.HuntEnemyShips, Callback = function(v) Config.HuntEnemyShips = v end })
+    SecFarm:AddToggle({ Name = "Cazar King Gravelhead", Default = Config.HuntKingGravelhead, Callback = function(v) Config.HuntKingGravelhead = v end })
+    SecFarm:AddToggle({ Name = "Asistir Leviathan", Default = Config.HuntLeviathan, Callback = function(v) Config.HuntLeviathan = v end })
+    SecFarm:AddToggle({ Name = "Usar Skills (Z/X/C/V)", Default = Config.UseSkills, Callback = function(v) Config.UseSkills = v end })
+    SecFarm:AddToggle({ Name = "Volver al Barco al Terminar", Default = Config.ReturnToBoat, Callback = function(v) Config.ReturnToBoat = v end })
+    SecFarm:AddDropdown({
+        Name = "Arma de Combate",
+        Options = WEAPON_LIST,
+        Default = Config.WeaponType,
+        Callback = function(v) Config.WeaponType = v end,
+    })
+    SecFarm:AddSlider({
+        Name = "Altura de Hover Segura",
+        Min = 15,
+        Max = 70,
+        Default = Config.HoverHeight,
+        Step = 1,
+        Decimals = 0,
+        Suffix = " st",
+        Callback = function(v) Config.HoverHeight = v end,
+    })
+    SecFarm:AddSlider({
+        Name = "Rango de Deteccion",
+        Min = 200,
+        Max = 2500,
+        Default = Config.EventRange,
+        Step = 50,
+        Decimals = 0,
+        Suffix = " m",
+        Callback = function(v) Config.EventRange = v end,
+    })
+
+    -- 4. Cannons
+    local SecCannon = Tab:AddSection("Canones y Volleys")
+    SecCannon:AddToggle({
+        Name = "Auto Torreta (CannonAim)",
+        Desc = "Apunta y dispara cuando estas sentado en un canon",
+        Default = Config.AutoTurretCannon,
+        Callback = function(v) Config.AutoTurretCannon = v end,
+    })
+    SecCannon:AddToggle({
+        Name = "Auto Broadside Volley",
+        Desc = "Dispara FireVolley desde el timon si hay canones listos",
+        Default = Config.AutoBroadsideVolley,
+        Callback = function(v) Config.AutoBroadsideVolley = v end,
+    })
+    SecCannon:AddSlider({
+        Name = "Rango de Canones",
+        Min = 100,
+        Max = 1200,
+        Default = Config.CannonRange,
+        Step = 25,
+        Decimals = 0,
+        Suffix = " m",
+        Callback = function(v) Config.CannonRange = v end,
+    })
+
+    -- 5. Special Islands & Loot
+    local SecIsles = Tab:AddSection("Islas Especiales y Botin")
+    SecIsles:AddButton({ Name = "Ir a Pico de Mirage Island", Callback = Islands.GoToMiragePeak })
+    SecIsles:AddButton({
+        Name = "Ir a Blue Gear (Mirage)",
+        Callback = function()
+            local g = Islands.FindMirageGear()
+            if g then
+                Util.SafeMoveTo(CFrame.new(g.Position + Vector3.new(0, 3, 0)))
+            else
+                Util.Notify("Mirage Island", "Blue Gear no encontrado en MysticIsland.", 3)
+            end
+        end,
+    })
+    SecIsles:AddToggle({ Name = "ESP Blue Gear", Default = Config.MirageGearESP, Callback = function(v) Config.MirageGearESP = v end })
+    SecIsles:AddButton({ Name = "Mirar a la Luna (Mirage)", Callback = Islands.LookAtMoon })
+
+    SecIsles:AddButton({
+        Name = "Ir a Kitsune Island",
+        Callback = function()
+            local p = Util.GetIslandPosition("KitsuneIsland", "Kitsune")
+            if p then Util.SafeMoveTo(CFrame.new(p + Vector3.new(0, 25, 0))) else Util.Notify("Kitsune", "No activa.", 3) end
+        end,
+    })
+    SecIsles:AddButton({ Name = "Activar Kitsune Shrine", Callback = Islands.WakeKitsuneShrine })
+    SecIsles:AddToggle({ Name = "Auto Recoger Azure Embers", Default = Config.AutoAzureEmbers, Callback = function(v) Config.AutoAzureEmbers = v end })
+    SecIsles:AddButton({ Name = "Ofrendar Azure Embers", Callback = Islands.SubmitKitsuneShrine })
+
+    SecIsles:AddButton({
+        Name = "Ir a Prehistoric Island",
+        Callback = function()
+            local p = Util.GetIslandPosition("PrehistoricIsland", "Prehistoric")
+            if p then Util.SafeMoveTo(CFrame.new(p + Vector3.new(0, 45, 0))) else Util.Notify("Prehistoric", "No activa.", 3) end
+        end,
+    })
+    SecIsles:AddToggle({ Name = "Auto Defender Reliquia", Default = Config.AutoPrehistoricDefend, Callback = function(v) Config.AutoPrehistoricDefend = v end })
+    SecIsles:AddToggle({ Name = "Auto Dragon Eggs", Default = Config.AutoPrehistoricEggs, Callback = function(v) Config.AutoPrehistoricEggs = v end })
+
+    UI.ParaSpy = SecIsles:AddParagraph({ Title = "Estado Spy (Leviathan)", Text = State.SpyStatusText })
+    SecIsles:AddButton({
+        Name = "Consultar Spy (InfoLeviathan 1)",
+        Callback = function()
+            local ok, res = Util.InvokeCommF("InfoLeviathan", "1")
+            local msg = ok and ("Codigo: " .. tostring(res)) or "Error"
+            State.SpyStatusText = msg
+            Util.SetPara(UI.ParaSpy, "Estado Spy (Leviathan)", msg)
+            Util.Notify("Leviathan Spy", msg, 3)
+        end,
+    })
+    SecIsles:AddButton({
+        Name = "Sobornar Spy (1,500 Frag)",
+        Callback = function()
+            local ok, res = Util.InvokeCommF("InfoLeviathan", "2")
+            local msg = ok and ("Resultado: " .. tostring(res)) or "Error"
+            State.SpyStatusText = msg
+            Util.SetPara(UI.ParaSpy, "Estado Spy (Leviathan)", msg)
+            Util.Notify("Leviathan Spy", msg, 3)
+        end,
+    })
+    SecIsles:AddButton({
+        Name = "Abrir Puerta Leviathan",
+        Callback = function()
+            local ok, r1, r2 = Util.InvokeCommF("OpenLeviathanGate")
+            Util.Notify("Leviathan Gate", ok and (tostring(r1) .. " " .. tostring(r2 or "")) or "Error", 4)
+        end,
+    })
+    SecIsles:AddButton({
+        Name = "Ir a Frozen Dimension",
+        Callback = function()
+            local p = Util.GetIslandPosition("Frozen Dimension", "Frozen")
+            if p then Util.SafeMoveTo(CFrame.new(p + Vector3.new(0, 35, 0))) else Util.Notify("Frozen Dimension", "No activa.", 3) end
+        end,
+    })
+    SecIsles:AddToggle({ Name = "Auto Cavar Tesoros (DigPrompt)", Default = Config.AutoDigTreasure, Callback = function(v) Config.AutoDigTreasure = v end })
+    SecIsles:AddToggle({ Name = "Auto Recoger Chef Drops", Default = Config.AutoChefDrops, Callback = function(v) Config.AutoChefDrops = v end })
+
+    -- 6. Shipwright & Chef
+    local SecSupport = Tab:AddSection("Shipwright y Chef")
+    UI.ParaRepair = SecSupport:AddParagraph({
+        Title = "Estado de Reparacion (Shipwright)",
+        Text = "Estado: Inactivo | Subclase: ?\nPerfect: 0 | Regular: 0 | Fail: 0",
+    })
+    SecSupport:AddToggle({
+        Name = "Click Asegurado (Auto Perfect)",
+        Desc = "Hookea RepairShip.M1Up: asegura Perfect (Err 0.000) cuando reparas tu manualmente",
+        Default = Config.AutoPerfectClick,
+        Callback = function(v)
+            Config.AutoPerfectClick = v
+            if v then
+                local ok = Support.InstallPerfectClickAssist()
+                if ok then
+                    Util.Notify("Click Asegurado", "Activado! Solo haz click o manten en la marca y dara Perfect.", 4)
+                end
+            else
+                Support.RestorePerfectClickAssist()
+                Util.Notify("Click Asegurado", "Desactivado y RepairShip.M1Up restaurado.", 3)
+            end
+        end,
+    })
+    SecSupport:AddToggle({
+        Name = "Auto-Soltar en Perfect (Sin Timing)",
+        Desc = "Con Click Asegurado activo, no necesitas soltar tu: dispara solo en el nucleo dorado",
+        Default = Config.AutoPerfectRelease,
+        Callback = function(v) Config.AutoPerfectRelease = v end,
+    })
+    SecSupport:AddToggle({
+        Name = "Auto Reparar Barco (Shipwright)",
+        Desc = "Invoca _RepairHammer oficial (RequestHammer), entra al barco y acierta Perfect",
+        Default = Config.AutoRepairBoat,
+        Callback = function(v)
+            Config.AutoRepairBoat = v
+            if v then
+                State.RepairNoPlankUntil = 0
+                State.RepairNoProgressSwings = 0
+            else
+                if not State.ManualRepair then
+                    Support.StopRepair(true)
+                end
+            end
+        end,
+    })
+    SecSupport:AddDropdown({
+        Name = "Modo de Reparacion",
+        Options = REPAIR_MODES,
+        Default = Config.RepairMode,
+        Callback = function(v) Config.RepairMode = v end,
+    })
+    SecSupport:AddDropdown({
+        Name = "Objetivo de Reparacion",
+        Options = REPAIR_TARGET_MODES,
+        Default = Config.RepairTargetMode,
+        Callback = function(v) Config.RepairTargetMode = v end,
+    })
+    SecSupport:AddSlider({
+        Name = "Iniciar si HP menor a",
+        Min = 20,
+        Max = 95,
+        Default = Config.RepairThreshold,
+        Step = 5,
+        Decimals = 0,
+        Suffix = "%",
+        Callback = function(v) Config.RepairThreshold = v end,
+    })
+    SecSupport:AddSlider({
+        Name = "Detener al llegar a",
+        Min = 50,
+        Max = 100,
+        Default = Config.RepairStopAt,
+        Step = 1,
+        Decimals = 0,
+        Suffix = "%",
+        Callback = function(v) Config.RepairStopAt = v end,
+    })
+    SecSupport:AddToggle({
+        Name = "Pausar Navegacion al Reparar",
+        Desc = "Mantiene el barco quieto mientras reparas en cubierta",
+        Default = Config.RepairPauseSail,
+        Callback = function(v) Config.RepairPauseSail = v end,
+    })
+    SecSupport:AddToggle({
+        Name = "Reparar hasta MaxHP Original",
+        Desc = "Usa OriginalMaxHealth (requiere Hull Mechanic para subir MaxHP)",
+        Default = Config.RepairOriginalMaxHP,
+        Callback = function(v) Config.RepairOriginalMaxHP = v end,
+    })
+    SecSupport:AddButton({
+        Name = "Reparar Barco Ahora (100%)",
+        Callback = function()
+            State.RepairNoPlankUntil = 0
+            State.RepairNoProgressSwings = 0
+            State.ManualRepair = true
+            Util.Notify("Shipwright", "Iniciando reparacion completa...", 3)
+        end,
+    })
+    SecSupport:AddButton({
+        Name = "Detener Reparacion",
+        Callback = function()
+            Support.StopRepair(true)
+            Util.Notify("Shipwright", "Reparacion detenida y martillo guardado.", 3)
+        end,
+    })
+    SecSupport:AddToggle({
+        Name = "Auto Refill Planks (TreeFarm Global)",
+        Desc = "Si tienes 0 planks con Shipwright, inicia Polar.TreeFarm hasta 99",
+        Default = Config.AutoRefillPlanks,
+        Callback = function(v) Config.AutoRefillPlanks = v end,
+    })
+    SecSupport:AddButton({
+        Name = "Iniciar Farm Wooden Plank (99)",
+        Callback = function()
+            local tf = Support.EnsureTreeFarm()
+            if tf and type(tf.Start) == "function" then
+                tf.Start("WoodenPlank")
+            else
+                Util.Notify("Tree Farm", "polar_tree_farm.lua no encontrado.", 4)
+            end
+        end,
+    })
+    SecSupport:AddButton({
+        Name = "Construir Fogata (Wooden Plank)",
+        Callback = function() Support.BuildCampfire() end,
+    })
+    SecSupport:AddToggle({
+        Name = "Auto Comer Chef Platter",
+        Desc = "Come platos cercanos (<12 studs) no comidos",
+        Default = Config.AutoEatPlatter,
+        Callback = function(v) Config.AutoEatPlatter = v end,
+    })
+
+    -- 7. Auto Fishing
+    local SecFish = Tab:AddSection("Pesca Automatica (Update 31)")
+    SecFish:AddToggle({
+        Name = "Auto Pescar",
+        Desc = "Usa FishingRequest/FishingRemote oficial; pausa si hay BossBattle",
+        Default = Config.AutoFish,
+        Callback = function(v) Config.AutoFish = v end,
+    })
+    SecFish:AddSlider({
+        Name = "Fuerza de Lanzamiento",
+        Min = 30,
+        Max = 100,
+        Default = Config.CastStrength,
+        Step = 5,
+        Decimals = 0,
+        Callback = function(v) Config.CastStrength = v end,
+    })
+    SecFish:AddSlider({
+        Name = "Tiempo de Captura",
+        Min = 0.8,
+        Max = 5.0,
+        Default = Config.CatchDelay,
+        Step = 0.1,
+        Decimals = 1,
+        Suffix = " s",
+        Callback = function(v) Config.CatchDelay = v end,
+    })
+    SecFish:AddToggle({ Name = "Auto Vender Peces (60s)", Default = Config.AutoSellFish, Callback = function(v) Config.AutoSellFish = v end })
+    SecFish:AddButton({ Name = "Vender Peces Ahora", Callback = function() Fishing.SellFish(false) end })
+    SecFish:AddButton({ Name = "Vender Peces Corrompidos", Callback = function() Fishing.SellFish(true) end })
+    SecFish:AddButton({ Name = "Reclamar Cana Gratis", Callback = Fishing.ClaimFreeRod })
+
+    -- 8. Safety & Cleanup
+    local SecSafe = Tab:AddSection("Seguridad y Limpieza")
+    SecSafe:AddButton({
+        Name = "Detener Todo Sea Events",
+        Callback = function()
+            FullStopAll()
+            Util.Notify("Sea Events", "Todas las funciones detenidas y hooks restaurados.", 3)
+        end,
+    })
+end
+
+-- Expose APIs for headless/external calls
+SeaEvents.Config = Config
+SeaEvents.State = State
+SeaEvents.Boat = Boat
+SeaEvents.Hazards = Hazards
+SeaEvents.Combat = Combat
+SeaEvents.Cannons = Cannons
+SeaEvents.Islands = Islands
+SeaEvents.Support = Support
+SeaEvents.Fishing = Fishing
+SeaEvents.Intel = Intel
+SeaEvents.StopAll = FullStopAll
+
+pcall(BuildUI)
+if Config.IntelEnabled then
+    task.defer(function()
+        if Util.IsAlive() and Config.IntelEnabled then
+            pcall(Intel.SyncWatchers, true)
+        end
+    end)
+end
+print("[Polar Hub] Sea Events Update 31 module initialized.")
+
+return SeaEvents

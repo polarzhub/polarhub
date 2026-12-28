@@ -1456,3 +1456,56 @@ task.spawn(function()
         end
     end
 end)
+
+-- ==================== 6.5 GLOBAL TREE & DESTRUCTIBLE FARM ====================
+pcall(function()
+    if type(getgenv().PolarLoadScript) == "function" then
+        local ok, res = getgenv().PolarLoadScript("polar_tree_farm.lua")
+        if not ok then
+            warn("[Polar Hub] Tree Farm load warning: " .. tostring(res))
+        end
+    elseif readfile then
+        for _, p in ipairs({ "polar_tree_farm.lua", "polarhub_repo/polar_tree_farm.lua" }) do
+            local okRead, content = pcall(readfile, p)
+            if okRead and type(content) == "string" and #content > 100 then
+                local fn, err = loadstring(content)
+                if fn then
+                    local okRun, runErr = pcall(fn)
+                    if not okRun then
+                        warn("[Polar Hub] Tree Farm runtime warning: " .. tostring(runErr))
+                    end
+                    return
+                else
+                    warn("[Polar Hub] Tree Farm compile warning: " .. tostring(err))
+                end
+            end
+        end
+    end
+end)
+
+-- ==================== 7. UPDATE 31 SEA EVENTS MODULE ====================
+pcall(function()
+    if type(getgenv().PolarLoadScript) == "function" then
+        local ok, res = getgenv().PolarLoadScript("polar_sea_events.lua")
+        if not ok then
+            warn("[Polar Hub] Sea Events load warning: " .. tostring(res))
+        end
+    elseif readfile then
+        for _, p in ipairs({ "polar_sea_events.lua", "polarhub_repo/polar_sea_events.lua" }) do
+            local okRead, content = pcall(readfile, p)
+            if okRead and type(content) == "string" and #content > 100 then
+                local fn, err = loadstring(content)
+                if fn then
+                    local okRun, runErr = pcall(fn)
+                    if not okRun then
+                        warn("[Polar Hub] Sea Events runtime warning: " .. tostring(runErr))
+                    end
+                    return
+                else
+                    warn("[Polar Hub] Sea Events compile warning: " .. tostring(err))
+                end
+            end
+        end
+    end
+end)
+

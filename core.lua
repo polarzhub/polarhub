@@ -1929,15 +1929,26 @@ function Polar.Teleport:ToIsland(islandName)
   ["hydra island"] = Vector3.new(5214.3, 1000.4, 759.5),
   ["dragon dojo"] = Vector3.new(5868.4, 1204.6, 870.8),
   ["great tree"] = Vector3.new(2485.7, 73.3, -6788.7),
+  ["temple of time"] = Vector3.new(28974.2, 14889.0, -119.1),
+  ["ancient clock"] = Vector3.new(29523.0, 15094.0, -88.0),
+  ["secret temple"] = Vector3.new(5226.0, 63.0, 858.0),
+  ["friendly arena"] = Vector3.new(5012.0, 72.0, -1571.0),
   ["floating turtle"] = Vector3.new(-12680.4, 389.9, -9902.1),
   ["turtle"] = Vector3.new(-12680.4, 389.9, -9902.1),
   ["mansion"] = Vector3.new(-12547.8, 337.2, -7487.1),
   ["beautiful pirate domain"] = Vector3.new(5366.5, 71.1, -225.9),
   ["haunted castle"] = Vector3.new(-9517.0, 172.0, 6078.4),
   ["sea of treats"] = Vector3.new(-2022.3, 36.9, -12031.0),
+  ["cake land"] = Vector3.new(-2022.3, 36.9, -12031.0),
+  ["peanut land"] = Vector3.new(-2105.6, 37.2, -10195.6),
+  ["ice cream land"] = Vector3.new(-819.4, 64.9, -10967.3),
+  ["chocolate land"] = Vector3.new(231.7, 23.8, -12200.3),
+  ["candy cane land"] = Vector3.new(-1164.5, 59.2, -14492.7),
   ["north pole"] = Vector3.new(-1164.5, 59.2, -14492.7),
   ["tiki outpost"] = Vector3.new(-16548.9, 55.6, -172.9),
   ["submerged island"] = Vector3.new(10780.6, -2088.5, 9260.4),
+  ["sealed cavern"] = Vector3.new(10346.0, -2228.0, 9646.0),
+  ["sharkman arena"] = Vector3.new(9908.0, -11044.0, 9679.0),
   ["castle on sea"] = Vector3.new(-5116.3, 315.7, -3133.6),
   ["castle on the sea"] = Vector3.new(-5116.3, 315.7, -3133.6)
  }
@@ -2075,12 +2086,27 @@ local FallbackPositions = {
  ["Hungry Man"] = Vector3.new(-10921.6, 620.5, -10270.4),
  ["Horned Man"] = Vector3.new(-11893.7, 929.6, -8760.6),
  ["Set Home Point"] = Vector3.new(-1073.2, 20.5, -14179.2),
+ ["Submarine Worker"] = Vector3.new(-16270.0, 23.0, 1371.0),
  ["Submarine Worker2"] = Vector3.new(11427.9, -2156.4, 9726.2),
  ["Sharkman Master"] = Vector3.new(10266.9, -2157.7, 9630.9),
+ ["Sharkman Teacher"] = Vector3.new(-4972.0, 313.0, -3224.0),
  ["Dojo Trainer"] = Vector3.new(5868.4, 1204.6, 870.8),
  ["Dragon Wizard"] = Vector3.new(5771.8, 1205.7, 804.2),
  ["Dragon Hunter"] = Vector3.new(5862.4, 1205.7, 807.5),
+ ["Dragon Talon Sage"] = Vector3.new(-15907.0, 483.0, 945.0),
+ ["Dragon Tamer"] = Vector3.new(5392.0, 1109.0, 959.0),
  ["Uzoth"] = Vector3.new(5661.8, 1210.8, 863.1),
+ ["Ancient Monk"] = Vector3.new(-13775.0, 333.0, -9880.0),
+ ["Shafi"] = Vector3.new(-16516.0, 22.0, -189.0),
+ ["Shark Hunter"] = Vector3.new(-16526.0, 107.0, 753.0),
+ ["Beast Hunter"] = Vector3.new(-16283.0, 71.0, 259.0),
+ ["Shipwright Teacher"] = Vector3.new(-16529.0, 74.0, 310.0),
+ ["Spy"] = Vector3.new(-16470.0, 527.0, 537.0),
+ ["Gravestone"] = Vector3.new(-8654.0, 140.0, 6170.0),
+ ["Skeleton Machine"] = Vector3.new(-9681.0, 5.0, 6347.0),
+ ["Angler"] = Vector3.new(4902.0, 973.0, 520.0),
+ ["Aura Editor"] = Vector3.new(-4890.0, 370.0, -2861.0),
+ ["Crypt Master"] = Vector3.new(-12134.0, 576.0, -6708.0),
  ["Ancient One"] = Vector3.new(28974.2, 14889.0, -119.1),
  ["Mysterious Force"] = Vector3.new(3032.7, 2280.8, -7325.5),
  ["Mysterious Force3"] = Vector3.new(28611.2, 14896.1, 105.4)
@@ -4467,7 +4493,7 @@ Polar.Registry:BindToggle(SecSpecialFarm, {
 	Default = false,
 	Callback = function(Value)
 		getgenv().PolarAutoKatakuri = Value
-		getgenv().PolarAutoDoughKingEnabled = Value
+		getgenv().PolarAutoCakePrinceEnabled = Value
 	end
 }, "Polar.AutoKatakuri")
 
