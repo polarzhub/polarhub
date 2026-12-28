@@ -102,8 +102,10 @@ local POOL_LIMITS = {
     hazards = 24,
     beacons = 14,
     playerBeacons = 10,
-    routeSegs = 46,
-    routeChevrons = 26,
+    routeSegs = 80,
+    routeGlow = 80,
+    routeChevrons = 24,
+    routeEnd = 1,
     predArcSegs = 12,
     harborSegs = 18,
     gapPosts = 16,
@@ -235,6 +237,15 @@ local State = {
     RouteCurvature = 0,
     RouteStraightDist = 0,
     RouteAt = 0,
+    RouteVisualAt = 0,
+    RouteVisualKey = "",
+    RouteSplineCache = nil,
+    LastRouteRenderAt = 0,
+    LastIsRev = false,
+    LastIsGap = false,
+    LastOnBoat = false,
+    LastOriginX = 0,
+    LastOriginZ = 0,
     RouteCommittedUntil = 0,
     RouteHoldReason = "Init",
     RouteSwitchCount = 0,
@@ -2405,12 +2416,12 @@ local function dangerRouteColor(wx, wz, isGap, isRev)
             else lvl = 0 end
         end
     end
-    if lvl >= 6 then return Color3.fromRGB(255, 36, 92)      -- Extreme (Lv6): Rojo-magenta neon
-    elseif lvl == 5 then return Color3.fromRGB(255, 44, 178) -- Lv5: Magenta vibrante
-    elseif lvl == 4 then return Color3.fromRGB(255, 130, 32) -- Lv4: Naranja intenso
-    elseif lvl == 3 then return Color3.fromRGB(255, 224, 48) -- Lv3: Amarillo oro
-    elseif lvl == 2 then return Color3.fromRGB(132, 92, 255) -- Lv2: Violeta electrico
-    else return Color3.fromRGB(190, 62, 255)                 -- Lv0-1 (agua segura/azul): Morado neon!
+    if lvl >= 6 then return Color3.fromRGB(255, 42, 102)      -- Extreme (Lv6): Rojo-magenta neon
+    elseif lvl == 5 then return Color3.fromRGB(255, 56, 192) -- Lv5: Magenta vibrante
+    elseif lvl == 4 then return Color3.fromRGB(255, 140, 38) -- Lv4: Naranja intenso
+    elseif lvl == 3 then return Color3.fromRGB(255, 228, 56) -- Lv3: Amarillo oro
+    elseif lvl == 2 then return Color3.fromRGB(148, 104, 255) -- Lv2: Violeta electrico
+    else return Color3.fromRGB(212, 84, 255)                 -- Lv0-1 (agua segura/azul): Morado neon brillante!
     end
 end
 
@@ -2445,6 +2456,22 @@ local function setBeam(part, ax, ay, az, bx, by, bz, thick)
     part.CFrame = CFrame.lookAt((a + b) * 0.5, b)
 end
 
+local function setCylBeam(part, ax, ay, az, bx, by, bz, dia, pad)
+    local a, b = Vector3.new(ax, ay, az), Vector3.new(bx, by, bz)
+    local len = (b - a).Magnitude
+    if len < 0.8 then part.CFrame = HIDE_CF; return end
+    part.Size = Vector3.new(len + (pad or 0), dia, dia)
+    part.CFrame = CFrame.lookAt((a + b) * 0.5, b) * CFrame.Angles(0, math.pi * 0.5, 0)
+end
+
+local function setRibbonBeam(part, ax, ay, az, bx, by, bz, width, height, pad)
+    local a, b = Vector3.new(ax, ay, az), Vector3.new(bx, by, bz)
+    local len = (b - a).Magnitude
+    if len < 0.8 then part.CFrame = HIDE_CF; return end
+    part.Size = Vector3.new(width, height, len + (pad or 0))
+    part.CFrame = CFrame.lookAt((a + b) * 0.5, b)
+end
+
 local function initPools(worldModel)
     local pools = {}
     local function mk(key, count, fn)
@@ -2460,21 +2487,27 @@ local function initPools(worldModel)
     mk("hazards", POOL_LIMITS.hazards, function(i) return makeCyl(worldModel, "Haz_" .. i, Color3.fromRGB(190, 82, 255), 0.35, Enum.Material.Neon) end)
     mk("beacons", POOL_LIMITS.beacons, function(i) return makeCyl(worldModel, "Beacon_" .. i, Color3.fromRGB(255, 68, 88), 0.36, Enum.Material.Neon) end)
     mk("playerBeacons", POOL_LIMITS.playerBeacons, function(i) return makeCyl(worldModel, "PlayerPin_" .. i, Color3.fromRGB(64, 255, 198), 0.25, Enum.Material.Neon) end)
-    mk("routeSegs", POOL_LIMITS.routeSegs, function(i) return makePart(worldModel, "RouteSeg_" .. i, Color3.fromRGB(72, 255, 132), 0.06, Enum.Material.Neon) end)
+    mk("routeSegs", POOL_LIMITS.routeSegs, function(i) return makeCyl(worldModel, "RouteSeg_" .. i, Color3.fromRGB(212, 84, 255), 0.0, Enum.Material.Neon) end)
+    mk("routeGlow", POOL_LIMITS.routeGlow, function(i) return makePart(worldModel, "RouteGlow_" .. i, Color3.fromRGB(168, 48, 255), 0.62, Enum.Material.Neon) end)
     mk("routeChevrons", POOL_LIMITS.routeChevrons, function(i)
         local p = Instance.new("WedgePart")
         p.Name = "RouteChev_" .. i
         p.Anchored = true; p.CanCollide = false; p.CanTouch = false; p.CanQuery = false; p.CastShadow = false
-        p.Color = Color3.fromRGB(215, 255, 175)
+        p.Color = Color3.fromRGB(246, 224, 255)
         p.Material = Enum.Material.Neon
-        p.Transparency = 0.04
-        p.Size = Vector3.new(26, 5, 26)
+        p.Transparency = 0.02
+        p.Size = Vector3.new(18, 2.2, 18)
         p.CFrame = HIDE_CF
         p.Parent = worldModel
         return p
     end)
+    mk("routeEnd", POOL_LIMITS.routeEnd, function(i)
+        local p = makePart(worldModel, "RouteEnd_" .. i, Color3.fromRGB(244, 200, 255), 0.05, Enum.Material.Neon)
+        p.Shape = Enum.PartType.Ball
+        return p
+    end)
     mk("predArcSegs", POOL_LIMITS.predArcSegs, function(i) return makePart(worldModel, "PredArc_" .. i, Color3.fromRGB(255, 234, 72), 0.16, Enum.Material.Neon) end)
-    mk("harborSegs", POOL_LIMITS.harborSegs, function(i) return makePart(worldModel, "HarborSeg_" .. i, Color3.fromRGB(64, 218, 255), 0.10, Enum.Material.Neon) end)
+    mk("harborSegs", POOL_LIMITS.harborSegs, function(i) return makeCyl(worldModel, "HarborSeg_" .. i, Color3.fromRGB(64, 218, 255), 0.08, Enum.Material.Neon) end)
     mk("gapPosts", POOL_LIMITS.gapPosts, function(i) return makeCyl(worldModel, "GapPost_" .. i, Color3.fromRGB(255, 224, 72), 0.10, Enum.Material.Neon) end)
     mk("gapBars", POOL_LIMITS.gapBars, function(i) return makePart(worldModel, "GapBar_" .. i, Color3.fromRGB(92, 255, 232), 0.14, Enum.Material.Neon) end)
     mk("rings", POOL_LIMITS.rings, function(i) return makeCyl(worldModel, "RangeRing_" .. i, Color3.fromRGB(165, 222, 255), 0.88, Enum.Material.Neon) end)
@@ -2816,6 +2849,261 @@ local function buildUI()
     State.Gui, State.Window, State.Viewport, State.WorldModel, State.Camera = gui, win, vp, wm, cam
     State.Labels.hud = hud
     return gui
+end
+
+-- ==============================================================================
+-- SMOOTH WAVE-HUGGING CURVED ROUTE RIBBON (VISUAL ONLY - ZERO LOGIC CHANGES)
+-- ==============================================================================
+local function sampleWaveRibbonY(wx, wz, sw, serverNow, onBoat, wavesOn)
+    local baseLift = onBoat and 9.5 or 10.5
+    local minY = onBoat and 6.5 or 8.0
+    if not wavesOn or not sw then return baseLift end
+    local h = 0
+    if type(sw.getBaseHeight) == "function" then
+        local okH, bh = pcall(sw.getBaseHeight, wx, wz, serverNow)
+        if okH and type(bh) == "number" and bh == bh then h = h + bh end
+    end
+    if type(sw.getRogueHeight) == "function" then
+        local okR, rh = pcall(sw.getRogueHeight, wx, wz, serverNow)
+        if okR and type(rh) == "number" and rh == rh then h = h + rh end
+    end
+    return math.max(h * 0.85 + baseLift - 2, minY)
+end
+
+-- Catmull-Rom visual spline passing strictly through the real route waypoints
+local function catmullRom2D(p0, p1, p2, p3, t)
+    local t2 = t * t
+    local t3 = t2 * t
+    local x = 0.5 * ((2 * p1.x) + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3)
+    local z = 0.5 * ((2 * p1.z) + (-p0.z + p2.z) * t + (2 * p0.z - 5 * p1.z + 4 * p2.z - p3.z) * t2 + (-p0.z + 3 * p1.z - 3 * p2.z + p3.z) * t3)
+    return x, z
+end
+
+local function buildVisualRouteSpline(ox, oz, route, isRev, isGap)
+    local n = #route
+    if n < 2 then return nil end
+    local ctrl = table.create(n)
+    ctrl[1] = { x = ox, z = oz }
+    for i = 2, n do
+        local p = route[i]
+        local px, pz = p.x, p.z
+        local prev = ctrl[#ctrl]
+        if (px - prev.x)^2 + (pz - prev.z)^2 >= 9 or i == n then
+            ctrl[#ctrl + 1] = { x = px, z = pz }
+        end
+    end
+    local cn = #ctrl
+    if cn < 2 then return nil end
+
+    local samples = {}
+    local maxPts = POOL_LIMITS.routeSegs + 1
+    samples[1] = { x = ctrl[1].x, z = ctrl[1].z, s = 0 }
+    local totalLen = 0
+    for i = 1, cn - 1 do
+        local p1 = ctrl[i]
+        local p2 = ctrl[i + 1]
+        local dx, dz = p2.x - p1.x, p2.z - p1.z
+        local segLen = math.sqrt(dx * dx + dz * dz)
+        if segLen >= 1 then
+            local p0 = (i > 1) and ctrl[i - 1] or { x = p1.x - dx, z = p1.z - dz }
+            local p3 = (i + 2 <= cn) and ctrl[i + 2] or { x = p2.x + dx, z = p2.z + dz }
+            local d1x, d1z = p1.x - p0.x, p1.z - p0.z
+            local d3x, d3z = p3.x - p2.x, p3.z - p2.z
+            local m1 = math.sqrt(d1x * d1x + d1z * d1z)
+            local m3 = math.sqrt(d3x * d3x + d3z * d3z)
+            local dotIn = (m1 > 1) and ((d1x * dx + d1z * dz) / (m1 * segLen)) or 1
+            local dotOut = (m3 > 1) and ((dx * d3x + dz * d3z) / (segLen * m3)) or 1
+            local minDot = math.min(dotIn, dotOut)
+            local steps
+            if minDot < 0.96 then
+                steps = math.clamp(math.ceil(segLen / 70), 4, 6)
+            elseif minDot < 0.992 then
+                steps = math.clamp(math.ceil(segLen / 110), 3, 4)
+            else
+                steps = math.clamp(math.ceil(segLen / 240), 1, 3)
+            end
+            for s = 1, steps do
+                if #samples >= maxPts then break end
+                local t = s / steps
+                local sx, sz
+                if minDot >= 0.996 then
+                    sx, sz = p1.x + dx * t, p1.z + dz * t
+                else
+                    sx, sz = catmullRom2D(p0, p1, p2, p3, t)
+                end
+                local prev = samples[#samples]
+                local dl = math.sqrt((sx - prev.x)^2 + (sz - prev.z)^2)
+                if dl >= 1 then
+                    totalLen = totalLen + dl
+                    samples[#samples + 1] = { x = sx, z = sz, s = totalLen }
+                end
+            end
+            if #samples >= maxPts then break end
+        end
+    end
+    if #samples < 2 then return nil end
+
+    local colors = table.create(#samples - 1)
+    for i = 2, #samples do
+        local a, b = samples[i - 1], samples[i]
+        colors[i - 1] = dangerRouteColor((a.x + b.x) * 0.5, (a.z + b.z) * 0.5, isGap, isRev)
+    end
+    return { pts = samples, colors = colors, totalLen = totalLen }
+end
+
+function Map3D.UpdateRouteVisuals(force)
+    if not State.Open or not State.Viewport or not State.Pools or not State.Pools.routeSegs then return end
+    local now = os.clock()
+    local routeChanged = (State.RouteAt ~= State.RouteVisualAt)
+    if not force and not routeChanged and (now - State.LastRouteRenderAt) < 0.025 then return end
+    State.LastRouteRenderAt = now
+
+    local pools = State.Pools
+    local nav = State.Nav
+    local rSegIdx, rChIdx, hSegIdx, endShown = 0, 0, 0, false
+
+    if State.Layers.route then
+        local ox, oz = State.LastOriginX, State.LastOriginZ
+        local hrp = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            ox, oz = hrp.Position.X, hrp.Position.Z
+        elseif nav and nav.pos then
+            ox, oz = nav.pos.X, nav.pos.Z
+        end
+        local onBoat = State.LastOnBoat
+        local isRev = State.LastIsRev
+        local isGap = State.LastIsGap
+        local route = State.Route
+
+        if #route >= 2 then
+            local p2 = route[2]
+            local movedStart = (math.abs(ox - (State.RouteSplineCache and State.RouteSplineCache.ox or 0)) > 14)
+                or (math.abs(oz - (State.RouteSplineCache and State.RouteSplineCache.oz or 0)) > 14)
+            local key = string.format("%.3f|%d|%s|%s|%.0f|%.0f", State.RouteAt, #route, tostring(isRev), tostring(isGap), p2.x * 0.1, p2.z * 0.1)
+            if routeChanged or movedStart or key ~= State.RouteVisualKey or not State.RouteSplineCache then
+                local sp = buildVisualRouteSpline(ox, oz, route, isRev, isGap)
+                if sp then
+                    sp.ox, sp.oz = ox, oz
+                    State.RouteSplineCache = sp
+                else
+                    State.RouteSplineCache = nil
+                end
+                State.RouteVisualKey = key
+                State.RouteVisualAt = State.RouteAt
+            end
+
+            local sp = State.RouteSplineCache
+            if sp and sp.pts and #sp.pts >= 2 then
+                local pts = sp.pts
+                local cols = sp.colors
+                local sw = getSeaWaves()
+                local serverNow = workspace:GetServerTimeNow()
+                local wavesOn = State.Layers.waves
+                local coreDia = onBoat and 7.8 or 4.2
+                local glowW = onBoat and 26.0 or 12.5
+                local glowH = onBoat and 1.1 or 0.7
+                local chevSz = onBoat and Vector3.new(17, 2.2, 20) or Vector3.new(8.5, 1.2, 10)
+                local chevLift = onBoat and 3.6 or 2.2
+
+                local ys = table.create(#pts)
+                for i = 1, #pts do
+                    local pt = pts[i]
+                    local wx = (i == 1) and ox or pt.x
+                    local wz = (i == 1) and oz or pt.z
+                    ys[i] = sampleWaveRibbonY(wx, wz, sw, serverNow, onBoat, wavesOn)
+                end
+
+                for i = 2, #pts do
+                    if rSegIdx >= POOL_LIMITS.routeSegs then break end
+                    local a, b = pts[i - 1], pts[i]
+                    local ax = (i == 2) and ox or a.x
+                    local az = (i == 2) and oz or a.z
+                    local ay, by = ys[i - 1], ys[i]
+                    local segCol = cols[i - 1] or Color3.fromRGB(212, 84, 255)
+                    local coreCol = segCol:Lerp(Color3.new(1, 1, 1), 0.22)
+                    rSegIdx = rSegIdx + 1
+                    local coreP = pools.routeSegs[rSegIdx]
+                    coreP.Color = coreCol
+                    setCylBeam(coreP, ax - ox, ay, az - oz, b.x - ox, by, b.z - oz, coreDia, coreDia * 0.55)
+                    local glowP = pools.routeGlow[rSegIdx]
+                    if glowP then
+                        glowP.Color = segCol
+                        setRibbonBeam(glowP, ax - ox, ay - 2.2, az - oz, b.x - ox, by - 2.2, b.z - oz, glowW, glowH, glowW * 0.35)
+                    end
+                end
+
+                -- Flowing directional chevrons evenly spaced by real arc-length along the smooth curve
+                local totalLen = sp.totalLen or 0
+                if totalLen >= 40 then
+                    local spacing = onBoat and 145 or 60
+                    local nChev = math.clamp(math.floor(totalLen / spacing), 2, POOL_LIMITS.routeChevrons)
+                    spacing = totalLen / nChev
+                    local flowSpeed = onBoat and 185 or 72
+                    local offset = (now * flowSpeed) % spacing
+                    local segIdx = 2
+                    for c = 0, nChev - 1 do
+                        if rChIdx >= POOL_LIMITS.routeChevrons then break end
+                        local targetS = c * spacing + offset
+                        while segIdx < #pts and pts[segIdx].s < targetS do
+                            segIdx = segIdx + 1
+                        end
+                        local a, b = pts[segIdx - 1], pts[segIdx]
+                        local span = math.max(b.s - a.s, 0.001)
+                        local alpha = math.clamp((targetS - a.s) / span, 0, 1)
+                        local ax = (segIdx == 2) and ox or a.x
+                        local az = (segIdx == 2) and oz or a.z
+                        local px = ax + (b.x - ax) * alpha - ox
+                        local pz = az + (b.z - az) * alpha - oz
+                        local py = ys[segIdx - 1] + (ys[segIdx] - ys[segIdx - 1]) * alpha + chevLift
+                        local tx, tz = b.x - ax, b.z - az
+                        local ty = ys[segIdx] - ys[segIdx - 1]
+                        if (tx * tx + tz * tz) > 0.25 then
+                            rChIdx = rChIdx + 1
+                            local chev = pools.routeChevrons[rChIdx]
+                            local col = cols[segIdx - 1] or Color3.fromRGB(212, 84, 255)
+                            chev.Size = chevSz
+                            chev.Color = isGap and Color3.fromRGB(0, 255, 240) or col:Lerp(Color3.new(1, 1, 1), 0.48)
+                            chev.CFrame = CFrame.lookAt(Vector3.new(px, py, pz), Vector3.new(px + tx, py + ty, pz + tz))
+                        end
+                    end
+                end
+
+                -- Crisp endpoint node at the end of the real curve
+                local lastPt = pts[#pts]
+                local endP = pools.routeEnd and pools.routeEnd[1]
+                if endP then
+                    local pulse = 1 + math.sin(now * 6) * 0.22
+                    local eDia = (onBoat and 14 or 7) * pulse
+                    endP.Color = cols[#cols] or Color3.fromRGB(212, 84, 255)
+                    endP.Size = Vector3.new(eDia, eDia, eDia)
+                    endP.CFrame = CFrame.new(lastPt.x - ox, ys[#pts], lastPt.z - oz)
+                    endShown = true
+                end
+            end
+        end
+
+        if nav and nav.harborPath and #nav.harborPath >= 2 then
+            local hp = nav.harborPath
+            for i = 2, #hp do
+                if hSegIdx >= POOL_LIMITS.harborSegs then break end
+                local a, b = hp[i - 1], hp[i]
+                local ax = (typeof(a) == "Vector3") and a.X or a.x
+                local az = (typeof(a) == "Vector3") and a.Z or a.z
+                local bx = (typeof(b) == "Vector3") and b.X or b.x
+                local bz = (typeof(b) == "Vector3") and b.Z or b.z
+                if ax and az and bx and bz then
+                    hSegIdx = hSegIdx + 1
+                    setCylBeam(pools.harborSegs[hSegIdx], ax - ox, 11, az - oz, bx - ox, 11, bz - oz, 6.0, 3.0)
+                end
+            end
+        end
+    end
+
+    hidePool(pools.routeSegs, rSegIdx + 1)
+    if pools.routeGlow then hidePool(pools.routeGlow, rSegIdx + 1) end
+    hidePool(pools.routeChevrons, rChIdx + 1)
+    if pools.routeEnd and not endShown then hidePool(pools.routeEnd, 1) end
+    hidePool(pools.harborSegs, hSegIdx + 1)
 end
 
 -- ==============================================================================
@@ -3332,57 +3620,13 @@ function Map3D.Render()
     hidePool(pools.gapPosts, gPostIdx + 1)
     hidePool(pools.gapBars, gBarIdx + 1)
 
-    -- Route ribbon + glowing animated chevron arrows (colored dynamically by water Danger Level!)
-    local rSegIdx, rChIdx, hSegIdx = 0, 0, 0
-    if State.Layers.route then
-        local route = State.Route
-        local segThick = onBoat and 13 or 3.5
-        local chevSz = onBoat and Vector3.new(26, 5, 26) or Vector3.new(9, 2.5, 9)
-        local segY = onBoat and 30 or 16
-        local chevY = onBoat and 35 or 18.5
-        for i = 2, #route do
-            if rSegIdx >= POOL_LIMITS.routeSegs then break end
-            local a, b = route[i - 1], route[i]
-            local ax = (i == 2) and ox or a.x
-            local az = (i == 2) and oz or a.z
-            local segCol = dangerRouteColor((ax + b.x) * 0.5, (az + b.z) * 0.5, false, isRev)
-            rSegIdx = rSegIdx + 1
-            local segP = pools.routeSegs[rSegIdx]
-            segP.Color = segCol
-            setBeam(segP, ax - ox, segY, az - oz, b.x - ox, segY, b.z - oz, segThick)
-            local segLen = math.sqrt((b.x - ax)^2 + (b.z - az)^2)
-            local nChev = math.clamp(math.floor(segLen / 160), 1, 4)
-            for c = 1, nChev do
-                if rChIdx >= POOL_LIMITS.routeChevrons then break end
-                local phase = ((now * 0.95 + c / nChev) % 1)
-                local cx = ax + (b.x - ax) * phase - ox
-                local cz = az + (b.z - az) * phase - oz
-                rChIdx = rChIdx + 1
-                local chev = pools.routeChevrons[rChIdx]
-                chev.Size = chevSz
-                chev.Color = isGap and Color3.fromRGB(0, 255, 240) or segCol:Lerp(Color3.new(1, 1, 1), 0.35)
-                chev.CFrame = CFrame.lookAt(Vector3.new(cx, chevY, cz), Vector3.new(b.x - ox, chevY, b.z - oz))
-            end
-        end
-        if nav and nav.harborPath and #nav.harborPath >= 2 then
-            local hp = nav.harborPath
-            for i = 2, #hp do
-                if hSegIdx >= POOL_LIMITS.harborSegs then break end
-                local a, b = hp[i - 1], hp[i]
-                local ax = (typeof(a) == "Vector3") and a.X or a.x
-                local az = (typeof(a) == "Vector3") and a.Z or a.z
-                local bx = (typeof(b) == "Vector3") and b.X or b.x
-                local bz = (typeof(b) == "Vector3") and b.Z or b.z
-                if ax and az and bx and bz then
-                    hSegIdx = hSegIdx + 1
-                    setBeam(pools.harborSegs[hSegIdx], ax - ox, 30, az - oz, bx - ox, 30, bz - oz, 8)
-                end
-            end
-        end
-    end
-    hidePool(pools.routeSegs, rSegIdx + 1)
-    hidePool(pools.routeChevrons, rChIdx + 1)
-    hidePool(pools.harborSegs, hSegIdx + 1)
+    -- Sync live route visual state & draw smooth wave-hugging curved ribbon immediately!
+    State.LastOriginX = ox
+    State.LastOriginZ = oz
+    State.LastOnBoat = onBoat
+    State.LastIsRev = isRev
+    State.LastIsGap = isGap
+    Map3D.UpdateRouteVisuals(true)
 
     -- Clicked Waypoint animated beacon
     if State.Waypoint then
@@ -3524,6 +3768,7 @@ table.insert(State.Connections, RunService.RenderStepped:Connect(function()
         pcall(Map3D.ScanCameraViewport, nav and nav.boat, (nav and nav.pos) or (hrp and hrp.Position))
     end
     pcall(Map3D.Render)
+    pcall(Map3D.UpdateRouteVisuals, false)
 end))
 
 getgenv().PolarSeaMap3D = Map3D
