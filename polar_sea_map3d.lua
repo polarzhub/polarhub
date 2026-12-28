@@ -39,8 +39,8 @@ local CAM_TTL = 40
 local CAM_MAX_CELLS = 140
 local MAX_RAY_DIST = 2200
 local HORIZON_RADIUS = 4500          -- 450 m exact early detection!
-local REAL_ROCK_CAP = 220            -- up to 220 real cloned SeaScenery rock meshes
-local REAL_ROCK_CLONES_PER_TICK = 24 -- smooth zero-stutter streaming
+local REAL_ROCK_CAP = 260            -- virtually all streamed SeaScenery rock meshes 1:1!
+local REAL_ROCK_CLONES_PER_TICK = 32 -- smooth zero-stutter streaming
 local OTHER_BOAT_CAP = 5
 local RENDER_INTERVAL = 0.05         -- 20 Hz buttery smooth digital twin
 local SCAN_INTERVAL = 0.06
@@ -1207,8 +1207,43 @@ local function runAStar(sx, sz, goalDirX, goalDirZ, profile, snap, extraMargin, 
     local function gKey(ix, iz) return (ix + 64) * 128 + (iz + 64) end
     local function toWorld(ix, iz) return sx + ix * step, sz + iz * step end
 
+    -- Filter reefs & footprints once to the A* bounding box (3x faster!)
+    local boxR = (H + 2) * step
+    local nearReefs, nearFps
+    if snap and snap.reefs and #snap.reefs > 60 then
+        nearReefs = {}
+        for i = 1, #snap.reefs do
+            local rf = snap.reefs[i]
+            if math.abs(rf.x - sx) <= boxR and math.abs(rf.z - sz) <= boxR then
+                nearReefs[#nearReefs + 1] = rf
+            end
+        end
+    end
+    if snap and snap.footprints and #snap.footprints > 12 then
+        nearFps = {}
+        for i = 1, #snap.footprints do
+            local fp = snap.footprints[i]
+            local reach = fp.reach or 220
+            if math.abs(fp.x - sx) <= (boxR + reach) and math.abs(fp.z - sz) <= (boxR + reach) then
+                nearFps[#nearFps + 1] = fp
+            end
+        end
+    end
+    local localSnap = snap
+    if nearReefs or nearFps then
+        localSnap = {
+            reefs = nearReefs or (snap and snap.reefs),
+            footprints = nearFps or (snap and snap.footprints),
+            isles = snap and snap.isles,
+            twisters = snap and snap.twisters,
+            vortices = snap and snap.vortices,
+            ships = snap and snap.ships,
+            seaMap = snap and snap.seaMap,
+        }
+    end
+
     local bestGX, bestGZ = gxIdx, gzIdx
-    local _, gBlk = evalCell(sx + gxIdx * step, sz + gzIdx * step, profile, snap, extraMargin, includeCam, tightGap)
+    local _, gBlk = evalCell(sx + gxIdx * step, sz + gzIdx * step, profile, localSnap, extraMargin, includeCam, tightGap)
     if gBlk then
         local found = false
         for rad = 1, 6 do
@@ -1216,7 +1251,7 @@ local function runAStar(sx, sz, goalDirX, goalDirZ, profile, snap, extraMargin, 
                 for oz = -rad, rad do
                     local tx, tz = gxIdx + ox, gzIdx + oz
                     if math.abs(tx) <= H and math.abs(tz) <= H then
-                        local _, b = evalCell(sx + tx * step, sz + tz * step, profile, snap, extraMargin, includeCam, tightGap)
+                        local _, b = evalCell(sx + tx * step, sz + tz * step, profile, localSnap, extraMargin, includeCam, tightGap)
                         if not b then bestGX, bestGZ = tx, tz; found = true; break end
                     end
                 end
@@ -1228,7 +1263,7 @@ local function runAStar(sx, sz, goalDirX, goalDirZ, profile, snap, extraMargin, 
 
     local startK = gKey(0, 0)
     local goalK = gKey(bestGX, bestGZ)
-    local _, startBlocked = evalCell(sx, sz, profile, snap, extraMargin, includeCam, tightGap)
+    local _, startBlocked = evalCell(sx, sz, profile, localSnap, extraMargin, includeCam, tightGap)
     local escRadius = tightGap and 5 or 4
     local gScore = { [startK] = 0 }
     local fScore = { [startK] = math.sqrt(bestGX * bestGX + bestGZ * bestGZ) * step }
@@ -1269,7 +1304,7 @@ local function runAStar(sx, sz, goalDirX, goalDirZ, profile, snap, extraMargin, 
                     if cached then
                         pen, blk = cached[1], cached[2]
                     else
-                        pen, blk = evalCell(sx + nx * step, sz + nz * step, profile, snap, extraMargin, includeCam, tightGap)
+                        pen, blk = evalCell(sx + nx * step, sz + nz * step, profile, localSnap, extraMargin, includeCam, tightGap)
                         costCache[nk] = { pen, blk }
                     end
                     local allow = (not blk) or (startBlocked and math.abs(nx) <= escRadius and math.abs(nz) <= escRadius)
@@ -1309,7 +1344,7 @@ local function runAStar(sx, sz, goalDirX, goalDirZ, profile, snap, extraMargin, 
         while i < #path do
             local fur = i + 1
             for j = #path, i + 2, -1 do
-                if hasLOS(path[i].x, path[i].z, path[j].x, path[j].z, profile, snap, extraMargin, includeCam, tightGap) then
+                if hasLOS(path[i].x, path[i].z, path[j].x, path[j].z, profile, localSnap, extraMargin, includeCam, tightGap) then
                     fur = j
                     break
                 end
@@ -1450,10 +1485,10 @@ local function initPools(worldModel)
     end)
     -- Decoded SeaChart.Land real islands
     mk("landPlates", POOL_LIMITS.landPlates, function(i)
-        return makePart(worldModel, "Land_" .. i, Color3.fromRGB(82, 142, 92), 0.18, Enum.Material.Grass)
+        return makePart(worldModel, "Land_" .. i, Color3.fromRGB(96, 178, 102), 0.12, Enum.Material.Grass)
     end)
     mk("isles", POOL_LIMITS.isles, function(i)
-        return makeCyl(worldModel, "Isle_" .. i, Color3.fromRGB(78, 146, 98), 0.28, Enum.Material.Grass)
+        return makeCyl(worldModel, "Isle_" .. i, Color3.fromRGB(96, 178, 102), 0.22, Enum.Material.Grass)
     end)
     mk("hazards", POOL_LIMITS.hazards, function(i)
         return makeCyl(worldModel, "Haz_" .. i, Color3.fromRGB(190, 82, 255), 0.35, Enum.Material.Neon)
@@ -1484,9 +1519,9 @@ local function initPools(worldModel)
     end)
     State.Pools = pools
 
-    -- Stylized Blox Fruits azure ocean + subtle deeper seabed + overlays
+    -- Stylized Blox Fruits azure ocean centered at origin
     local dyn = {}
-    dyn.sea = makePart(worldModel, "OceanSurface", Color3.fromRGB(18, 118, 204), 0.16, Enum.Material.SmoothPlastic)
+    dyn.sea = makePart(worldModel, "OceanSurface", Color3.fromRGB(24, 138, 228), 0.24, Enum.Material.SmoothPlastic)
     dyn.sea.Size = Vector3.new(2048, 1, 2048)
     local sm = Instance.new("SpecialMesh")
     sm.MeshType = Enum.MeshType.Brick
@@ -1629,8 +1664,8 @@ local function buildUI()
     vp.Size = UDim2.new(1, -16, 1, -118)
     vp.BackgroundColor3 = Color3.fromRGB(36, 108, 178)
     vp.BorderSizePixel = 0
-    vp.Ambient = Color3.fromRGB(178, 202, 232)
-    vp.LightColor = Color3.fromRGB(255, 252, 240)
+    vp.Ambient = Color3.fromRGB(205, 225, 248)
+    vp.LightColor = Color3.fromRGB(255, 252, 242)
     vp.LightDirection = Vector3.new(-0.45, -1.0, -0.35)
     vp.Active = true
     vp.Parent = win
@@ -1737,9 +1772,9 @@ local function buildUI()
     hud.BackgroundColor3 = Color3.fromRGB(19, 25, 39)
     hud.BorderSizePixel = 0
     hud.Position = UDim2.new(0, 8, 1, -48)
-    hud.Size = UDim2.new(1, -16, 0, 40)
+    hud.Size = UDim2.new(1, -16, 0, 42)
     hud.Font = Enum.Font.Code
-    hud.TextSize = 11
+    hud.TextSize = 10
     hud.TextXAlignment = Enum.TextXAlignment.Left
     hud.TextYAlignment = Enum.TextYAlignment.Center
     hud.TextWrapped = true
@@ -2032,8 +2067,8 @@ function Map3D.Render()
                 if math.abs(dx) <= 4400 and math.abs(dz) <= 4400 then
                     lIdx = lIdx + 1
                     local p = pools.landPlates[lIdx]
-                    p.Size = Vector3.new(sp.w, 28, sp.d + 4)
-                    p.CFrame = CFrame.new(dx, 10, dz)
+                    p.Size = Vector3.new(sp.w, 14, sp.d + 4)
+                    p.CFrame = CFrame.new(dx, 4, dz)
                 end
             end
         end
