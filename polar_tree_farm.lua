@@ -1455,14 +1455,13 @@ task.spawn(function()
                 local sgLine = State.SkullGuitarDetected and ("Si (" .. tostring(State.SkullGuitarSource) .. ")") or "No"
                 setPara(
                     UI.ParaStatus,
-                    "Estado Tree Farm Global",
+                    "Estado",
                     string.format(
-                        "Estado: %s | Preset: %s\n%s | Arboles rotos: %d\nSkull Guitar: %s | Modo: %s\nArma: %s | Objetivo: %s (%dm | grupo x%d)\nDrop Shipwright: %s",
+                        "%s | %s\n%s | Rot: %d\nGuitar: %s | %s\nObj: %s (%dm x%d)",
                         tostring(State.Status), tostring(Config.Preset),
                         countLine, State.TreesBroken,
                         sgLine, tostring(State.WeaponMode),
-                        tostring(State.ActiveWeapon), tostring(State.CurrentTargetName), State.CurrentTargetDist, State.CurrentClusterSize,
-                        tostring(State.ShipwrightDropInfo)
+                        tostring(State.CurrentTargetName), State.CurrentTargetDist, State.CurrentClusterSize
                     )
                 )
             end
@@ -1484,25 +1483,20 @@ local function buildUI()
     Polar.TabTreeFarm = Tab
     getgenv().PolarTabTreeFarm = Tab
 
-    local SecMain = Tab:AddSection("Auto Farm Global (Arboles y Destructibles)")
+    local SecMain = Tab:AddSection("Tree Farm")
     UI.ParaStatus = SecMain:AddParagraph({
-        Title = "Estado Tree Farm Global",
-        Text = "Estado: Inactivo | Escaneando...",
+        Title = "Estado",
+        Text = "Inactivo | Escaneando...",
     })
     SecMain:AddToggle({
-        Name = "Auto Farm Activo",
-        Desc = "Prioriza Skull Guitar (M1 directo); si no, rota armas sin Melee Z ni Fruit Z/V/F",
+        Name = "Auto Farm",
         Default = Config.Enabled,
         Callback = function(v)
-            if v then
-                TreeFarm.Start()
-            else
-                TreeFarm.Stop("Detenido por usuario")
-            end
+            if v then TreeFarm.Start() else TreeFarm.Stop("Detenido") end
         end,
     })
     SecMain:AddDropdown({
-        Name = "Preset de Objetivo",
+        Name = "Objetivo",
         Options = PRESET_LABELS,
         Default = (Presets[Config.Preset] and Presets[Config.Preset].Label) or PRESET_LABELS[1],
         Callback = function(lbl)
@@ -1511,76 +1505,61 @@ local function buildUI()
         end,
     })
     SecMain:AddSlider({
-        Name = "Meta de Material (Wooden Plank max 99)",
-        Min = 1,
-        Max = 99,
-        Default = Config.TargetCount,
-        Step = 1,
-        Decimals = 0,
+        Name = "Meta Material",
+        Min = 1, Max = 99, Default = Config.TargetCount, Step = 1, Decimals = 0,
         Callback = function(v) Config.TargetCount = v end,
     })
-    SecMain:AddToggle({
-        Name = "Detener al Llegar a la Meta",
-        Desc = "Se detiene automaticamente al llegar a 99 (o la meta elegida)",
-        Default = Config.StopAtTarget,
-        Callback = function(v) Config.StopAtTarget = v end,
-    })
     SecMain:AddSlider({
-        Name = "Radio de Busqueda",
-        Min = 200,
-        Max = 4000,
-        Default = Config.SearchRadius,
-        Step = 100,
-        Decimals = 0,
-        Suffix = " m",
+        Name = "Radio",
+        Min = 200, Max = 4000, Default = Config.SearchRadius, Step = 100, Decimals = 0, Suffix = " st",
         Callback = function(v) Config.SearchRadius = v end,
     })
-
-    local SecWep = Tab:AddSection("Armas y Estrategia")
-    SecWep:AddToggle({
-        Name = "Priorizar Skull Guitar (M1 Directo)",
-        Desc = "Usa ShootSoulGuitar hacia los arboles (45st AoE)",
-        Default = Config.PreferSkullGuitar,
-        Callback = function(v) Config.PreferSkullGuitar = v end,
-    })
-    SecWep:AddToggle({
-        Name = "Sacar Skull Guitar del Inventario",
-        Desc = "Usa CommF_ LoadItem si esta guardada y no en Backpack",
-        Default = Config.AutoLoadSkullGuitar,
-        Callback = function(v) Config.AutoLoadSkullGuitar = v end,
-    })
-    SecWep:AddToggle({
-        Name = "Usar Skills en Fallback",
-        Desc = "Respeta exclusion: NO Melee Z, NO Blox Fruit Z/V/F",
-        Default = Config.UseFallbackSkills,
-        Callback = function(v) Config.UseFallbackSkills = v end,
-    })
-    SecWep:AddToggle({ Name = "Fallback: Melee (sin Z)", Default = Config.FallbackWeapons["Melee"], Callback = function(v) Config.FallbackWeapons["Melee"] = v end })
-    SecWep:AddToggle({ Name = "Fallback: Sword", Default = Config.FallbackWeapons["Sword"], Callback = function(v) Config.FallbackWeapons["Sword"] = v end })
-    SecWep:AddToggle({ Name = "Fallback: Blox Fruit (sin Z/V/F)", Default = Config.FallbackWeapons["Blox Fruit"], Callback = function(v) Config.FallbackWeapons["Blox Fruit"] = v end })
-    SecWep:AddToggle({ Name = "Fallback: Gun", Default = Config.FallbackWeapons["Gun"], Callback = function(v) Config.FallbackWeapons["Gun"] = v end })
-
-    local SecMove = Tab:AddSection("Movimiento y Cooperacion")
-    SecMove:AddToggle({
-        Name = "Agrupar Arboles Cercanos",
-        Desc = "Apunta al centro del grupo para romper varios a la vez",
-        Default = Config.ClusterTargets,
-        Callback = function(v) Config.ClusterTargets = v end,
-    })
-    SecMove:AddToggle({
-        Name = "Pausar si Hay Sea Events Activo",
-        Desc = "Cede control al combate/reparacion de Sea Events",
-        Default = Config.YieldToSeaEvents,
-        Callback = function(v) Config.YieldToSeaEvents = v end,
-    })
-    SecMove:AddButton({
-        Name = "Detener y Limpiar Blacklist",
+    SecMain:AddButton({
+        Name = "Detener y Limpiar",
         Callback = function()
-            TreeFarm.Stop("Detenido manualmente")
+            TreeFarm.Stop("Detenido")
             table.clear(State.Blacklist)
             table.clear(State.TargetAttempts)
             table.clear(State.TargetFirstSeen)
-            notify("Tree Farm", "Detenido y cache de arboles limpiado.", 3)
+            notify("Tree Farm", "Detenido y cache limpio.", 3)
+        end,
+    })
+
+    local SecWep = Tab:AddSection("Armas y Ajustes")
+    local stratMap = {
+        ["Detener en Meta"] = "StopAtTarget",
+        ["Priorizar Skull Guitar"] = "PreferSkullGuitar",
+        ["Sacar Guitar Inv."] = "AutoLoadSkullGuitar",
+        ["Skills Fallback"] = "UseFallbackSkills",
+        ["Agrupar Arboles"] = "ClusterTargets",
+        ["Pausar en Sea Event"] = "YieldToSeaEvents",
+    }
+    local stratDef = {}
+    for lbl, cfgK in pairs(stratMap) do stratDef[lbl] = Config[cfgK] == true end
+    SecWep:AddDropdown({
+        Name = "Estrategia",
+        Multi = true,
+        Options = { "Detener en Meta", "Priorizar Skull Guitar", "Sacar Guitar Inv.", "Skills Fallback", "Agrupar Arboles", "Pausar en Sea Event" },
+        Default = stratDef,
+        Callback = function(sel)
+            for lbl, cfgK in pairs(stratMap) do Config[cfgK] = sel[lbl] == true end
+        end,
+    })
+    local wepMap = {
+        ["Melee (sin Z)"] = "Melee",
+        ["Sword"] = "Sword",
+        ["Fruit (sin Z/V/F)"] = "Blox Fruit",
+        ["Gun"] = "Gun",
+    }
+    local wepDef = {}
+    for lbl, key in pairs(wepMap) do wepDef[lbl] = Config.FallbackWeapons[key] == true end
+    SecWep:AddDropdown({
+        Name = "Armas Fallback",
+        Multi = true,
+        Options = { "Melee (sin Z)", "Sword", "Fruit (sin Z/V/F)", "Gun" },
+        Default = wepDef,
+        Callback = function(sel)
+            for lbl, key in pairs(wepMap) do Config.FallbackWeapons[key] = sel[lbl] == true end
         end,
     })
 end

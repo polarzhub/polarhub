@@ -2007,24 +2007,30 @@ function PolarUI:AddSection(sectionConfig)
     subheader.Parent = innerSection
 
     local title = Instance.new("TextLabel")
-    title.Position = UDim2.new(0.2, 0, 0, 0)
-    title.Size = UDim2.new(0.6, 0, 1, 0)
+    title.Position = UDim2.new(0.14, 0, 0, 0)
+    title.Size = UDim2.new(0.72, 0, 1, 0)
     title.BackgroundTransparency = 1
     title.BorderSizePixel = 0
     title.Text = titleText
     title.Font = Enum.Font.GothamBold
-    title.TextSize = 13
+    title.TextSize = 12
+    title.TextScaled = true
+    title.TextTruncate = Enum.TextTruncate.AtEnd
     title.TextColor3 = Theme.TextWhite
     title.TextXAlignment = Enum.TextXAlignment.Center
     title.ZIndex = 210
     title.Parent = subheader
+    local stc = Instance.new("UITextSizeConstraint")
+    stc.MinTextSize = 9
+    stc.MaxTextSize = 12
+    stc.Parent = title
     PolarUI:RegisterTranslatable(title, titleText)
 
     -- Flanking Cyber Gradient Lines (60-degree rotation)
     local function createCyberLine(pos)
         local f = Instance.new("Frame")
         f.Position = pos
-        f.Size = UDim2.new(0.2, 0, 0, 8)
+        f.Size = UDim2.new(0.12, 0, 0, 6)
         f.BackgroundColor3 = Theme.Accent
         f.BorderSizePixel = 0
         f.ZIndex = 209
@@ -2036,7 +2042,7 @@ function PolarUI:AddSection(sectionConfig)
     end
 
     createCyberLine(UDim2.new(0, 0, 0.5, -1))
-    createCyberLine(UDim2.new(0.8, 0, 0.5, -1))
+    createCyberLine(UDim2.new(0.88, 0, 0.5, -1))
 
     self.CurrentSection = innerSection
 
@@ -2519,21 +2525,64 @@ end
 -- ============================================================================
 function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
     ensurePrivileges()
-    local name, options, defaultOption, callback
+    local name, options, defaultOption, callback, isMulti
     if type(cfg) == "table" then
         name = cfg.Name or cfg.Title or cfg[1]
         options = cfg.Options or cfg.Values or {}
-        defaultOption = cfg.Default or cfg.Value or options[1]
+        defaultOption = cfg.Default or cfg.Value
         callback = cfg.Callback or function() end
+        isMulti = (cfg.Multi == true)
+        if not isMulti and defaultOption == nil then
+            defaultOption = options[1]
+        end
     else
         name = tostring(cfg)
         options = opt or {}
         defaultOption = def or options[1]
         callback = cb or function() end
+        isMulti = false
     end
 
     local innerParent = resolveParent(self, overrideParent)
     local selectedVal = defaultOption or (options[1] or "None")
+    local selectedMap = {}
+    if isMulti then
+        if type(defaultOption) == "table" then
+            if #defaultOption > 0 then
+                for _, v in ipairs(defaultOption) do
+                    selectedMap[tostring(v)] = true
+                end
+            else
+                for k, v in pairs(defaultOption) do
+                    if v == true then selectedMap[tostring(k)] = true end
+                end
+            end
+        end
+    end
+
+    local function getMultiSummary()
+        local total = #options
+        local count = 0
+        for _, optName in ipairs(options) do
+            if selectedMap[tostring(optName)] then count = count + 1 end
+        end
+        if total == 0 then return "0/0" end
+        if count == total then return "Todos" end
+        if count == 0 then return "0/" .. tostring(total) end
+        return tostring(count) .. "/" .. tostring(total)
+    end
+
+    local function fireMultiCallback()
+        local outMap, outList = {}, {}
+        for _, optName in ipairs(options) do
+            local k = tostring(optName)
+            local on = selectedMap[k] == true
+            outMap[k] = on
+            if on then table.insert(outList, optName) end
+        end
+        callback(outMap, outList)
+    end
+
     local ord = (innerParent:GetAttribute("Order") or 1) + 1
     innerParent:SetAttribute("Order", ord)
 
@@ -2589,7 +2638,7 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
     valLabel.Size = UDim2.new(1, -26, 1, 0)
     valLabel.BackgroundTransparency = 1
     valLabel.BorderSizePixel = 0
-    valLabel.Text = tostring(selectedVal)
+    valLabel.Text = isMulti and getMultiSummary() or tostring(selectedVal)
     valLabel.Font = Enum.Font.GothamBold
     valLabel.TextSize = 12
     valLabel.TextScaled = true
@@ -2713,8 +2762,8 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
     end)
 
     local mScroll = Instance.new("ScrollingFrame")
-    mScroll.Position = UDim2.new(0, 8, 0, 42)
-    mScroll.Size = UDim2.new(1, -16, 1, -50)
+    mScroll.Position = UDim2.new(0, 8, 0, isMulti and 70 or 42)
+    mScroll.Size = UDim2.new(1, -16, 1, isMulti and -78 or -50)
     mScroll.BackgroundTransparency = 1
     mScroll.BorderSizePixel = 0
     mScroll.ScrollBarThickness = 3
@@ -2723,6 +2772,54 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
     mScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
     mScroll.ZIndex = 2502
     mScroll.Parent = modal
+
+    local rebuildOptions
+    if isMulti then
+        local bar = Instance.new("Frame")
+        bar.Position = UDim2.new(0, 10, 0, 41)
+        bar.Size = UDim2.new(1, -20, 0, 24)
+        bar.BackgroundTransparency = 1
+        bar.BorderSizePixel = 0
+        bar.ZIndex = 2503
+        bar.Parent = modal
+
+        local function makeActionBtn(label, xPos, wScale, onClick)
+            local b = Instance.new("TextButton")
+            b.Position = UDim2.new(xPos, 0, 0, 0)
+            b.Size = UDim2.new(wScale, -3, 1, 0)
+            b.BackgroundColor3 = Color3.fromRGB(28, 20, 44)
+            b.BorderSizePixel = 0
+            b.Text = label
+            b.Font = Enum.Font.GothamBold
+            b.TextSize = 10
+            b.TextColor3 = Theme.Accent or Color3.fromRGB(192, 132, 252)
+            b.ZIndex = 2504
+            b.Parent = bar
+            local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 8); bc.Parent = b
+            local bs = Instance.new("UIStroke")
+            bs.Color = Color3.fromRGB(160, 100, 240)
+            bs.Thickness = 1
+            bs.Transparency = 0.35
+            bs.Parent = b
+            b.MouseButton1Click:Connect(onClick)
+        end
+
+        makeActionBtn("Todos", 0, 0.34, function()
+            for _, optName in ipairs(options) do selectedMap[tostring(optName)] = true end
+            valLabel.Text = getMultiSummary()
+            if rebuildOptions then rebuildOptions(options) end
+            fireMultiCallback()
+        end)
+        makeActionBtn("Ninguno", 0.34, 0.34, function()
+            table.clear(selectedMap)
+            valLabel.Text = getMultiSummary()
+            if rebuildOptions then rebuildOptions(options) end
+            fireMultiCallback()
+        end)
+        makeActionBtn("Listo", 0.68, 0.32, function()
+            closeModal()
+        end)
+    end
 
     local ml = Instance.new("UIListLayout")
     ml.Padding = UDim.new(0, 6)
@@ -2749,18 +2846,19 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
         end)
     end
 
-    local function rebuildOptions(optList)
+    rebuildOptions = function(optList)
         for _, ch in ipairs(mScroll:GetChildren()) do
             if ch:IsA("TextButton") then ch:Destroy() end
         end
         for _, optName in ipairs(optList) do
-            local isSelected = (tostring(optName) == tostring(selectedVal))
+            local keyStr = tostring(optName)
+            local isSelected = isMulti and (selectedMap[keyStr] == true) or (keyStr == tostring(selectedVal))
             local optBtn = Instance.new("TextButton")
             optBtn.Size = UDim2.new(1, -2, 0, 30)
             optBtn.BackgroundColor3 = isSelected and Color3.fromRGB(44, 26, 72) or Color3.fromRGB(20, 16, 32)
             optBtn.BackgroundTransparency = isSelected and 0.10 or 0.25
             optBtn.BorderSizePixel = 0
-            optBtn.Text = "         " .. tostring(optName)
+            optBtn.Text = (isMulti and (isSelected and "      [ON]  " or "      [  ]  ") or "         ") .. keyStr
             optBtn.Font = Enum.Font.GothamBold
             optBtn.TextSize = 11
             optBtn.TextColor3 = isSelected and Color3.fromRGB(255, 255, 255) or Theme.TextLight
@@ -2790,7 +2888,8 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
             local ic = Instance.new("UICorner"); ic.CornerRadius = UDim.new(1, 0); ic.Parent = ind
 
             optBtn.MouseEnter:Connect(function()
-                if tostring(optName) ~= tostring(selectedVal) then
+                local curSel = isMulti and (selectedMap[keyStr] == true) or (keyStr == tostring(selectedVal))
+                if not curSel then
                     TweenService:Create(optBtn, TweenInfo.new(0.15), {
                         BackgroundColor3 = Color3.fromRGB(36, 26, 58),
                         TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -2805,7 +2904,8 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
                 end
             end)
             optBtn.MouseLeave:Connect(function()
-                if tostring(optName) ~= tostring(selectedVal) then
+                local curSel = isMulti and (selectedMap[keyStr] == true) or (keyStr == tostring(selectedVal))
+                if not curSel then
                     TweenService:Create(optBtn, TweenInfo.new(0.15), {
                         BackgroundColor3 = Color3.fromRGB(20, 16, 32),
                         TextColor3 = Theme.TextLight
@@ -2821,10 +2921,26 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
             end)
 
             optBtn.MouseButton1Click:Connect(function()
-                selectedVal = optName
-                valLabel.Text = tostring(optName)
-                closeModal()
-                callback(optName)
+                if isMulti then
+                    local nextVal = not (selectedMap[keyStr] == true)
+                    selectedMap[keyStr] = nextVal or nil
+                    valLabel.Text = getMultiSummary()
+                    optBtn.Text = (nextVal and "      [ON]  " or "      [  ]  ") .. keyStr
+                    optBtn.BackgroundColor3 = nextVal and Color3.fromRGB(44, 26, 72) or Color3.fromRGB(20, 16, 32)
+                    optBtn.BackgroundTransparency = nextVal and 0.10 or 0.25
+                    optBtn.TextColor3 = nextVal and Color3.fromRGB(255, 255, 255) or Theme.TextLight
+                    os.Color = nextVal and Color3.fromRGB(192, 132, 252) or Color3.fromRGB(147, 51, 234)
+                    os.Thickness = nextVal and 1.4 or 1.2
+                    os.Transparency = nextVal and 0.05 or 0.35
+                    ind.BackgroundColor3 = nextVal and Color3.fromRGB(216, 180, 254) or Color3.fromRGB(160, 100, 240)
+                    ind.BackgroundTransparency = nextVal and 0 or 0.6
+                    fireMultiCallback()
+                else
+                    selectedVal = optName
+                    valLabel.Text = keyStr
+                    closeModal()
+                    callback(optName)
+                end
             end)
         end
     end
@@ -2895,7 +3011,7 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
                 end
             end
         end,
-        GetValue = function(_) return selectedVal end
+        GetValue = function(_) return isMulti and selectedMap or selectedVal end
     }
     return dropdownObj
 end
@@ -3015,11 +3131,12 @@ function PolarUI:AddParagraph(cfg, textArg, overrideParent)
     local card = Instance.new("Frame")
     card.Name = "Card_" .. titleText
     card.LayoutOrder = ord
-    card.Size = UDim2.new(1, -24, 0, 62)
+    card.Size = UDim2.new(1, -24, 0, 52)
     card.AutomaticSize = Enum.AutomaticSize.Y
     card.BackgroundColor3 = Theme.ControlRow
     card.BackgroundTransparency = 0.40
     card.BorderSizePixel = 0
+    card.ClipsDescendants = true
     card.ZIndex = 210
     card.Parent = innerParent
 
@@ -3039,16 +3156,22 @@ function PolarUI:AddParagraph(cfg, textArg, overrideParent)
 
     local titleLbl = Instance.new("TextLabel")
     titleLbl.Name = "TitleLabel"
-    titleLbl.Size = UDim2.new(1, 0, 0, 18)
+    titleLbl.Size = UDim2.new(1, 0, 0, 16)
     titleLbl.BackgroundTransparency = 1
     titleLbl.BorderSizePixel = 0
     titleLbl.Text = titleText
     titleLbl.Font = Enum.Font.GothamBold
-    titleLbl.TextSize = 13
+    titleLbl.TextSize = 12
+    titleLbl.TextScaled = true
+    titleLbl.TextTruncate = Enum.TextTruncate.AtEnd
     titleLbl.TextColor3 = Theme.TextLight
     titleLbl.TextXAlignment = Enum.TextXAlignment.Left
     titleLbl.ZIndex = 211
     titleLbl.Parent = card
+    local ptc = Instance.new("UITextSizeConstraint")
+    ptc.MinTextSize = 9
+    ptc.MaxTextSize = 12
+    ptc.Parent = titleLbl
     PolarUI:RegisterTranslatable(titleLbl, titleText, (type(cfg) == "table" and (cfg.TitleES or cfg.ES)))
 
     local div = Instance.new("Frame")

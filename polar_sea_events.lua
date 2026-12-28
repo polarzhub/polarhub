@@ -5008,59 +5008,15 @@ function Intel.Tick(pos)
         end
     end
 
-    -- Refresh Polar Hub Intel Paragraphs
-    local es = st.ExploreState
-    local borderTxt = geo.borderDist
-        and string.format("Sig Lv%d: %d st %s", geo.borderLevel or (geo.dangerLv + 1), math.floor(geo.borderDist), geo.borderDir)
-        or "Tope alcanzado"
-    local shoreRimTxt = string.format("Costa: %s | Rim: %s | Falls: %s",
-        geo.toShore and (tostring(math.floor(geo.toShore)) .. "st") or "?",
-        geo.toRim and (tostring(math.floor(geo.toRim)) .. "st") or "?",
-        geo.fallsZone)
-    Util.SetPara(
-        UI.ParaIntelGeo,
-        "Geografia y Peligro (SeaMap / SeaWaves)",
-        string.format(
-            "Danger Lv%d (%s) %d%% | %s\nExplorar: %s (Swell %.2f | Run %s | Tot %s)\nCalm: %.2f | Int: %.2f | Bioma: %s\nViento: %.1f u/s (%d deg) | %s\n%s",
-            geo.dangerLv, geo.dangerName, geo.ringShare, borderTxt,
-            geo.exploring and "SI" or "NO", geo.swell, Intel.FmtClock(es.runSec), Intel.FmtClock(es.totalSec),
-            geo.calmFactor, geo.intensity, geo.biome,
-            geo.windSpd, math.floor(geo.windDeg), geo.hazardsTxt,
-            shoreRimTxt
-        )
-    )
-
-    local fogPosTxt = "N/A"
-    if geo.fogInsideIdx then
-        fogPosTxt = string.format("DENTRO #%d/%d (Wild ocultas: %d)", geo.fogInsideIdx, geo.fogCount, geo.fogInsideHidden or 0)
-    elseif geo.fogNearestIdx then
-        fogPosTxt = string.format("Cercano #%d: %d st %s%s", geo.fogNearestIdx, math.floor(geo.fogNearestDist or 0), geo.fogNearestDir, (geo.fogNearestHidden or 0) > 0 and (" [" .. geo.fogNearestHidden .. " Wild]") or "")
+    local alertTxt = "Sin alertas."
+    if #st.RecentAlerts > 0 then
+        local recent = {}
+        for i = 1, math.min(4, #st.RecentAlerts) do
+            table.insert(recent, st.RecentAlerts[i])
+        end
+        alertTxt = table.concat(recent, "\n")
     end
-    Util.SetPara(
-        UI.ParaIntelFog,
-        "Bancos de Niebla (12) y WildSites",
-        string.format(
-            "Niebla: %d bancos (%d con Wild oculta)\n%s\nWildSites: %d total (%d en niebla)\nCercana: %s",
-            geo.fogCount, geo.fogHiddenBanks, fogPosTxt,
-            geo.wildTotal, geo.wildHidden, geo.wildNearTxt
-        )
-    )
-
-    Util.SetPara(
-        UI.ParaIntelSpawns,
-        "Deteccion Instantanea (Activos Ahora)",
-        string.format(
-            "Raro cercano: %s\nLairs: %d (Hundiendo: %d) | LocDng: %d | Spec: %d\nRifts: %d | Pools: %d | Sinking: %d\nImposters -> Islas:%d | Terror:%d | SB:%d | Shark:%d | Wreck:%d\nSeaBoss: %d (%s)",
-            sp.nearestRare,
-            sp.masses, sp.massesSinking, sp.locDungeon, sp.locSpecial,
-            sp.rifts, sp.pools, sp.sinks,
-            sp.impIsles, sp.impTerror, sp.impBeast, sp.impShark, sp.impWreck,
-            sp.bosses, sp.bossSummary
-        )
-    )
-
-    local alertTxt = (#st.RecentAlerts > 0) and table.concat(st.RecentAlerts, "\n") or "Sin alertas aun."
-    Util.SetPara(UI.ParaIntelAlerts, "Historial Alertas Polar Hub", alertTxt)
+    Util.SetPara(UI.ParaIntelAlerts, "Alertas", alertTxt)
 end
 
 function Intel.ShowFogSummaryNotify()
@@ -5387,170 +5343,105 @@ task.spawn(function()
             end
             if not Config.RadarEnabled then return end
 
-            -- Danger & Weather
-            local dInfo = Util.GetDangerInfo(pos.X, pos.Z)
-            local hz = Hazards.GetSummary(pos.X, pos.Z)
-            local sw = Util.GetSeaWaves()
-            local windStr = "N/A"
-            if sw and sw.Wind and type(sw.Wind.sample) == "function" then
-                local okW, wx, wz = pcall(sw.Wind.sample, pos.X, pos.Z, workspace:GetServerTimeNow())
-                if okW and type(wx) == "number" and type(wz) == "number" then
-                    windStr = string.format("%.1f u/s", math.sqrt(wx * wx + wz * wz))
-                end
-            end
-            local wy = Util.GetWaterHeight(pos.X, pos.Z)
+            -- Unified compact Sea & Intel status card (zero duplication)
+            local g = State.Intel.GeoSnapshot or {}
+            local es = State.Intel.ExploreState
+            local sp = State.Intel.SpawnSnapshot or {}
+            local lv = g.dangerLv or 0
+            local dName = g.dangerName or "None"
+            local borderTxt = g.borderDist
+                and string.format("Lv%d: %.1fk %s", g.borderLevel or (lv + 1), g.borderDist / 1000, g.borderDir or "-")
+                or "MAX"
+            local runTxt = string.format("%s/%s", Intel.FmtClock(es.runSec), Intel.FmtClock(es.totalSec))
             Util.SetPara(
                 UI.ParaDanger,
-                "Peligro y Clima",
+                "Mar y Peligro",
                 string.format(
-                    "Danger Lv: %d (%s) | Sig: %d%%\nPos: %d, %d, %d | Agua Y: %.1f | Viento: %s\nWaves: %d | Twisters: %d | Vortices: %d | Storms: %d | Blizzards: %d",
-                    dInfo.level or 0, tostring(dInfo.text or "None"), math.floor((dInfo.percent or 0) * 100),
-                    math.floor(pos.X), math.floor(pos.Y), math.floor(pos.Z), wy, windStr,
-                    hz.rogue, hz.twister, hz.vortex, hz.storm, hz.blizzard
+                    "Lv%d %s (%d%%) | %s\nExp:%s %s | Falls:%s\nViento:%.1f %s | Rim:%.1fk\n%s",
+                    lv, dName, g.ringShare or 0, borderTxt,
+                    g.exploring and "SI" or "NO", runTxt, tostring(g.fallsZone or "Safe"),
+                    g.windSpd or 0, tostring(g.biome or "?"), (g.toRim or 0) / 1000,
+                    tostring(g.hazardsTxt or "St:0 Vx:0 Tw:0 Rw:0 Bz:0")
                 )
             )
 
-            -- Boat Telemetry
-            local boat = Boat.FindOwnBoat()
-            if boat then
-                local hp, maxHp, origMax, lockedHp = Support.GetBoatHealthExtended(boat)
-                local pct = maxHp > 0 and math.floor((hp / maxHp) * 100) or 0
-                local bu = Boat.GetBoatUtil()
-                local isSrv = bu and type(bu.isServerBoat) == "function" and bu.isServerBoat(boat)
-                local anchorTxt = "Desconocido"
-                local wl = Boat.GetWindlass()
-                if wl and type(wl.read) == "function" and type(wl.settings) == "function" then
-                    local okA, aPos = pcall(function()
-                        return wl.read(boat, wl.settings(boat), workspace:GetServerTimeNow())
-                    end)
-                    if okA and type(aPos) == "number" then
-                        anchorTxt = (aPos >= 0.9) and "Anclado" or (aPos <= 0.1 and "Levantada" or string.format("%d%%", math.floor(aPos * 100)))
-                    end
-                end
-                local tel = Boat.GetSailingTelemetry()
-                local fuelStr = "N/A"
-                if tel.fuelKind and type(tel.fuel) == "number" then
-                    fuelStr = string.format("%s %d%%", tel.fuelKind, math.floor(tel.fuel * 100 + 0.5))
-                end
-                State.LastBoatFuelText = fuelStr
-                local hpLine = (lockedHp > 0)
-                    and string.format("HP: %d / %d (Orig %d | Lock %d | %d%%)", math.floor(hp), math.floor(maxHp), math.floor(origMax), math.floor(lockedHp), pct)
-                    or string.format("HP: %d / %d (%d%%)", math.floor(hp), math.floor(maxHp), pct)
-                local boostExtra = ""
-                if tel.hasBooster then
-                    boostExtra = string.format("\nBoost: %s | Lift: %.1fst | CD: %dt | Cruise: +%d%%", tostring(State.LastBoostReason), tel.lift, tel.boostCooldown, tel.cruiseBonusPct)
-                elseif tel.cruise > 0 or tel.windBoost ~= 0 then
-                    boostExtra = string.format("\nCruise: +%d%% | Wind: %+.0f%% | Vel: %.0f/%.0f", tel.cruiseBonusPct, tel.windBoost * 100, math.abs(tel.speed), tel.maxSpeed)
-                end
-                Util.SetPara(
-                    UI.ParaBoat,
-                    "Barco Actual",
-                    string.format(
-                        "Barco: %s (%s)\n%s\nFuel: %s | Ancla: %s | Piloto: %s%s",
-                        boat.Name, isSrv and "ServerSim" or "Legacy",
-                        hpLine,
-                        fuelStr, anchorTxt, Config.AutoSail and "Activo" or "Inactivo",
-                        boostExtra
-                    )
-                )
-            else
-                Util.SetPara(UI.ParaBoat, "Barco Actual", "Ningun barco propio detectado.\nUsa 'Comprar / Spawnear Barco'.")
+            -- Compact Fog & Instant Spawns card
+            local fogTxt = "N/A"
+            if g.fogInsideIdx then
+                fogTxt = string.format("#%d/%d IN (W:%d)", g.fogInsideIdx, g.fogCount or 12, g.fogInsideHidden or 0)
+            elseif g.fogNearestIdx then
+                fogTxt = string.format("#%d %.1fk %s", g.fogNearestIdx, (g.fogNearestDist or 0) / 1000, g.fogNearestDir or "-")
             end
+            Util.SetPara(
+                UI.ParaIslands,
+                "Niebla y Spawns",
+                string.format(
+                    "Niebla: %s | Wild:%d (%d)\nLair:%d Rift:%d Pool:%d Dng:%d\nTer:%d SB:%d Isl:%d Boss:%d\n%s",
+                    fogTxt, g.wildTotal or 0, g.wildHidden or 0,
+                    sp.masses or 0, sp.rifts or 0, sp.pools or 0, sp.locDungeon or 0,
+                    sp.impTerror or 0, sp.impBeast or 0, sp.impIsles or 0, sp.bosses or 0,
+                    tostring(sp.nearestRare or "Ninguno")
+                )
+            )
 
-            -- Special Islands & Moon
+            -- Compact Boat & Moon card
             local phase = Lighting:GetAttribute("MoonPhase")
             local isBlue = Lighting:GetAttribute("IsBlueMoon") == true
             local miragePos = Util.GetIslandPosition("MysticIsland", "Mirage")
             local kitPos = Util.GetIslandPosition("KitsuneIsland", "Kitsune")
-            local prePos, preObj = Util.GetIslandPosition("PrehistoricIsland", "Prehistoric")
+            local prePos = Util.GetIslandPosition("PrehistoricIsland", "Prehistoric")
             local frzPos = Util.GetIslandPosition("Frozen Dimension", "Frozen")
-            local trsPos = Util.GetIslandPosition("Treasure Island", "Treasure")
+            local activeTags = {}
+            if miragePos then table.insert(activeTags, "Mir") end
+            if kitPos then table.insert(activeTags, "Kit") end
+            if prePos then table.insert(activeTags, "Pre") end
+            if frzPos then table.insert(activeTags, "Frz") end
+            local islesShort = (#activeTags > 0) and table.concat(activeTags, " ") or "Ninguna"
 
-            local function fmtIsle(label, p)
-                if not p then return label .. ": No" end
-                return string.format("%s: %dm", label, math.floor((p - pos).Magnitude))
-            end
-
-            local relicStr = ""
-            if preObj then
-                local core = preObj:FindFirstChild("Core")
-                local rel = core and core:FindFirstChild("PrehistoricRelic")
-                local rh = rel and rel:FindFirstChild("Health")
-                local rm = rel and rel:FindFirstChild("MaxHealth")
-                if rh and rm then
-                    relicStr = string.format(" (Reliquia %d/%d)", math.floor(rh.Value), math.floor(rm.Value))
-                end
-            end
-
-            Util.SetPara(
-                UI.ParaIslands,
-                "Islas Especiales y Luna",
-                string.format(
-                    "Luna Fase: %s | Blue Moon: %s\n%s | %s\n%s%s\n%s | %s",
-                    tostring(phase or "?"), isBlue and "Si" or "No",
-                    fmtIsle("Mirage", miragePos), fmtIsle("Kitsune", kitPos),
-                    fmtIsle("Prehistoric", prePos), relicStr,
-                    fmtIsle("Frozen", frzPos), fmtIsle("Treasure", trsPos)
+            local boat = Boat.FindOwnBoat()
+            if boat then
+                local hp, maxHp = Support.GetBoatHealthExtended(boat)
+                local pct = maxHp > 0 and math.floor((hp / maxHp) * 100) or 0
+                local tel = Boat.GetSailingTelemetry()
+                local fuelStr = (tel.fuelKind and type(tel.fuel) == "number")
+                    and string.format("%d%%", math.floor(tel.fuel * 100 + 0.5))
+                    or "N/A"
+                State.LastBoatFuelText = fuelStr
+                local extra = tel.hasBooster
+                    and string.format(" | Lift:%.0f", tel.lift)
+                    or ((tel.cruiseBonusPct or 0) > 0 and (" | +" .. tostring(tel.cruiseBonusPct) .. "%") or "")
+                Util.SetPara(
+                    UI.ParaBoat,
+                    "Barco y Luna",
+                    string.format(
+                        "%s (%d%%) | Fuel:%s%s\nLuna:%s%s | Islas:%s",
+                        boat.Name, pct, fuelStr, extra,
+                        tostring(phase or "?"), isBlue and " Blue" or "", islesShort
+                    )
                 )
-            )
-
-            -- Sea Targets
-            local list = Combat.FindAllTargets(4000)
-            local counts = { SeaBoss = 0, Leviathan = 0, SeaBeast = 0, Terrorshark = 0, Shark = 0, FishCrew = 0, Ship = 0 }
-            local closest = "Ninguno"
-            if list[1] then
-                closest = string.format("%s (%dm)", list[1].name, math.floor(list[1].dist))
-            end
-            for _, t in ipairs(list) do
-                if counts[t.category] ~= nil then
-                    counts[t.category] = counts[t.category] + 1
-                end
-            end
-            Util.SetPara(
-                UI.ParaThreats,
-                "Amenazas Activas (<4000m)",
-                string.format(
-                    "Cercano: %s\nKingGravelhead: %d | Leviathan: %d | SeaBeast: %d\nTerrorshark: %d | Shark/Piranha: %d | FishCrew: %d | Ships: %d",
-                    closest, counts.SeaBoss, counts.Leviathan, counts.SeaBeast,
-                    counts.Terrorshark, counts.Shark, counts.FishCrew, counts.Ship
+            else
+                Util.SetPara(
+                    UI.ParaBoat,
+                    "Barco y Luna",
+                    string.format("Sin barco propio\nLuna:%s%s | Islas:%s", tostring(phase or "?"), isBlue and " Blue" or "", islesShort)
                 )
-            )
+            end
 
-            -- Shipwright Repair Status
+            -- Compact Shipwright Repair Status
             Support.GetShipwrightProfile()
             Support.GetPlankCount()
             local rs = State.RepairStats
             local plankStr = (rs.planks ~= nil) and (tostring(rs.planks) .. "/99") or "?"
             local lvStr = (rs.level ~= nil) and tostring(rs.level) or "?"
-            local hpPlankStr = (rs.hpPerPlank ~= nil) and ("+" .. tostring(rs.hpPerPlank)) or "?"
-            local maxPlankStr = (rs.maxHpPerPlank ~= nil and rs.maxHpPerPlank > 0) and ("+" .. tostring(rs.maxHpPerPlank)) or "0"
-            local ultExtra = ""
-            if type(rs.lastFill) == "number" then
-                ultExtra = string.format(" (%.0f%%%s)", rs.lastFill * 100, (rs.lastTag and rs.lastTag ~= "") and (" " .. rs.lastTag) or "")
-            end
-            local xpLine = ""
-            if rs.expNext and rs.expNext > 0 and rs.level and rs.level < 25 then
-                local remXp = math.max(0, rs.expNext - (rs.exp or 0))
-                local planksRep = math.ceil(remXp / 4)
-                local planksTree = math.ceil(remXp / 10)
-                xpLine = string.format("\nXP: %d/%d (%s) | ~%d rep / ~%d arb", math.floor(rs.exp or 0), math.floor(rs.expNext), tostring(rs.nextMilestone), planksRep, planksTree)
-            elseif rs.level and rs.level >= 25 then
-                xpLine = "\nXP: MAX (Lv25 Heavy Hammer)"
-            end
-            local timingLine = ""
-            if type(rs.lastPingMs) == "number" then
-                timingLine = string.format(" | RTT: %dms | Err: %.3f", rs.lastPingMs, rs.lastErrFill or 0)
-            end
+            local pingStr = (type(rs.lastPingMs) == "number") and string.format(" %dms", rs.lastPingMs) or ""
             Util.SetPara(
                 UI.ParaRepair,
-                "Estado de Reparacion (Shipwright)",
+                "Reparacion",
                 string.format(
-                    "Estado: %s | Subclase: %s (Lv %s)%s\nPlanks: %s | HP/p: %s | MaxHP/p: %s | NoStun: %s\nBarco: %s | HP: %s\nModo: %s | Minigame: %s\nPerfect: %d | Regular: %d | Fail: %d | Ult: %s%s%s",
-                    tostring(rs.status), tostring(rs.subclass), lvStr, xpLine,
-                    plankStr, hpPlankStr, maxPlankStr, rs.ignoreStun and "Si" or "No",
-                    tostring(rs.targetName), tostring(rs.hpText),
-                    tostring(rs.mode), tostring(rs.mgText),
-                    rs.perfect, rs.regular, rs.fail, tostring(rs.lastGrade), ultExtra, timingLine
+                    "%s | Lv:%s | Plank:%s\nHP:%s | MG:%s\nP:%d R:%d F:%d | Ult:%s%s",
+                    tostring(rs.status), lvStr, plankStr,
+                    tostring(rs.hpText), tostring(rs.mgText),
+                    rs.perfect, rs.regular, rs.fail, tostring(rs.lastGrade), pingStr
                 )
             )
         end)
@@ -5604,211 +5495,186 @@ local function BuildUI()
     Polar.TabSeaEvents = Tab
     getgenv().PolarTabSeaEvents = Tab
 
-    -- 1. Sea Radar & Status
-    local SecRadar = Tab:AddSection("Radar y Telemetria")
-    UI.ParaDanger = SecRadar:AddParagraph({ Title = "Peligro y Clima", Text = "Escaneando..." })
-    UI.ParaBoat = SecRadar:AddParagraph({ Title = "Barco Actual", Text = "Escaneando..." })
-    UI.ParaIslands = SecRadar:AddParagraph({ Title = "Islas Especiales y Luna", Text = "Escaneando..." })
-    UI.ParaThreats = SecRadar:AddParagraph({ Title = "Amenazas Activas", Text = "Escaneando..." })
-    SecRadar:AddToggle({
-        Name = "Activar Radar en Vivo",
-        Desc = "Actualiza telemetria marina cada segundo",
-        Default = Config.RadarEnabled,
-        Callback = function(v) Config.RadarEnabled = v end,
-    })
+    -- ================= COL 1: RADAR & INTEL =================
+    local SecRadar = Tab:AddSection("Radar e Intel")
+    UI.ParaDanger = SecRadar:AddParagraph({ Title = "Mar y Peligro", Text = "Escaneando..." })
+    UI.ParaIslands = SecRadar:AddParagraph({ Title = "Niebla y Spawns", Text = "Escaneando..." })
+    UI.ParaBoat = SecRadar:AddParagraph({ Title = "Barco y Luna", Text = "Escaneando..." })
+    UI.ParaIntelAlerts = SecRadar:AddParagraph({ Title = "Alertas", Text = "Sin alertas." })
 
-    -- 1.5 Intel Geografia y Entorno (Bloque 1)
-    local SecIntelGeo = Tab:AddSection("Intel Geografia y Entorno")
-    UI.ParaIntelGeo = SecIntelGeo:AddParagraph({ Title = "Geografia y Peligro (SeaMap / SeaWaves)", Text = "Escaneando..." })
-    UI.ParaIntelFog = SecIntelGeo:AddParagraph({ Title = "Bancos de Niebla (12) y WildSites", Text = "Escaneando..." })
-    SecIntelGeo:AddToggle({
-        Name = "Activar Intel Radar (Master)",
-        Desc = "Control global de deteccion geografica y de spawns instantaneos",
+    SecRadar:AddToggle({
+        Name = "Radar e Intel Activo",
         Default = Config.IntelEnabled,
         Callback = function(v)
+            Config.RadarEnabled = v
             Config.IntelEnabled = v
-            if v then
-                Intel.SyncWatchers(false)
-            else
-                Intel.StopAll()
-            end
+            if v then Intel.SyncWatchers(false) else Intel.StopAll() end
         end,
     })
-    SecIntelGeo:AddToggle({
-        Name = "Notificaciones Intel (Master)",
-        Desc = "Silencia o permite todas las notificaciones de estado Polar Hub de Intel",
+    SecRadar:AddToggle({
+        Name = "Notificaciones Intel",
         Default = Config.IntelNotifyMaster,
         Callback = function(v) Config.IntelNotifyMaster = v end,
     })
-    SecIntelGeo:AddSlider({
-        Name = "Cooldown Antispam Notif",
-        Min = 0,
-        Max = 30,
-        Default = Config.IntelNotifyCooldown,
-        Step = 1,
-        Decimals = 0,
-        Suffix = " s",
-        Callback = function(v) Config.IntelNotifyCooldown = v end,
-    })
-    SecIntelGeo:AddButton({ Name = "Resumen Geografia (Notify)", Callback = Intel.ShowGeoSummaryNotify })
-    SecIntelGeo:AddButton({ Name = "Ver 12 Bancos de Niebla (Notify)", Callback = Intel.ShowFogSummaryNotify })
 
-    -- Danger & Exploring
-    SecIntelGeo:AddToggle({ Name = "[1] Detectar Peligro y Anillos", Default = Config.IntelDanger, Callback = function(v) Config.IntelDanger = v end })
-    SecIntelGeo:AddToggle({ Name = "Notif: Cambio Nivel Danger (0..6)", Default = Config.NotifyDangerLevel, Callback = function(v) Config.NotifyDangerLevel = v end })
-    SecIntelGeo:AddToggle({ Name = "Notif: Cerca Borde Anillo", Default = Config.NotifyDangerBorder, Callback = function(v) Config.NotifyDangerBorder = v end })
-    SecIntelGeo:AddSlider({
-        Name = "Distancia Alerta Borde Danger",
-        Min = 100,
-        Max = 1200,
-        Default = Config.DangerBorderAlertDist,
-        Step = 50,
-        Decimals = 0,
-        Suffix = " st",
-        Callback = function(v) Config.DangerBorderAlertDist = v end,
-    })
-    SecIntelGeo:AddToggle({ Name = "[1] Detectar Aguas Exploracion", Default = Config.IntelExploring, Callback = function(v) Config.IntelExploring = v end })
-    SecIntelGeo:AddToggle({ Name = "Notif: Entrar/Salir Exploracion", Default = Config.NotifyExploring, Callback = function(v) Config.NotifyExploring = v end })
-    SecIntelGeo:AddToggle({ Name = "Notif: Entrar/Salir Zona Calma", Default = Config.NotifyCalmZone, Callback = function(v) Config.NotifyCalmZone = v end })
-
-    -- Fog Banks
-    SecIntelGeo:AddToggle({ Name = "[1] Detectar 12 Bancos Niebla", Default = Config.IntelFogBanks, Callback = function(v) Config.IntelFogBanks = v end })
-    SecIntelGeo:AddToggle({ Name = "Notif: Entrar/Salir Niebla", Default = Config.NotifyFogEnter, Callback = function(v) Config.NotifyFogEnter = v end })
-    SecIntelGeo:AddToggle({ Name = "Notif: Banco Niebla Cercano", Default = Config.NotifyFogNear, Callback = function(v) Config.NotifyFogNear = v end })
-    SecIntelGeo:AddSlider({
-        Name = "Distancia Alerta Niebla",
-        Min = 200,
-        Max = 2500,
-        Default = Config.FogNearAlertDist,
-        Step = 100,
-        Decimals = 0,
-        Suffix = " st",
-        Callback = function(v) Config.FogNearAlertDist = v end,
-    })
-
-    -- WildSites
-    SecIntelGeo:AddToggle({
-        Name = "[1] Detectar WildSites",
-        Default = Config.IntelWildSites,
-        Callback = function(v) Config.IntelWildSites = v; Intel.SyncWatchers(false) end,
-    })
-    SecIntelGeo:AddToggle({ Name = "Notif: Nueva WildSite Abierta", Default = Config.NotifyWildSpawn, Callback = function(v) Config.NotifyWildSpawn = v end })
-    SecIntelGeo:AddToggle({ Name = "Notif: WildSite Oculta en Niebla", Default = Config.NotifyWildHiddenInFog, Callback = function(v) Config.NotifyWildHiddenInFog = v end })
-    SecIntelGeo:AddToggle({ Name = "Notif: WildSite Cercana / Reveal", Default = Config.NotifyWildNear, Callback = function(v) Config.NotifyWildNear = v end })
-    SecIntelGeo:AddSlider({
-        Name = "Distancia Alerta WildSite",
-        Min = 300,
-        Max = 3000,
-        Default = Config.WildNearAlertDist,
-        Step = 100,
-        Decimals = 0,
-        Suffix = " st",
-        Callback = function(v) Config.WildNearAlertDist = v end,
-    })
-
-    -- Dynamic Hazards
-    SecIntelGeo:AddToggle({ Name = "[1] Detectar Peligros Dinamicos", Default = Config.IntelHazards, Callback = function(v) Config.IntelHazards = v end })
-    SecIntelGeo:AddToggle({ Name = "Notif: Storms (Tormentas)", Default = Config.NotifyStorms, Callback = function(v) Config.NotifyStorms = v end })
-    SecIntelGeo:AddToggle({ Name = "Notif: Vortices (Remolinos)", Default = Config.NotifyVortices, Callback = function(v) Config.NotifyVortices = v end })
-    SecIntelGeo:AddToggle({ Name = "Notif: Twisters (Tornados)", Default = Config.NotifyTwisters, Callback = function(v) Config.NotifyTwisters = v end })
-    SecIntelGeo:AddToggle({ Name = "Notif: Rogue Waves (Olas Gig.)", Default = Config.NotifyRogueWaves, Callback = function(v) Config.NotifyRogueWaves = v end })
-    SecIntelGeo:AddToggle({ Name = "Notif: Blizzards (Ventiscas)", Default = Config.NotifyBlizzards, Callback = function(v) Config.NotifyBlizzards = v end })
-
-    -- Weather & SeaFalls
-    SecIntelGeo:AddToggle({ Name = "[1] Detectar Clima/Viento/Bioma", Default = Config.IntelWeather, Callback = function(v) Config.IntelWeather = v end })
-    SecIntelGeo:AddToggle({ Name = "Notif: Cambio Intensidad Olas", Default = Config.NotifyIntensity, Callback = function(v) Config.NotifyIntensity = v end })
-    SecIntelGeo:AddToggle({ Name = "Notif: Cambio Viento", Default = Config.NotifyWind, Callback = function(v) Config.NotifyWind = v end })
-    SecIntelGeo:AddToggle({ Name = "Notif: Cambio Bioma Marino", Default = Config.NotifyBiome, Callback = function(v) Config.NotifyBiome = v end })
-    SecIntelGeo:AddToggle({ Name = "[1] Detectar Borde SeaFalls", Default = Config.IntelSeaFalls, Callback = function(v) Config.IntelSeaFalls = v end })
-    SecIntelGeo:AddToggle({ Name = "Notif: Alerta SeaFalls (Pull/Edge)", Default = Config.NotifySeaFalls, Callback = function(v) Config.NotifySeaFalls = v end })
-
-    -- 1.6 Intel Deteccion Instantanea (Bloque 2)
-    local SecIntelSpawns = Tab:AddSection("Intel Deteccion Instantanea")
-    UI.ParaIntelSpawns = SecIntelSpawns:AddParagraph({ Title = "Deteccion Instantanea (Activos Ahora)", Text = "Escaneando..." })
-    UI.ParaIntelAlerts = SecIntelSpawns:AddParagraph({ Title = "Historial Alertas Polar Hub", Text = "Sin alertas aun." })
-    SecIntelSpawns:AddButton({ Name = "Resumen Spawns Activos (Notify)", Callback = Intel.ShowSpawnsSummaryNotify })
-    SecIntelSpawns:AddButton({
-        Name = "Escanear Todo Ahora (Re-Alertar)",
-        Callback = function()
-            Intel.ResetDedupe()
-            State.Intel.StartedOnce = true
-            Intel.StopAll()
+    local geoDetMap = {
+        ["Danger / Anillos"] = "IntelDanger",
+        ["Exploracion / Calm"] = "IntelExploring",
+        ["Niebla (12)"] = "IntelFogBanks",
+        ["WildSites"] = "IntelWildSites",
+        ["Peligros"] = "IntelHazards",
+        ["Clima / Bioma"] = "IntelWeather",
+        ["SeaFalls"] = "IntelSeaFalls",
+    }
+    local geoDetOpts = { "Danger / Anillos", "Exploracion / Calm", "Niebla (12)", "WildSites", "Peligros", "Clima / Bioma", "SeaFalls" }
+    local geoDetDef = {}
+    for lbl, cfgK in pairs(geoDetMap) do geoDetDef[lbl] = Config[cfgK] == true end
+    SecRadar:AddDropdown({
+        Name = "Detectores Geo",
+        Multi = true,
+        Options = geoDetOpts,
+        Default = geoDetDef,
+        Callback = function(sel)
+            for lbl, cfgK in pairs(geoDetMap) do Config[cfgK] = sel[lbl] == true end
             Intel.SyncWatchers(false)
-            Intel.Tick(Intel.GetPlayerPos())
-            Util.Notify("Intel Radar", "Cache reiniciado y escaneo completado.", 3)
         end,
     })
 
-    -- SeaImposters
-    SecIntelSpawns:AddToggle({
-        Name = "[2] Detectar SeaImposters",
-        Desc = "Detecta criaturas e islas antes de render 3D o tras la niebla",
-        Default = Config.IntelImposters,
-        Callback = function(v) Config.IntelImposters = v; Intel.SyncWatchers(false) end,
+    local geoNotifMap = {
+        ["Nivel Danger"] = "NotifyDangerLevel",
+        ["Borde Anillo"] = "NotifyDangerBorder",
+        ["Exploracion"] = "NotifyExploring",
+        ["Zona Calma"] = "NotifyCalmZone",
+        ["Niebla Entrar"] = "NotifyFogEnter",
+        ["Niebla Cerca"] = "NotifyFogNear",
+        ["Wild Nueva"] = "NotifyWildSpawn",
+        ["Wild en Niebla"] = "NotifyWildHiddenInFog",
+        ["Wild Cerca"] = "NotifyWildNear",
+        ["Storms"] = "NotifyStorms",
+        ["Vortices"] = "NotifyVortices",
+        ["Twisters"] = "NotifyTwisters",
+        ["Rogue Waves"] = "NotifyRogueWaves",
+        ["Blizzards"] = "NotifyBlizzards",
+        ["Intensidad"] = "NotifyIntensity",
+        ["Viento"] = "NotifyWind",
+        ["Bioma"] = "NotifyBiome",
+        ["SeaFalls"] = "NotifySeaFalls",
+    }
+    local geoNotifOpts = {
+        "Nivel Danger", "Borde Anillo", "Exploracion", "Zona Calma",
+        "Niebla Entrar", "Niebla Cerca", "Wild Nueva", "Wild en Niebla", "Wild Cerca",
+        "Storms", "Vortices", "Twisters", "Rogue Waves", "Blizzards",
+        "Intensidad", "Viento", "Bioma", "SeaFalls",
+    }
+    local geoNotifDef = {}
+    for lbl, cfgK in pairs(geoNotifMap) do geoNotifDef[lbl] = Config[cfgK] == true end
+    SecRadar:AddDropdown({
+        Name = "Alertas Geo",
+        Multi = true,
+        Options = geoNotifOpts,
+        Default = geoNotifDef,
+        Callback = function(sel)
+            for lbl, cfgK in pairs(geoNotifMap) do Config[cfgK] = sel[lbl] == true end
+        end,
     })
-    SecIntelSpawns:AddToggle({ Name = "Notif: Shark (Imposter)", Default = Config.NotifyImpShark, Callback = function(v) Config.NotifyImpShark = v end })
-    SecIntelSpawns:AddToggle({ Name = "Notif: Terrorshark + Colores", Default = Config.NotifyImpTerrorshark, Callback = function(v) Config.NotifyImpTerrorshark = v end })
-    SecIntelSpawns:AddToggle({ Name = "Notif: SeaBeast + Variantes", Default = Config.NotifyImpSeaBeast, Callback = function(v) Config.NotifyImpSeaBeast = v end })
-    SecIntelSpawns:AddToggle({ Name = "Notif: WreckHull (Naufragio)", Default = Config.NotifyImpWreck, Callback = function(v) Config.NotifyImpWreck = v end })
-    SecIntelSpawns:AddToggle({ Name = "Notif: Mirage Island (Imposter)", Default = Config.NotifyImpMirage, Callback = function(v) Config.NotifyImpMirage = v end })
-    SecIntelSpawns:AddToggle({ Name = "Notif: Prehistoric (Imposter)", Default = Config.NotifyImpPrehistoric, Callback = function(v) Config.NotifyImpPrehistoric = v end })
-    SecIntelSpawns:AddToggle({ Name = "Notif: Leviathan Gate (Frozen)", Default = Config.NotifyImpLeviathanGate, Callback = function(v) Config.NotifyImpLeviathanGate = v end })
-    SecIntelSpawns:AddToggle({ Name = "Notif: Shipwreck (Haunted)", Default = Config.NotifyImpShipwreck, Callback = function(v) Config.NotifyImpShipwreck = v end })
-    SecIntelSpawns:AddToggle({ Name = "Notif: Treasure Island (Imposter)", Default = Config.NotifyImpTreasure, Callback = function(v) Config.NotifyImpTreasure = v end })
-    SecIntelSpawns:AddToggle({ Name = "Notif: Sheets Nuevos/Desconocidos", Default = Config.NotifyImpUnknown, Callback = function(v) Config.NotifyImpUnknown = v end })
 
-    -- SeaIslandMasses (Lairs)
-    SecIntelSpawns:AddToggle({
-        Name = "[2] Detectar SeaIslandMasses (Lairs)",
-        Desc = "Detecta Lairs replicadas, reveal timeline, standing y hundimiento",
-        Default = Config.IntelIslandMasses,
-        Callback = function(v) Config.IntelIslandMasses = v; Intel.SyncWatchers(false) end,
+    local spDetMap = {
+        ["SeaImposters"] = "IntelImposters",
+        ["Lairs (Masses)"] = "IntelIslandMasses",
+        ["Locations"] = "IntelLocations",
+        ["DungeonRift"] = "IntelDungeonRift",
+        ["DemonicPool"] = "IntelDemonicPool",
+        ["SinkingIsland"] = "IntelSinkingTag",
+        ["SeaBoss"] = "IntelSeaBosses",
+    }
+    local spDetOpts = { "SeaImposters", "Lairs (Masses)", "Locations", "DungeonRift", "DemonicPool", "SinkingIsland", "SeaBoss" }
+    local spDetDef = {}
+    for lbl, cfgK in pairs(spDetMap) do spDetDef[lbl] = Config[cfgK] == true end
+    SecRadar:AddDropdown({
+        Name = "Detectores Spawns",
+        Multi = true,
+        Options = spDetOpts,
+        Default = spDetDef,
+        Callback = function(sel)
+            for lbl, cfgK in pairs(spDetMap) do Config[cfgK] = sel[lbl] == true end
+            Intel.SyncWatchers(false)
+        end,
     })
-    SecIntelSpawns:AddToggle({ Name = "Notif: Spawn Nueva Lair", Default = Config.NotifyMassSpawn, Callback = function(v) Config.NotifyMassSpawn = v end })
-    SecIntelSpawns:AddToggle({ Name = "Notif: Reveal/Rift Lair", Default = Config.NotifyMassReveal, Callback = function(v) Config.NotifyMassReveal = v end })
-    SecIntelSpawns:AddToggle({ Name = "Notif: Lair Lista (Standing)", Default = Config.NotifyMassStanding, Callback = function(v) Config.NotifyMassStanding = v end })
-    SecIntelSpawns:AddToggle({ Name = "Notif: Lair Hundiendose", Default = Config.NotifyMassSink, Callback = function(v) Config.NotifyMassSink = v end })
 
-    -- Locations (_WorldOrigin.Locations)
-    SecIntelSpawns:AddToggle({
-        Name = "[2] Detectar Locations (Dungeon/Esp)",
-        Desc = "Usa IslandRadius para detectar islas Dungeon y especiales",
-        Default = Config.IntelLocations,
-        Callback = function(v) Config.IntelLocations = v; Intel.SyncWatchers(false) end,
+    local spNotifMap = {
+        ["Shark"] = "NotifyImpShark",
+        ["Terrorshark+"] = "NotifyImpTerrorshark",
+        ["SeaBeast+"] = "NotifyImpSeaBeast",
+        ["WreckHull"] = "NotifyImpWreck",
+        ["Mirage"] = "NotifyImpMirage",
+        ["Prehistoric"] = "NotifyImpPrehistoric",
+        ["Leviathan Gate"] = "NotifyImpLeviathanGate",
+        ["Shipwreck"] = "NotifyImpShipwreck",
+        ["Treasure"] = "NotifyImpTreasure",
+        ["Sheets Nuevos"] = "NotifyImpUnknown",
+        ["Lair Spawn"] = "NotifyMassSpawn",
+        ["Lair Reveal"] = "NotifyMassReveal",
+        ["Lair Lista"] = "NotifyMassStanding",
+        ["Lair Hundir"] = "NotifyMassSink",
+        ["Loc Dungeon"] = "NotifyLocDungeon",
+        ["Loc Especial"] = "NotifyLocSpecial",
+        ["Rift Spawn"] = "NotifyDungeonRift",
+        ["Rift Estado"] = "NotifyRiftState",
+        ["DemonicPool"] = "NotifyDemonicPool",
+        ["Tag Sinking"] = "NotifySinkingTag",
+        ["SeaBoss"] = "NotifySeaBosses",
+        ["Boss Modo"] = "NotifySeaBossMode",
+    }
+    local spNotifOpts = {
+        "Shark", "Terrorshark+", "SeaBeast+", "WreckHull",
+        "Mirage", "Prehistoric", "Leviathan Gate", "Shipwreck", "Treasure", "Sheets Nuevos",
+        "Lair Spawn", "Lair Reveal", "Lair Lista", "Lair Hundir",
+        "Loc Dungeon", "Loc Especial", "Rift Spawn", "Rift Estado",
+        "DemonicPool", "Tag Sinking", "SeaBoss", "Boss Modo",
+    }
+    local spNotifDef = {}
+    for lbl, cfgK in pairs(spNotifMap) do spNotifDef[lbl] = Config[cfgK] == true end
+    SecRadar:AddDropdown({
+        Name = "Alertas Spawns",
+        Multi = true,
+        Options = spNotifOpts,
+        Default = spNotifDef,
+        Callback = function(sel)
+            for lbl, cfgK in pairs(spNotifMap) do Config[cfgK] = sel[lbl] == true end
+        end,
     })
-    SecIntelSpawns:AddToggle({ Name = "Notif: Location Dungeon", Default = Config.NotifyLocDungeon, Callback = function(v) Config.NotifyLocDungeon = v end })
-    SecIntelSpawns:AddToggle({ Name = "Notif: Location Especial", Default = Config.NotifyLocSpecial, Callback = function(v) Config.NotifyLocSpecial = v end })
 
-    -- CollectionService Tags
-    SecIntelSpawns:AddToggle({
-        Name = "[2] Detectar Tag DungeonRift",
-        Default = Config.IntelDungeonRift,
-        Callback = function(v) Config.IntelDungeonRift = v; Intel.SyncWatchers(false) end,
+    local radarAction = "Resumen Geo"
+    SecRadar:AddDropdown({
+        Name = "Accion Radar",
+        Options = { "Resumen Geo", "Ver 12 Niebla", "Resumen Spawns", "Re-Escanear" },
+        Default = radarAction,
+        Callback = function(v) radarAction = v end,
     })
-    SecIntelSpawns:AddToggle({ Name = "Notif: DungeonRift Spawn", Default = Config.NotifyDungeonRift, Callback = function(v) Config.NotifyDungeonRift = v end })
-    SecIntelSpawns:AddToggle({ Name = "Notif: Rift Open/Close/Jugadores", Default = Config.NotifyRiftState, Callback = function(v) Config.NotifyRiftState = v end })
-    SecIntelSpawns:AddToggle({
-        Name = "[2] Detectar Tag DemonicPool",
-        Default = Config.IntelDemonicPool,
-        Callback = function(v) Config.IntelDemonicPool = v; Intel.SyncWatchers(false) end,
+    SecRadar:AddButton({
+        Name = "Ejecutar Radar",
+        Callback = function()
+            if radarAction == "Resumen Geo" then
+                Intel.ShowGeoSummaryNotify()
+            elseif radarAction == "Ver 12 Niebla" then
+                Intel.ShowFogSummaryNotify()
+            elseif radarAction == "Resumen Spawns" then
+                Intel.ShowSpawnsSummaryNotify()
+            else
+                Intel.ResetDedupe()
+                State.Intel.StartedOnce = true
+                Intel.StopAll()
+                Intel.SyncWatchers(false)
+                Intel.Tick(Intel.GetPlayerPos())
+                Util.Notify("Intel Radar", "Cache limpio y escaneado.", 3)
+            end
+        end,
     })
-    SecIntelSpawns:AddToggle({ Name = "Notif: DemonicPool (Venom/Dark/Pain)", Default = Config.NotifyDemonicPool, Callback = function(v) Config.NotifyDemonicPool = v end })
-    SecIntelSpawns:AddToggle({
-        Name = "[2] Detectar Tag SinkingIsland",
-        Default = Config.IntelSinkingTag,
-        Callback = function(v) Config.IntelSinkingTag = v; Intel.SyncWatchers(false) end,
-    })
-    SecIntelSpawns:AddToggle({ Name = "Notif: Tag SinkingIsland", Default = Config.NotifySinkingTag, Callback = function(v) Config.NotifySinkingTag = v end })
 
-    -- SeaBosses (KingGravelhead)
-    SecIntelSpawns:AddToggle({ Name = "[2] Detectar SeaBoss (9000+ st)", Default = Config.IntelSeaBosses, Callback = function(v) Config.IntelSeaBosses = v end })
-    SecIntelSpawns:AddToggle({ Name = "Notif: KingGravelhead / SeaBoss", Default = Config.NotifySeaBosses, Callback = function(v) Config.NotifySeaBosses = v end })
-    SecIntelSpawns:AddToggle({ Name = "Notif: Cambio Modo SeaBoss", Default = Config.NotifySeaBossMode, Callback = function(v) Config.NotifySeaBossMode = v end })
-
-    -- 2. Boat & Auto Sail
-    local SecBoat = Tab:AddSection("Barco y Piloto Automatico")
+    -- ================= COL 2: BARCO Y PILOTO =================
+    local SecBoat = Tab:AddSection("Barco y Piloto")
     SecBoat:AddDropdown({
-        Name = "Barco a Comprar (Explorar Sea)",
+        Name = "Barco",
         Options = BOAT_OPTIONS,
         Default = BOAT_ID_TO_LABEL[Config.SelectedBoat] or BOAT_OPTIONS[1],
         Callback = function(v)
@@ -5816,442 +5682,399 @@ local function BuildUI()
             State.LastAutoBuyTick = 0
         end,
     })
+    local boatAction = "Comprar / Spawnear"
+    SecBoat:AddDropdown({
+        Name = "Accion Barco",
+        Options = { "Comprar / Spawnear", "Abordar", "Cotizar Refit", "Refit (Beli)", "Desbloqueados" },
+        Default = boatAction,
+        Callback = function(v) boatAction = v end,
+    })
     SecBoat:AddButton({
-        Name = "Comprar / Spawnear Barco",
+        Name = "Ejecutar Barco",
         Callback = function()
-            State.LastAutoBuyTick = os.clock()
-            State.AutoBuyBlockedBoats[Config.SelectedBoat] = nil
-            Boat.BuyBoat(Config.SelectedBoat)
-        end,
-    })
-    SecBoat:AddButton({
-        Name = "Cotizar Refit de Barco (Beli)",
-        Callback = function()
-            local cost, bName = Boat.QuoteRefit()
-            Util.Notify("Refit Boat", (cost and cost > 0) and (tostring(bName) .. ": $" .. tostring(math.floor(cost))) or State.LastRefitQuote, 4)
-        end,
-    })
-    SecBoat:AddButton({
-        Name = "Refit Barco Ahora (Beli)",
-        Callback = function() Boat.RefitBoat() end,
-    })
-    SecBoat:AddButton({
-        Name = "Verificar Barcos Desbloqueados",
-        Callback = function() Boat.CheckUnlockedBoats() end,
-    })
-    SecBoat:AddButton({
-        Name = "Abordar Mi Barco",
-        Callback = function()
-            local b = Boat.FindOwnBoat()
-            if b then
-                local ok = Boat.SitOnHelm(b)
-                Util.Notify("Sea Events", ok and ("Abordaste " .. b.Name) or ("Acercandote a " .. b.Name), 3)
+            if boatAction == "Comprar / Spawnear" then
+                State.LastAutoBuyTick = os.clock()
+                State.AutoBuyBlockedBoats[Config.SelectedBoat] = nil
+                Boat.BuyBoat(Config.SelectedBoat)
+            elseif boatAction == "Abordar" then
+                local b = Boat.FindOwnBoat()
+                if b then
+                    local ok = Boat.SitOnHelm(b)
+                    Util.Notify("Sea Event", ok and ("Abordaste " .. b.Name) or ("Acercandote a " .. b.Name), 3)
+                else
+                    Util.Notify("Sea Event", "Sin barco propio cercano.", 3)
+                end
+            elseif boatAction == "Cotizar Refit" then
+                local cost, bName = Boat.QuoteRefit()
+                Util.Notify("Refit", (cost and cost > 0) and (tostring(bName) .. ": $" .. tostring(math.floor(cost))) or State.LastRefitQuote, 4)
+            elseif boatAction == "Refit (Beli)" then
+                Boat.RefitBoat()
             else
-                Util.Notify("Sea Events", "No se encontro ningun barco propio cercano.", 3)
+                Boat.CheckUnlockedBoats()
             end
         end,
     })
     SecBoat:AddToggle({
-        Name = "Auto Abordar al Caer",
-        Desc = "Vuelve al timon limpiando movers (ServerSeat seguro)",
-        Default = Config.AutoReboard,
-        Callback = function(v) Config.AutoReboard = v end,
-    })
-    SecBoat:AddToggle({
-        Name = "Explorar Sea (Auto Navegar)",
-        Desc = "Si no tienes barco, compra el elegido arriba y navega usando Input oficial",
+        Name = "Explorar (Auto Sail)",
         Default = Config.AutoSail,
         Callback = function(v)
             Config.AutoSail = v
-            if v then
-                State.LastAutoBuyTick = 0
-            else
-                Boat.RestoreInputHook()
-            end
+            if v then State.LastAutoBuyTick = 0 else Boat.RestoreInputHook() end
         end,
     })
+    SecBoat:AddToggle({
+        Name = "Auto Abordar",
+        Default = Config.AutoReboard,
+        Callback = function(v) Config.AutoReboard = v end,
+    })
     SecBoat:AddDropdown({
-        Name = "Modo de Rumbo",
+        Name = "Rumbo",
         Options = HEADING_MODES,
         Default = Config.HeadingMode,
         Callback = function(v) Config.HeadingMode = v end,
     })
     SecBoat:AddSlider({
-        Name = "Nivel de Peligro Objetivo",
-        Min = 1,
-        Max = 6,
-        Default = Config.TargetDanger,
-        Step = 1,
-        Decimals = 0,
+        Name = "Danger Objetivo",
+        Min = 1, Max = 6, Default = Config.TargetDanger, Step = 1, Decimals = 0,
         Callback = function(v) Config.TargetDanger = v end,
     })
-    SecBoat:AddToggle({
-        Name = "Auto Esquivar Peligros",
-        Desc = "Evita RogueWaves, Twisters, Vortices e islas",
-        Default = Config.AvoidHazards,
-        Callback = function(v) Config.AvoidHazards = v end,
-    })
-    SecBoat:AddToggle({
-        Name = "Auto Boost (The Sentinel)",
-        Desc = "Evita doble consumo (0.5s cooldown) y espera lift=0 para recargar",
-        Default = Config.AutoBoost,
-        Callback = function(v)
-            Config.AutoBoost = v
-            if not v then Boat.SetBoost(false) end
-        end,
-    })
     SecBoat:AddDropdown({
-        Name = "Modo de Boost",
+        Name = "Modo Boost",
         Options = BOOST_MODES,
         Default = Config.BoostMode,
         Callback = function(v) Config.BoostMode = v end,
     })
+    local boatOptMap = {
+        ["Auto Boost"] = "AutoBoost",
+        ["Esquivar Peligros"] = "AvoidHazards",
+        ["Cruise +20%"] = "CruiseSmoothSteer",
+        ["Caminar en Agua"] = "WalkOnWater",
+    }
+    local boatOptDef = {}
+    for lbl, cfgK in pairs(boatOptMap) do boatOptDef[lbl] = Config[cfgK] == true end
+    SecBoat:AddDropdown({
+        Name = "Opciones Barco",
+        Multi = true,
+        Options = { "Auto Boost", "Esquivar Peligros", "Cruise +20%", "Caminar en Agua" },
+        Default = boatOptDef,
+        Callback = function(sel)
+            for lbl, cfgK in pairs(boatOptMap) do Config[cfgK] = sel[lbl] == true end
+            if not Config.AutoBoost then Boat.SetBoost(false) end
+        end,
+    })
     SecBoat:AddSlider({
-        Name = "Altura Max Anti-Glide",
-        Min = 4,
-        Max = 120,
-        Default = Config.BoostMaxLift,
-        Step = 2,
-        Decimals = 0,
-        Suffix = " st",
+        Name = "Max Lift Boost",
+        Min = 4, Max = 120, Default = Config.BoostMaxLift, Step = 2, Decimals = 0, Suffix = " st",
         Callback = function(v) Config.BoostMaxLift = v end,
     })
-    SecBoat:AddToggle({
-        Name = "Cruise Suave (+20% Vel)",
-        Desc = "Mantiene timon <= 0.28 sin peligros para cargar el bonus Cruise",
-        Default = Config.CruiseSmoothSteer,
-        Callback = function(v) Config.CruiseSmoothSteer = v end,
-    })
-    SecBoat:AddToggle({
-        Name = "Caminar sobre el Agua",
-        Desc = "Plataforma dinamica sincronizada con SeaWaves.getHeight",
-        Default = Config.WalkOnWater,
-        Callback = function(v) Config.WalkOnWater = v end,
-    })
 
-    -- 3. Sea Event Farm
-    local SecFarm = Tab:AddSection("Combate de Eventos Marinos")
+    -- ================= COL 1: COMBATE MARINO =================
+    local SecFarm = Tab:AddSection("Combate Marino")
     SecFarm:AddToggle({
-        Name = "Auto Hunt Sea Events",
-        Desc = "Desmonta, ataca objetivos priorizados y vuelve al barco",
+        Name = "Auto Hunt Events",
         Default = Config.AutoHuntEvents,
         Callback = function(v)
             Config.AutoHuntEvents = v
-            if not v then
-                State.ActiveCombat = false
-                Util.CancelMovement()
-            end
+            if not v then State.ActiveCombat = false; Util.CancelMovement() end
         end,
     })
-    SecFarm:AddToggle({ Name = "Cazar Sea Beasts", Default = Config.HuntSeaBeast, Callback = function(v) Config.HuntSeaBeast = v end })
-    SecFarm:AddToggle({ Name = "Cazar Terrorsharks", Default = Config.HuntTerrorshark, Callback = function(v) Config.HuntTerrorshark = v end })
-    SecFarm:AddToggle({ Name = "Cazar Sharks y Piranhas", Default = Config.HuntSharksPiranhas, Callback = function(v) Config.HuntSharksPiranhas = v end })
-    SecFarm:AddToggle({ Name = "Cazar Fish Crew", Default = Config.HuntFishCrew, Callback = function(v) Config.HuntFishCrew = v end })
-    SecFarm:AddToggle({ Name = "Cazar Barcos Enemigos", Default = Config.HuntEnemyShips, Callback = function(v) Config.HuntEnemyShips = v end })
-    SecFarm:AddToggle({ Name = "Cazar King Gravelhead", Default = Config.HuntKingGravelhead, Callback = function(v) Config.HuntKingGravelhead = v end })
-    SecFarm:AddToggle({ Name = "Asistir Leviathan", Default = Config.HuntLeviathan, Callback = function(v) Config.HuntLeviathan = v end })
-    SecFarm:AddToggle({ Name = "Usar Skills (Z/X/C/V)", Default = Config.UseSkills, Callback = function(v) Config.UseSkills = v end })
-    SecFarm:AddToggle({ Name = "Volver al Barco al Terminar", Default = Config.ReturnToBoat, Callback = function(v) Config.ReturnToBoat = v end })
+    local huntMap = {
+        ["Sea Beasts"] = "HuntSeaBeast",
+        ["Terrorsharks"] = "HuntTerrorshark",
+        ["Sharks / Piranha"] = "HuntSharksPiranhas",
+        ["Fish Crew"] = "HuntFishCrew",
+        ["Barcos Enemigos"] = "HuntEnemyShips",
+        ["KingGravelhead"] = "HuntKingGravelhead",
+        ["Leviathan"] = "HuntLeviathan",
+    }
+    local huntDef = {}
+    for lbl, cfgK in pairs(huntMap) do huntDef[lbl] = Config[cfgK] == true end
     SecFarm:AddDropdown({
-        Name = "Arma de Combate",
+        Name = "Objetivos Caza",
+        Multi = true,
+        Options = { "Sea Beasts", "Terrorsharks", "Sharks / Piranha", "Fish Crew", "Barcos Enemigos", "KingGravelhead", "Leviathan" },
+        Default = huntDef,
+        Callback = function(sel)
+            for lbl, cfgK in pairs(huntMap) do Config[cfgK] = sel[lbl] == true end
+        end,
+    })
+    local combatOptMap = {
+        ["Usar Skills"] = "UseSkills",
+        ["Volver al Barco"] = "ReturnToBoat",
+        ["Auto Torreta"] = "AutoTurretCannon",
+        ["Broadside Volley"] = "AutoBroadsideVolley",
+    }
+    local combatOptDef = {}
+    for lbl, cfgK in pairs(combatOptMap) do combatOptDef[lbl] = Config[cfgK] == true end
+    SecFarm:AddDropdown({
+        Name = "Opciones Combate",
+        Multi = true,
+        Options = { "Usar Skills", "Volver al Barco", "Auto Torreta", "Broadside Volley" },
+        Default = combatOptDef,
+        Callback = function(sel)
+            for lbl, cfgK in pairs(combatOptMap) do Config[cfgK] = sel[lbl] == true end
+        end,
+    })
+    SecFarm:AddDropdown({
+        Name = "Arma",
         Options = WEAPON_LIST,
         Default = Config.WeaponType,
         Callback = function(v) Config.WeaponType = v end,
     })
     SecFarm:AddSlider({
-        Name = "Altura de Hover Segura",
-        Min = 15,
-        Max = 70,
-        Default = Config.HoverHeight,
-        Step = 1,
-        Decimals = 0,
-        Suffix = " st",
+        Name = "Hover Seguro",
+        Min = 15, Max = 70, Default = Config.HoverHeight, Step = 1, Decimals = 0, Suffix = " st",
         Callback = function(v) Config.HoverHeight = v end,
     })
     SecFarm:AddSlider({
-        Name = "Rango de Deteccion",
-        Min = 200,
-        Max = 2500,
-        Default = Config.EventRange,
-        Step = 50,
-        Decimals = 0,
-        Suffix = " m",
+        Name = "Rango Caza",
+        Min = 200, Max = 2500, Default = Config.EventRange, Step = 50, Decimals = 0, Suffix = " st",
         Callback = function(v) Config.EventRange = v end,
     })
-
-    -- 4. Cannons
-    local SecCannon = Tab:AddSection("Canones y Volleys")
-    SecCannon:AddToggle({
-        Name = "Auto Torreta (CannonAim)",
-        Desc = "Apunta y dispara cuando estas sentado en un canon",
-        Default = Config.AutoTurretCannon,
-        Callback = function(v) Config.AutoTurretCannon = v end,
-    })
-    SecCannon:AddToggle({
-        Name = "Auto Broadside Volley",
-        Desc = "Dispara FireVolley desde el timon si hay canones listos",
-        Default = Config.AutoBroadsideVolley,
-        Callback = function(v) Config.AutoBroadsideVolley = v end,
-    })
-    SecCannon:AddSlider({
-        Name = "Rango de Canones",
-        Min = 100,
-        Max = 1200,
-        Default = Config.CannonRange,
-        Step = 25,
-        Decimals = 0,
-        Suffix = " m",
+    SecFarm:AddSlider({
+        Name = "Rango Canones",
+        Min = 100, Max = 1200, Default = Config.CannonRange, Step = 25, Decimals = 0, Suffix = " st",
         Callback = function(v) Config.CannonRange = v end,
     })
 
-    -- 5. Special Islands & Loot
-    local SecIsles = Tab:AddSection("Islas Especiales y Botin")
-    SecIsles:AddButton({ Name = "Ir a Pico de Mirage Island", Callback = Islands.GoToMiragePeak })
+    -- ================= COL 2: ISLAS Y LEVIATHAN =================
+    local SecIsles = Tab:AddSection("Islas y Spy")
+    UI.ParaSpy = SecIsles:AddParagraph({ Title = "Spy (Leviathan)", Text = State.SpyStatusText })
+    local isleOptMap = {
+        ["ESP Blue Gear"] = "MirageGearESP",
+        ["Azure Embers"] = "AutoAzureEmbers",
+        ["Def. Reliquia"] = "AutoPrehistoricDefend",
+        ["Dragon Eggs"] = "AutoPrehistoricEggs",
+        ["Cavar Tesoros"] = "AutoDigTreasure",
+        ["Chef Drops"] = "AutoChefDrops",
+    }
+    local isleOptDef = {}
+    for lbl, cfgK in pairs(isleOptMap) do isleOptDef[lbl] = Config[cfgK] == true end
+    SecIsles:AddDropdown({
+        Name = "Auto Islas",
+        Multi = true,
+        Options = { "ESP Blue Gear", "Azure Embers", "Def. Reliquia", "Dragon Eggs", "Cavar Tesoros", "Chef Drops" },
+        Default = isleOptDef,
+        Callback = function(sel)
+            for lbl, cfgK in pairs(isleOptMap) do Config[cfgK] = sel[lbl] == true end
+        end,
+    })
+    local isleAction = "Mirage Pico"
+    SecIsles:AddDropdown({
+        Name = "Accion Isla/Spy",
+        Options = {
+            "Mirage Pico", "Mirage Gear", "Mirar Luna",
+            "Ir Kitsune", "Activar Shrine", "Ofrendar Embers",
+            "Ir Prehistoric", "Ir Frozen Dim.",
+            "Consultar Spy", "Sobornar Spy", "Abrir Puerta",
+        },
+        Default = isleAction,
+        Callback = function(v) isleAction = v end,
+    })
     SecIsles:AddButton({
-        Name = "Ir a Blue Gear (Mirage)",
+        Name = "Ejecutar Isla/Spy",
         Callback = function()
-            local g = Islands.FindMirageGear()
-            if g then
-                Util.SafeMoveTo(CFrame.new(g.Position + Vector3.new(0, 3, 0)))
-            else
-                Util.Notify("Mirage Island", "Blue Gear no encontrado en MysticIsland.", 3)
+            if isleAction == "Mirage Pico" then
+                Islands.GoToMiragePeak()
+            elseif isleAction == "Mirage Gear" then
+                local g = Islands.FindMirageGear()
+                if g then Util.SafeMoveTo(CFrame.new(g.Position + Vector3.new(0, 3, 0))) else Util.Notify("Mirage", "Blue Gear no encontrado.", 3) end
+            elseif isleAction == "Mirar Luna" then
+                Islands.LookAtMoon()
+            elseif isleAction == "Ir Kitsune" then
+                local p = Util.GetIslandPosition("KitsuneIsland", "Kitsune")
+                if p then Util.SafeMoveTo(CFrame.new(p + Vector3.new(0, 25, 0))) else Util.Notify("Kitsune", "No activa.", 3) end
+            elseif isleAction == "Activar Shrine" then
+                Islands.WakeKitsuneShrine()
+            elseif isleAction == "Ofrendar Embers" then
+                Islands.SubmitKitsuneShrine()
+            elseif isleAction == "Ir Prehistoric" then
+                local p = Util.GetIslandPosition("PrehistoricIsland", "Prehistoric")
+                if p then Util.SafeMoveTo(CFrame.new(p + Vector3.new(0, 45, 0))) else Util.Notify("Prehistoric", "No activa.", 3) end
+            elseif isleAction == "Ir Frozen Dim." then
+                local p = Util.GetIslandPosition("Frozen Dimension", "Frozen")
+                if p then Util.SafeMoveTo(CFrame.new(p + Vector3.new(0, 35, 0))) else Util.Notify("Frozen", "No activa.", 3) end
+            elseif isleAction == "Consultar Spy" then
+                local ok, res = Util.InvokeCommF("InfoLeviathan", "1")
+                local msg = ok and ("Codigo: " .. tostring(res)) or "Error"
+                State.SpyStatusText = msg
+                Util.SetPara(UI.ParaSpy, "Spy (Leviathan)", msg)
+                Util.Notify("Leviathan Spy", msg, 3)
+            elseif isleAction == "Sobornar Spy" then
+                local ok, res = Util.InvokeCommF("InfoLeviathan", "2")
+                local msg = ok and ("Resultado: " .. tostring(res)) or "Error"
+                State.SpyStatusText = msg
+                Util.SetPara(UI.ParaSpy, "Spy (Leviathan)", msg)
+                Util.Notify("Leviathan Spy", msg, 3)
+            elseif isleAction == "Abrir Puerta" then
+                local ok, r1, r2 = Util.InvokeCommF("OpenLeviathanGate")
+                Util.Notify("Leviathan Gate", ok and (tostring(r1) .. " " .. tostring(r2 or "")) or "Error", 4)
             end
         end,
     })
-    SecIsles:AddToggle({ Name = "ESP Blue Gear", Default = Config.MirageGearESP, Callback = function(v) Config.MirageGearESP = v end })
-    SecIsles:AddButton({ Name = "Mirar a la Luna (Mirage)", Callback = Islands.LookAtMoon })
 
-    SecIsles:AddButton({
-        Name = "Ir a Kitsune Island",
-        Callback = function()
-            local p = Util.GetIslandPosition("KitsuneIsland", "Kitsune")
-            if p then Util.SafeMoveTo(CFrame.new(p + Vector3.new(0, 25, 0))) else Util.Notify("Kitsune", "No activa.", 3) end
-        end,
-    })
-    SecIsles:AddButton({ Name = "Activar Kitsune Shrine", Callback = Islands.WakeKitsuneShrine })
-    SecIsles:AddToggle({ Name = "Auto Recoger Azure Embers", Default = Config.AutoAzureEmbers, Callback = function(v) Config.AutoAzureEmbers = v end })
-    SecIsles:AddButton({ Name = "Ofrendar Azure Embers", Callback = Islands.SubmitKitsuneShrine })
-
-    SecIsles:AddButton({
-        Name = "Ir a Prehistoric Island",
-        Callback = function()
-            local p = Util.GetIslandPosition("PrehistoricIsland", "Prehistoric")
-            if p then Util.SafeMoveTo(CFrame.new(p + Vector3.new(0, 45, 0))) else Util.Notify("Prehistoric", "No activa.", 3) end
-        end,
-    })
-    SecIsles:AddToggle({ Name = "Auto Defender Reliquia", Default = Config.AutoPrehistoricDefend, Callback = function(v) Config.AutoPrehistoricDefend = v end })
-    SecIsles:AddToggle({ Name = "Auto Dragon Eggs", Default = Config.AutoPrehistoricEggs, Callback = function(v) Config.AutoPrehistoricEggs = v end })
-
-    UI.ParaSpy = SecIsles:AddParagraph({ Title = "Estado Spy (Leviathan)", Text = State.SpyStatusText })
-    SecIsles:AddButton({
-        Name = "Consultar Spy (InfoLeviathan 1)",
-        Callback = function()
-            local ok, res = Util.InvokeCommF("InfoLeviathan", "1")
-            local msg = ok and ("Codigo: " .. tostring(res)) or "Error"
-            State.SpyStatusText = msg
-            Util.SetPara(UI.ParaSpy, "Estado Spy (Leviathan)", msg)
-            Util.Notify("Leviathan Spy", msg, 3)
-        end,
-    })
-    SecIsles:AddButton({
-        Name = "Sobornar Spy (1,500 Frag)",
-        Callback = function()
-            local ok, res = Util.InvokeCommF("InfoLeviathan", "2")
-            local msg = ok and ("Resultado: " .. tostring(res)) or "Error"
-            State.SpyStatusText = msg
-            Util.SetPara(UI.ParaSpy, "Estado Spy (Leviathan)", msg)
-            Util.Notify("Leviathan Spy", msg, 3)
-        end,
-    })
-    SecIsles:AddButton({
-        Name = "Abrir Puerta Leviathan",
-        Callback = function()
-            local ok, r1, r2 = Util.InvokeCommF("OpenLeviathanGate")
-            Util.Notify("Leviathan Gate", ok and (tostring(r1) .. " " .. tostring(r2 or "")) or "Error", 4)
-        end,
-    })
-    SecIsles:AddButton({
-        Name = "Ir a Frozen Dimension",
-        Callback = function()
-            local p = Util.GetIslandPosition("Frozen Dimension", "Frozen")
-            if p then Util.SafeMoveTo(CFrame.new(p + Vector3.new(0, 35, 0))) else Util.Notify("Frozen Dimension", "No activa.", 3) end
-        end,
-    })
-    SecIsles:AddToggle({ Name = "Auto Cavar Tesoros (DigPrompt)", Default = Config.AutoDigTreasure, Callback = function(v) Config.AutoDigTreasure = v end })
-    SecIsles:AddToggle({ Name = "Auto Recoger Chef Drops", Default = Config.AutoChefDrops, Callback = function(v) Config.AutoChefDrops = v end })
-
-    -- 6. Shipwright & Chef
+    -- ================= COL 1: SHIPWRIGHT Y CHEF =================
     local SecSupport = Tab:AddSection("Shipwright y Chef")
     UI.ParaRepair = SecSupport:AddParagraph({
-        Title = "Estado de Reparacion (Shipwright)",
-        Text = "Estado: Inactivo | Subclase: ?\nPerfect: 0 | Regular: 0 | Fail: 0",
+        Title = "Reparacion",
+        Text = "Inactivo | Lv:? | Plank:?\nP:0 R:0 F:0",
     })
     SecSupport:AddToggle({
-        Name = "Click Asegurado (Auto Perfect)",
-        Desc = "Hookea RepairShip.M1Up: asegura Perfect (Err 0.000) cuando reparas tu manualmente",
+        Name = "Click Asegurado",
         Default = Config.AutoPerfectClick,
         Callback = function(v)
             Config.AutoPerfectClick = v
             if v then
-                local ok = Support.InstallPerfectClickAssist()
-                if ok then
-                    Util.Notify("Click Asegurado", "Activado! Solo haz click o manten en la marca y dara Perfect.", 4)
+                if Support.InstallPerfectClickAssist() then
+                    Util.Notify("Click Asegurado", "Activo! Da Perfect automatico.", 3)
                 end
             else
                 Support.RestorePerfectClickAssist()
-                Util.Notify("Click Asegurado", "Desactivado y RepairShip.M1Up restaurado.", 3)
             end
         end,
     })
     SecSupport:AddToggle({
-        Name = "Auto-Soltar en Perfect (Sin Timing)",
-        Desc = "Con Click Asegurado activo, no necesitas soltar tu: dispara solo en el nucleo dorado",
-        Default = Config.AutoPerfectRelease,
-        Callback = function(v) Config.AutoPerfectRelease = v end,
-    })
-    SecSupport:AddToggle({
-        Name = "Auto Reparar Barco (Shipwright)",
-        Desc = "Invoca _RepairHammer oficial (RequestHammer), entra al barco y acierta Perfect",
+        Name = "Auto Reparar Barco",
         Default = Config.AutoRepairBoat,
         Callback = function(v)
             Config.AutoRepairBoat = v
             if v then
                 State.RepairNoPlankUntil = 0
                 State.RepairNoProgressSwings = 0
-            else
-                if not State.ManualRepair then
-                    Support.StopRepair(true)
-                end
+            elseif not State.ManualRepair then
+                Support.StopRepair(true)
             end
         end,
     })
+    local supOptMap = {
+        ["Auto-Soltar Perfect"] = "AutoPerfectRelease",
+        ["Pausar Navegacion"] = "RepairPauseSail",
+        ["MaxHP Original"] = "RepairOriginalMaxHP",
+        ["Auto Refill Planks"] = "AutoRefillPlanks",
+        ["Comer Chef Platter"] = "AutoEatPlatter",
+    }
+    local supOptDef = {}
+    for lbl, cfgK in pairs(supOptMap) do supOptDef[lbl] = Config[cfgK] == true end
     SecSupport:AddDropdown({
-        Name = "Modo de Reparacion",
+        Name = "Opciones Soporte",
+        Multi = true,
+        Options = { "Auto-Soltar Perfect", "Pausar Navegacion", "MaxHP Original", "Auto Refill Planks", "Comer Chef Platter" },
+        Default = supOptDef,
+        Callback = function(sel)
+            for lbl, cfgK in pairs(supOptMap) do Config[cfgK] = sel[lbl] == true end
+        end,
+    })
+    SecSupport:AddDropdown({
+        Name = "Modo Reparacion",
         Options = REPAIR_MODES,
         Default = Config.RepairMode,
         Callback = function(v) Config.RepairMode = v end,
     })
     SecSupport:AddDropdown({
-        Name = "Objetivo de Reparacion",
+        Name = "Objetivo",
         Options = REPAIR_TARGET_MODES,
         Default = Config.RepairTargetMode,
         Callback = function(v) Config.RepairTargetMode = v end,
     })
     SecSupport:AddSlider({
-        Name = "Iniciar si HP menor a",
-        Min = 20,
-        Max = 95,
-        Default = Config.RepairThreshold,
-        Step = 5,
-        Decimals = 0,
-        Suffix = "%",
+        Name = "Iniciar < HP",
+        Min = 20, Max = 95, Default = Config.RepairThreshold, Step = 5, Decimals = 0, Suffix = "%",
         Callback = function(v) Config.RepairThreshold = v end,
     })
     SecSupport:AddSlider({
-        Name = "Detener al llegar a",
-        Min = 50,
-        Max = 100,
-        Default = Config.RepairStopAt,
-        Step = 1,
-        Decimals = 0,
-        Suffix = "%",
+        Name = "Parar >= HP",
+        Min = 50, Max = 100, Default = Config.RepairStopAt, Step = 1, Decimals = 0, Suffix = "%",
         Callback = function(v) Config.RepairStopAt = v end,
     })
-    SecSupport:AddToggle({
-        Name = "Pausar Navegacion al Reparar",
-        Desc = "Mantiene el barco quieto mientras reparas en cubierta",
-        Default = Config.RepairPauseSail,
-        Callback = function(v) Config.RepairPauseSail = v end,
-    })
-    SecSupport:AddToggle({
-        Name = "Reparar hasta MaxHP Original",
-        Desc = "Usa OriginalMaxHealth (requiere Hull Mechanic para subir MaxHP)",
-        Default = Config.RepairOriginalMaxHP,
-        Callback = function(v) Config.RepairOriginalMaxHP = v end,
+    local supAction = "Reparar 100%"
+    SecSupport:AddDropdown({
+        Name = "Accion Soporte",
+        Options = { "Reparar 100%", "Detener", "Farm Wooden Plank", "Construir Fogata" },
+        Default = supAction,
+        Callback = function(v) supAction = v end,
     })
     SecSupport:AddButton({
-        Name = "Reparar Barco Ahora (100%)",
+        Name = "Ejecutar Soporte",
         Callback = function()
-            State.RepairNoPlankUntil = 0
-            State.RepairNoProgressSwings = 0
-            State.ManualRepair = true
-            Util.Notify("Shipwright", "Iniciando reparacion completa...", 3)
-        end,
-    })
-    SecSupport:AddButton({
-        Name = "Detener Reparacion",
-        Callback = function()
-            Support.StopRepair(true)
-            Util.Notify("Shipwright", "Reparacion detenida y martillo guardado.", 3)
-        end,
-    })
-    SecSupport:AddToggle({
-        Name = "Auto Refill Planks (TreeFarm Global)",
-        Desc = "Si tienes 0 planks con Shipwright, inicia Polar.TreeFarm hasta 99",
-        Default = Config.AutoRefillPlanks,
-        Callback = function(v) Config.AutoRefillPlanks = v end,
-    })
-    SecSupport:AddButton({
-        Name = "Iniciar Farm Wooden Plank (99)",
-        Callback = function()
-            local tf = Support.EnsureTreeFarm()
-            if tf and type(tf.Start) == "function" then
-                tf.Start("WoodenPlank")
+            if supAction == "Reparar 100%" then
+                State.RepairNoPlankUntil = 0
+                State.RepairNoProgressSwings = 0
+                State.ManualRepair = true
+                Util.Notify("Shipwright", "Iniciando reparacion...", 3)
+            elseif supAction == "Detener" then
+                Support.StopRepair(true)
+                Util.Notify("Shipwright", "Reparacion detenida.", 3)
+            elseif supAction == "Farm Wooden Plank" then
+                local tf = Support.EnsureTreeFarm()
+                if tf and type(tf.Start) == "function" then tf.Start("WoodenPlank") else Util.Notify("Tree Farm", "Modulo no encontrado.", 3) end
             else
-                Util.Notify("Tree Farm", "polar_tree_farm.lua no encontrado.", 4)
+                Support.BuildCampfire()
             end
         end,
     })
-    SecSupport:AddButton({
-        Name = "Construir Fogata (Wooden Plank)",
-        Callback = function() Support.BuildCampfire() end,
-    })
-    SecSupport:AddToggle({
-        Name = "Auto Comer Chef Platter",
-        Desc = "Come platos cercanos (<12 studs) no comidos",
-        Default = Config.AutoEatPlatter,
-        Callback = function(v) Config.AutoEatPlatter = v end,
-    })
 
-    -- 7. Auto Fishing
-    local SecFish = Tab:AddSection("Pesca Automatica (Update 31)")
+    -- ================= COL 2: PESCA Y AJUSTES =================
+    local SecFish = Tab:AddSection("Pesca y Ajustes")
     SecFish:AddToggle({
         Name = "Auto Pescar",
-        Desc = "Usa FishingRequest/FishingRemote oficial; pausa si hay BossBattle",
         Default = Config.AutoFish,
         Callback = function(v) Config.AutoFish = v end,
     })
+    SecFish:AddToggle({
+        Name = "Auto Vender (60s)",
+        Default = Config.AutoSellFish,
+        Callback = function(v) Config.AutoSellFish = v end,
+    })
     SecFish:AddSlider({
-        Name = "Fuerza de Lanzamiento",
-        Min = 30,
-        Max = 100,
-        Default = Config.CastStrength,
-        Step = 5,
-        Decimals = 0,
+        Name = "Fuerza Lance",
+        Min = 30, Max = 100, Default = Config.CastStrength, Step = 5, Decimals = 0,
         Callback = function(v) Config.CastStrength = v end,
     })
     SecFish:AddSlider({
-        Name = "Tiempo de Captura",
-        Min = 0.8,
-        Max = 5.0,
-        Default = Config.CatchDelay,
-        Step = 0.1,
-        Decimals = 1,
-        Suffix = " s",
+        Name = "Delay Captura",
+        Min = 0.8, Max = 5.0, Default = Config.CatchDelay, Step = 0.1, Decimals = 1, Suffix = " s",
         Callback = function(v) Config.CatchDelay = v end,
     })
-    SecFish:AddToggle({ Name = "Auto Vender Peces (60s)", Default = Config.AutoSellFish, Callback = function(v) Config.AutoSellFish = v end })
-    SecFish:AddButton({ Name = "Vender Peces Ahora", Callback = function() Fishing.SellFish(false) end })
-    SecFish:AddButton({ Name = "Vender Peces Corrompidos", Callback = function() Fishing.SellFish(true) end })
-    SecFish:AddButton({ Name = "Reclamar Cana Gratis", Callback = Fishing.ClaimFreeRod })
-
-    -- 8. Safety & Cleanup
-    local SecSafe = Tab:AddSection("Seguridad y Limpieza")
-    SecSafe:AddButton({
-        Name = "Detener Todo Sea Events",
+    local fishAction = "Vender Peces"
+    SecFish:AddDropdown({
+        Name = "Accion Pesca",
+        Options = { "Vender Peces", "Vender Corrompidos", "Cana Gratis" },
+        Default = fishAction,
+        Callback = function(v) fishAction = v end,
+    })
+    SecFish:AddButton({
+        Name = "Ejecutar Pesca",
+        Callback = function()
+            if fishAction == "Vender Peces" then Fishing.SellFish(false)
+            elseif fishAction == "Vender Corrompidos" then Fishing.SellFish(true)
+            else Fishing.ClaimFreeRod() end
+        end,
+    })
+    SecFish:AddSlider({
+        Name = "Cooldown Notif",
+        Min = 0, Max = 30, Default = Config.IntelNotifyCooldown, Step = 1, Decimals = 0, Suffix = " s",
+        Callback = function(v) Config.IntelNotifyCooldown = v end,
+    })
+    SecFish:AddSlider({
+        Name = "Dist. Borde Danger",
+        Min = 100, Max = 1200, Default = Config.DangerBorderAlertDist, Step = 50, Decimals = 0, Suffix = " st",
+        Callback = function(v) Config.DangerBorderAlertDist = v end,
+    })
+    SecFish:AddSlider({
+        Name = "Dist. Niebla",
+        Min = 200, Max = 2500, Default = Config.FogNearAlertDist, Step = 100, Decimals = 0, Suffix = " st",
+        Callback = function(v) Config.FogNearAlertDist = v end,
+    })
+    SecFish:AddSlider({
+        Name = "Dist. WildSite",
+        Min = 300, Max = 3000, Default = Config.WildNearAlertDist, Step = 100, Decimals = 0, Suffix = " st",
+        Callback = function(v) Config.WildNearAlertDist = v end,
+    })
+    SecFish:AddButton({
+        Name = "Detener Todo",
         Callback = function()
             FullStopAll()
-            Util.Notify("Sea Events", "Todas las funciones detenidas y hooks restaurados.", 3)
+            Util.Notify("Sea Event", "Todo detenido y hooks restaurados.", 3)
         end,
     })
 end
