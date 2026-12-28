@@ -366,6 +366,7 @@ local State = {
     LastPlatterTick = 0,
     LastTreasureScan = 0,
     LastAutoBuyTick = 0,
+    BuyingBoat = false,
     AutoBuyBlockedBoats = {},
     LastRefitQuote = "Sin consultar",
     LastBoatFuelText = "N/A",
@@ -1063,40 +1064,261 @@ function Boat.Dismount()
     task.wait(0.1)
 end
 
-function Boat.BuyBoat(boatName)
+local PIRATE_TO_MARINE_BOAT = {
+    PirateSloop = "MarineSloop",
+    PirateBrigade = "MarineBrigade",
+    PirateGrandBrigade = "MarineGrandBrigade",
+}
+local MARINE_TO_PIRATE_BOAT = {
+    MarineSloop = "PirateSloop",
+    MarineBrigade = "PirateBrigade",
+    MarineGrandBrigade = "PirateGrandBrigade",
+}
+
+function Boat.ResolveBoatName(boatName)
     local name = boatName or Config.SelectedBoat
-    if not name or name == "" then return false, nil end
-    local ok, r1, r2 = Util.InvokeCommF("BuyBoat", name)
-    if not ok then
-        Util.Notify("Sea Events", "Error al comprar/spawnear: " .. tostring(name), 3)
-        return false, nil
+    if not name or name == "" then return name end
+    local team = LocalPlayer.Team and LocalPlayer.Team.Name or ""
+    if team == "Marines" and PIRATE_TO_MARINE_BOAT[name] then
+        return PIRATE_TO_MARINE_BOAT[name]
+    elseif team == "Pirates" and MARINE_TO_PIRATE_BOAT[name] then
+        return MARINE_TO_PIRATE_BOAT[name]
     end
-    -- Exact return codes from DialoguesList.Library.boatPurchase (docId: 1761)
-    if r1 == 1 then
-        State.AutoBuyBlockedBoats[name] = nil
-        Util.Notify("Sea Events", "Barco comprado/lanzado: " .. tostring(name), 3)
-        return true, 1
-    elseif r1 == 0 then
-        Util.Notify("Sea Events", "Sin dinero suficiente para " .. tostring(name) .. ".", 4)
-        return false, 0
-    elseif r1 == 2 then
-        if r2 then
-            Util.Notify("Sea Events", "Spawn obstruido por otro barco (" .. tostring(name) .. ").", 4)
-        else
-            Util.Notify("Sea Events", "No se pudo lanzar el barco aqui (no se cobro).", 4)
+    return name
+end
+
+function Boat.GetNearestDealerNPC(fromPos, maxDist)
+    local npcs = workspace:FindFirstChild("NPCs")
+    if not npcs or not fromPos then return nil, nil, math.huge end
+    local best, bestPos, bestDist = nil, nil, maxDist or math.huge
+    for _, npc in ipairs(npcs:GetChildren()) do
+        if npc.Name:match("Boat Dealer$") then
+            local pos = Util.GetModelPivotPos(npc)
+            if pos then
+                local d = (pos - fromPos).Magnitude
+                if d < bestDist then
+                    best = npc
+                    bestPos = pos
+                    bestDist = d
+                end
+            end
         end
-        return false, 2
-    elseif r1 == 3 then
-        State.AutoBuyBlockedBoats[name] = "GamePass"
-        Util.Notify("Sea Events", "No posees el GamePass de " .. tostring(name) .. ".", 4)
-        return false, 3
-    elseif r1 == 4 then
-        State.AutoBuyBlockedBoats[name] = "Bloqueado"
-        Util.Notify("Sea Events", "Barco bloqueado: aun no puedes comprar " .. tostring(name) .. ".", 4)
-        return false, 4
     end
-    Util.Notify("Sea Events", "Respuesta BuyBoat (" .. tostring(name) .. "): " .. tostring(r1), 3)
-    return r1 == true, r1
+    return best, bestPos, bestDist
+end
+
+function Boat.GetDealerCandidates(fromPos)
+    local npcCands = {}
+    local spawnCands = {}
+    local function addNpc(container, srcName)
+        if not container then return end
+        for _, npc in ipairs(container:GetChildren()) do
+            if npc.Name:match("Boat Dealer$") then
+                local pos = Util.GetModelPivotPos(npc)
+                if pos then
+                    local dup = false
+                    for _, ex in ipairs(npcCands) do
+                        if (ex.pos - pos).Magnitude < 60 then dup = true; break end
+                    end
+                    if not dup then
+                        table.insert(npcCands, {
+                            kind = "npc",
+                            src = srcName,
+                            name = npc.Name,
+                            pos = pos,
+                            dist = fromPos and (pos - fromPos).Magnitude or 0,
+                        })
+                    end
+                end
+            end
+        end
+    end
+    addNpc(workspace:FindFirstChild("NPCs"), "ws")
+    addNpc(ReplicatedStorage:FindFirstChild("NPCs"), "rs")
+    table.sort(npcCands, function(a, b) return a.dist < b.dist end)
+
+    local bs = workspace._WorldOrigin and workspace._WorldOrigin:FindFirstChild("BoatSpawns")
+    if bs then
+        for _, part in ipairs(bs:GetChildren()) do
+            if part:IsA("BasePart") then
+                local pos = part.Position
+                local dup = false
+                for _, ex in ipairs(npcCands) do
+                    if (ex.pos - pos).Magnitude < 120 then dup = true; break end
+                end
+                if not dup then
+                    for _, ex in ipairs(spawnCands) do
+                        if (ex.pos - pos).Magnitude < 180 then dup = true; break end
+                    end
+                end
+                if not dup then
+                    table.insert(spawnCands, {
+                        kind = "spawn",
+                        src = "spawn",
+                        name = "BoatSpawn",
+                        pos = pos,
+                        dist = fromPos and (pos - fromPos).Magnitude or 0,
+                    })
+                end
+            end
+        end
+    end
+    table.sort(spawnCands, function(a, b) return a.dist < b.dist end)
+
+    local out = {}
+    -- Prefer a real live/replicated Boat Dealer NPC within 1500st so we don't jump to a dealerless spawn
+    local wsFirst = {}
+    local rest = {}
+    for _, c in ipairs(npcCands) do
+        if c.src == "ws" and c.dist <= 1500 then
+            table.insert(wsFirst, c)
+        else
+            table.insert(rest, c)
+        end
+    end
+    for _, c in ipairs(spawnCands) do table.insert(rest, c) end
+    table.sort(rest, function(a, b) return a.dist < b.dist end)
+    for _, c in ipairs(wsFirst) do table.insert(out, c) end
+    for _, c in ipairs(rest) do table.insert(out, c) end
+    return out
+end
+
+function Boat.BuyBoat(boatName, opts)
+    opts = type(opts) == "table" and opts or {}
+    local name = Boat.ResolveBoatName(boatName or Config.SelectedBoat)
+    if not name or name == "" then return false, nil end
+    if State.BuyingBoat then return false, "busy" end
+    if opts.fromAutoSail and Boat.FindOwnBoat() then return false, "already_owned" end
+    if opts.fromAutoSail and State.AutoBuyBlockedBoats[name] then return false, State.AutoBuyBlockedBoats[name] end
+
+    State.BuyingBoat = true
+    local finalOk, finalCode = false, nil
+
+    local function runBuy()
+        local function tryInvoke()
+            return Util.InvokeCommF("BuyBoat", name)
+        end
+
+        local function waitForSpawn()
+            local deadline = os.clock() + 2.0
+            while os.clock() < deadline and Util.IsAlive() do
+                local b = Boat.FindOwnBoat()
+                if b then return b end
+                task.wait(0.15)
+            end
+            return Boat.FindOwnBoat()
+        end
+
+        local _, hrp = Util.GetCharacter()
+        if not hrp then return false, nil end
+
+        local attempts = {}
+        local _, liveDealerPos, liveDealerDist = Boat.GetNearestDealerNPC(hrp.Position, 45)
+        if opts.skipMove or (liveDealerPos and liveDealerDist <= 40) then
+            table.insert(attempts, { kind = "here", pos = hrp.Position, dist = 0 })
+        else
+            local cands = Boat.GetDealerCandidates(hrp.Position)
+            for i = 1, math.min(#cands, 3) do
+                table.insert(attempts, cands[i])
+            end
+            if #attempts == 0 then
+                table.insert(attempts, { kind = "here", pos = hrp.Position, dist = 0 })
+            end
+        end
+
+        local lastR1, lastR2 = nil, nil
+        for i, cand in ipairs(attempts) do
+            if not Util.IsAlive() then return false, nil end
+            if opts.fromAutoSail then
+                if not Config.AutoSail then return false, "cancelled" end
+                if Boat.FindOwnBoat() then return true, 1 end
+            end
+
+            if cand.kind ~= "here" then
+                Util.SafeMoveTo(CFrame.new(cand.pos + Vector3.new(0, 3, 6)))
+                local _, curHrp = Util.GetCharacter()
+                if not curHrp then return false, nil end
+                if opts.fromAutoSail and not Config.AutoSail then return false, "cancelled" end
+                if opts.fromAutoSail and Boat.FindOwnBoat() then return true, 1 end
+
+                -- If we traveled to a BoatSpawn, wait briefly for Blox Fruits to stream its Boat Dealer NPC
+                if cand.kind == "spawn" then
+                    local deadline = os.clock() + 1.5
+                    local _, npcPos = Boat.GetNearestDealerNPC(curHrp.Position, 260)
+                    while not npcPos and os.clock() < deadline and Util.IsAlive() do
+                        if opts.fromAutoSail and not Config.AutoSail then return false, "cancelled" end
+                        task.wait(0.15)
+                        _, curHrp = Util.GetCharacter()
+                        if not curHrp then return false, nil end
+                        _, npcPos = Boat.GetNearestDealerNPC(curHrp.Position, 260)
+                    end
+                    if npcPos and (curHrp.Position - npcPos).Magnitude > 14 then
+                        Util.SafeMoveTo(CFrame.new(npcPos + Vector3.new(0, 3, 6)))
+                        _, curHrp = Util.GetCharacter()
+                    end
+                end
+                if curHrp then
+                    Boat.StripBodyMovers(curHrp)
+                end
+                task.wait(0.25)
+            end
+
+            if opts.fromAutoSail and not Config.AutoSail then return false, "cancelled" end
+            if opts.fromAutoSail and Boat.FindOwnBoat() then return true, 1 end
+
+            local ok, r1, r2 = tryInvoke()
+            if not ok then
+                Util.Notify("Sea Events", "Error al comprar/spawnear: " .. tostring(name), 3)
+                return false, nil
+            end
+            lastR1, lastR2 = r1, r2
+
+            -- Exact return codes from DialoguesList.Library.boatPurchase (docId: 1763)
+            if r1 == 1 then
+                State.AutoBuyBlockedBoats[name] = nil
+                waitForSpawn()
+                Util.Notify("Sea Events", "Barco comprado/lanzado: " .. tostring(name), 3)
+                return true, 1
+            elseif r1 == 0 then
+                Util.Notify("Sea Events", "Sin dinero suficiente para " .. tostring(name) .. ".", 4)
+                return false, 0
+            elseif r1 == 3 then
+                State.AutoBuyBlockedBoats[name] = "GamePass"
+                Util.Notify("Sea Events", "No posees el GamePass de " .. tostring(name) .. ".", 4)
+                return false, 3
+            elseif r1 == 4 then
+                State.AutoBuyBlockedBoats[name] = "Bloqueado"
+                Util.Notify("Sea Events", "Barco bloqueado: aun no puedes comprar " .. tostring(name) .. ".", 4)
+                return false, 4
+            elseif r1 == 2 then
+                if i < #attempts then
+                    task.wait(0.2)
+                end
+            else
+                Util.Notify("Sea Events", "Respuesta BuyBoat (" .. tostring(name) .. "): " .. tostring(r1), 3)
+                return r1 == true, r1
+            end
+        end
+
+        if lastR1 == 2 then
+            if lastR2 then
+                Util.Notify("Sea Events", "Spawn obstruido por otro barco (" .. tostring(name) .. ").", 4)
+            else
+                Util.Notify("Sea Events", "No se encontro un Boat Dealer activo para " .. tostring(name) .. ".", 4)
+            end
+            return false, 2
+        end
+        return false, lastR1
+    end
+
+    local okRun, resOk, resCode = pcall(runBuy)
+    State.BuyingBoat = false
+    if okRun then
+        finalOk, finalCode = resOk, resCode
+    else
+        warn("[Polar SeaEvents] BuyBoat error: " .. tostring(resOk))
+    end
+    return finalOk, finalCode
 end
 
 function Boat.QuoteRefit()
@@ -8240,11 +8462,11 @@ task.spawn(function()
             local driven = Boat.GetDrivenBoat()
             if not driven and not State.ActiveRepair and (Config.AutoReboard or Config.AutoSail) then
                 local ownBoat = Boat.FindOwnBoat()
-                if not ownBoat and Config.AutoSail and (os.clock() - (State.LastAutoBuyTick or 0)) >= 8 then
-                    if not State.AutoBuyBlockedBoats[Config.SelectedBoat] then
+                if not ownBoat and Config.AutoSail and not State.BuyingBoat and (os.clock() - (State.LastAutoBuyTick or 0)) >= 8 then
+                    local resolvedBoat = Boat.ResolveBoatName(Config.SelectedBoat)
+                    if not State.AutoBuyBlockedBoats[resolvedBoat] then
                         State.LastAutoBuyTick = os.clock()
-                        Boat.BuyBoat(Config.SelectedBoat)
-                        task.wait(0.8)
+                        Boat.BuyBoat(Config.SelectedBoat, { fromAutoSail = true })
                         ownBoat = Boat.FindOwnBoat()
                     end
                 end
@@ -8787,8 +9009,8 @@ local function BuildUI()
         Callback = function()
             if boatAction == "Comprar / Spawnear" then
                 State.LastAutoBuyTick = os.clock()
-                State.AutoBuyBlockedBoats[Config.SelectedBoat] = nil
-                Boat.BuyBoat(Config.SelectedBoat)
+                State.AutoBuyBlockedBoats[Boat.ResolveBoatName(Config.SelectedBoat)] = nil
+                task.spawn(Boat.BuyBoat, Config.SelectedBoat)
             elseif boatAction == "Abordar" then
                 local b = Boat.FindOwnBoat()
                 if b then
@@ -8815,6 +9037,9 @@ local function BuildUI()
             if Config.AutoSail then
                 State.LastAutoBuyTick = 0
             else
+                if State.BuyingBoat then
+                    Util.CancelMovement()
+                end
                 Boat.RestoreInputHook()
                 Hazards.Nav.Reset()
             end
