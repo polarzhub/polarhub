@@ -189,14 +189,14 @@ local function shouldIgnoreHit(inst, boat, char)
     -- Skip tiny pebbles / particles / non-blocking FX
     if math.max(inst.Size.X, inst.Size.Z) < 6 then return true end
     -- Skip dynamic character accessories
+    local boatsF = workspace:FindFirstChild("Boats")
+    if boatsF and inst:IsDescendantOf(boatsF) then
+        -- Boats (including nested sub-models like Mast1/Rigging) are tracked via snap.ships
+        return true
+    end
     local mdl = inst:FindFirstAncestorOfClass("Model")
     if mdl then
         if mdl:FindFirstChildOfClass("Humanoid") and mdl.Parent ~= workspace:FindFirstChild("Enemies") then
-            return true
-        end
-        local boatsF = workspace:FindFirstChild("Boats")
-        if boatsF and mdl.Parent == boatsF then
-            -- Boats are already tracked in snap.ships
             return true
         end
     end
@@ -1613,13 +1613,20 @@ table.insert(State.Connections, RunService.RenderStepped:Connect(function()
     if not State.Alive then return end
     if State.Open then
         local nav = State.Nav
+        local char = LocalPlayer and LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
         local boat = nav and nav.boat
-        local pos = nav and nav.pos
-        if not pos then
-            local char = LocalPlayer and LocalPlayer.Character
-            local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            pos = hrp and hrp.Position
+        if not boat and char then
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            local seat = hum and hum.SeatPart
+            local boatsF = workspace:FindFirstChild("Boats")
+            if seat and boatsF then
+                local m = seat:FindFirstAncestorOfClass("Model")
+                while m and m.Parent ~= boatsF do m = m.Parent and m.Parent:FindFirstAncestorOfClass("Model") end
+                if m and m.Parent == boatsF then boat = m end
+            end
         end
+        local pos = (nav and nav.pos) or (hrp and hrp.Position)
         pcall(Map3D.ScanCameraViewport, boat, pos)
         pcall(Map3D.Render)
     end
