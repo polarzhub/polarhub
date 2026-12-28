@@ -175,10 +175,10 @@ local Config = {
     AutoPerfectRelease = true,
     RepairMode = "Auto (Minigame Perfect)",
     RepairTargetMode = "Mi Barco",
-    RepairThreshold = 100,
+    RepairThreshold = 95,
     RepairStopAt = 100,
     RepairPauseSail = true,
-    RepairOriginalMaxHP = true,
+    RepairOriginalMaxHP = false,
     AutoRefillPlanks = false,
     AutoEatPlatter = false,
 
