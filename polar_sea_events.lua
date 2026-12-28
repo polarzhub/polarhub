@@ -170,6 +170,7 @@ local Config = {
     HuntLeviathan = false,
     UseSkills = true,
     AutoDodgeTerrorshark = true,
+    AutoDodgeTerrorsharkFull = false,
     AutoDodgeSeaBeast = true,
     WeaponType = "Melee",
     HoverHeight = 32,
@@ -4324,6 +4325,28 @@ local function handleChainSharkEffect(effName, data)
     if fxPos and (fxPos - hrp.Position).Magnitude > 240 then return end
 
     local scale = math.clamp(tonumber(data.Scale) or 1, 0.8, 2.2)
+    local fullMode = Config.AutoDodgeTerrorsharkFull == true
+    if not fullMode then
+        -- Modo Balanceado (por defecto): esquiva ataques pesados con ventana compacta para no perder DPS
+        if effName == "NPC.ChainShark.Vortex" then
+            if data.ID == 2 then
+                triggerDodge("Terror Vortex!", math.clamp(66 + 10 * scale, 70, 86), math.clamp(32 + 10 * scale, 36, 52), 0.85, fxPos)
+            elseif data.ID == 1 then
+                triggerDodge("Terror Vortex!", math.clamp(66 + 10 * scale, 70, 86), math.clamp(32 + 10 * scale, 36, 52), 0.70, fxPos)
+            end
+        elseif effName == "NPC.ChainShark.Charge" then
+            if data.ID == 1 then
+                local dur = math.clamp(tonumber(data.Duration) or 1.0, 0.45, 2.20)
+                triggerDodge("Terror Charge", math.clamp(54 + 6 * scale, 56, 66), math.clamp(24 + 8 * scale, 28, 38), math.clamp(dur * 0.55, 0.35, 0.90), fxPos)
+            end
+        elseif effName == "NPC.ChainShark.Cleave" then
+            triggerDodge("Terror Cleave", math.clamp(52 + 6 * scale, 54, 64), math.clamp(22 + 6 * scale, 24, 34), 0.48, fxPos)
+        elseif effName == "NPC.ChainShark.Spin" and data.Super == true then
+            triggerDodge("Terror Spin", 54, 26, 0.50, fxPos)
+        end
+        return
+    end
+
     if effName == "NPC.ChainShark.Vortex" then
         -- Real Effect timing: ID=2 ChargeUp telegraph (0.60s) -> ID=1 WaterExplosion (0.95s)
         if data.ID == 2 then
@@ -4417,9 +4440,22 @@ function Combat.WatchTerrorsharkAnimator(model)
     if not anim or State.CombatDodge.WatchedAnims[anim] then return end
     State.CombatDodge.WatchedAnims[anim] = anim.AnimationPlayed:Connect(function(track)
         if not Config.AutoHuntEvents or not Config.AutoDodgeTerrorshark then return end
+        local fullMode = Config.AutoDodgeTerrorsharkFull == true
+        -- En modo Balanceado evitamos duplicar el dodge si Effect.Bindable ya esta activo
+        if not fullMode and State.CombatDodge.EffectBindableConn then return end
         local id = track.Animation and tostring(track.Animation.AnimationId or "") or ""
         local name = track.Name and string.lower(track.Name) or ""
         local pos = Util.GetModelPivotPos(model)
+        if not fullMode then
+            if string.find(name, "vortex", 1, true) then
+                triggerDodge("Terror Vortex!", 72, 38, 0.85, pos)
+            elseif string.find(name, "charge", 1, true) then
+                triggerDodge("Terror Charge", 58, 28, 0.60, pos)
+            elseif string.find(id, "14977820392", 1, true) or string.find(name, "cleave", 1, true) then
+                triggerDodge("Terror Cleave", 54, 24, 0.45, pos)
+            end
+            return
+        end
         if string.find(id, "14977820392", 1, true) or string.find(name, "cleave", 1, true) then
             triggerDodge("Terror Cleave", 72, 38, 1.05, pos)
         elseif string.find(id, "14977821433", 1, true) or string.find(name, "bite", 1, true) or string.find(name, "spin", 1, true) then
@@ -4648,6 +4684,8 @@ function Combat.AttackTarget(info)
     else
         d.PrevActiveUntil = 0
         d.DodgeStartedAt = 0
+        d.HeightBoost = 0
+        d.SideDist = 0
     end
     if sbThreat and (not dodging or sbThreat.h >= dodgeH) then
         dodging = true
@@ -4764,7 +4802,8 @@ function Combat.AttackTarget(info)
         local atkRange = (info.category == "SeaBeast") and 115 or 72
         local actualDist = (hrp.Position - info.part.Position).Magnitude
         local dodgeAge = now - (d.DodgeStartedAt or now)
-        local safeToSwing = (not dodging) or (dodgeH < 95 and dodgeAge >= 0.45)
+        local minSwingWait = (Config.AutoDodgeTerrorsharkFull == true or sbThreat ~= nil) and 0.45 or 0.12
+        local safeToSwing = (not dodging) or (dodgeH < 95 and dodgeAge >= minSwingWait)
         local atkDelay = (Polar.Combat.FastAttackDelay) or 0.10
         pcall(function()
             Polar.Combat:SetAimTarget(aimPart, { preservePitch = true })
@@ -9479,6 +9518,13 @@ local function BuildUI()
         Default = combatOptDef,
         Callback = function(sel)
             for lbl, cfgK in pairs(combatOptMap) do Config[cfgK] = sel[lbl] == true end
+        end,
+    })
+    SecFarm:AddToggle({
+        Name = "Auto Dodge Terrorshark (Full)",
+        Default = Config.AutoDodgeTerrorsharkFull,
+        Callback = function(v)
+            Config.AutoDodgeTerrorsharkFull = v == true
         end,
     })
     SecFarm:AddDropdown({
