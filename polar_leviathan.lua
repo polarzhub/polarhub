@@ -1,9 +1,12 @@
 --[[
     ==============================================================================
     POLAR HUB | LEVIATHAN DEDICATED MODULE (polar_leviathan.lua)
-    Built from read-only scan of Blox Fruits Sea 3 (PlaceVersion 478):
+    Built from exhaustive read-only scan of Blox Fruits Sea 3 (PlaceVersion 478):
       - ReplicatedStorage.Assets.Models.Leviathan & FrozenHeart
-      - ReplicatedStorage.Controllers.BoatController.Cannons.Harpoon
+      - ReplicatedStorage.Modules.CombatUtil (M1HitRegistry check -> 0 tags on Leviathan)
+      - ReplicatedStorage.Controllers.BoatController & Cannons.Harpoon
+      - ReplicatedStorage.Controllers.ServerSeatController (+ LocalSeat) & SeatController
+      - ReplicatedStorage.Util.BoatUtil, ServerSeatUtil, SeatUtil & BeamShaft
       - ReplicatedStorage.EffectContainer.Leviathan.* (FreezeBlast, IceWave,
         IceWave2, Tornado, IceBlock, ImmuneF, HarpoonChain, HarpoonChain2,
         Splash, AwIce, OpenGate)
@@ -12,7 +15,8 @@
       - ReplicatedStorage.DialoguesList (Spy, LeviathanGate, BeastHunter)
       - ReplicatedStorage.GuideModule:GetHeartGuide
       - ReplicatedStorage.Modules.Data.CraftingRecipes & CraftWindow.Requests
-      - ReplicatedStorage.Util.BeamShaft
+      - ReplicatedStorage.Modules.World.Locations & SeaAir
+      - Workspace.HydraIslandClient (FrozenEventActive, DojoAddition Red/Green/Yellow)
       - PlayerScripts.SyncLeviathan, LeviathanCinematicc, WeatherStuff, NPCStreaming
       - Character["Movement + Swim"] (LeviathanFog dynamic gravity scaling)
 
@@ -45,7 +49,7 @@ getgenv()._PolarLeviathanSession = mySession
 -- ==============================================================================
 local Leviathan = {
     Unlocked = false, -- Flip to true when unlocking the Leviathan UI/features
-    Version = "1.0.0-scan478",
+    Version = "2.0.0-scan478",
     _seaEvents = nil,
 }
 
@@ -79,10 +83,39 @@ local DATA = {
         TornadoRoar = "rbxassetid://14514544774",
     },
 
-    -- Hitboxes on Assets.Models.Leviathan: "1".."9" are CanQuery=true (~97x116x91..97x136x91)
-    -- NOTE: Head, RootPart and HumanoidRootPart have CanQuery=false in template!
+    -- Hitboxes on Assets.Models.Leviathan: "1".."9" are CanQuery=true (~97x105..136x91)
+    -- NOTE: Head, RootPart & HumanoidRootPart have CanQuery=false and 0 M1HitRegistry tags.
     HITBOX_PARTS = { "1", "2", "3", "4", "5", "6", "7", "8", "9" },
     MESH_FALLBACK_PARTS = { "eye", "teeth", "Fin", "Leviathan body", "Leviathan body.001", "Fin top ", "Fin top .001", "Tail fin" },
+
+    -- Verified weapon categories & skill keys (Fruit V strictly excluded!)
+    SKILL_KEYS_BY_TYPE = {
+        Melee = { "Z", "X", "C", "V" },
+        Sword = { "Z", "X", "C", "V" },
+        Gun = { "Z", "X", "C", "V" },
+        ["Blox Fruit"] = { "Z", "X", "C" },
+        ["Demon Fruit"] = { "Z", "X", "C" },
+    },
+    SKILL_HOLD_SEC = {
+        Z = 0.14,
+        X = 0.18,
+        C = 0.22,
+        V = 0.24,
+    },
+    SKILL_FALLBACK_CD = {
+        Z = 4.5,
+        X = 6.0,
+        C = 8.0,
+        V = 10.5,
+    },
+    -- Verified live Character cooldown attribute mapping
+    SKILL_ATTR_MAP = {
+        Melee = { Z = "MeleeZCooldown", X = "MeleeXCooldown", C = "MeleeCooldown" },
+        Sword = { Z = "SwordZCooldown", X = "SwordXCooldown" },
+        Gun = { Z = "GunZCooldown", X = "GunXCooldown" },
+        ["Blox Fruit"] = { Z = "FruitZCooldown", X = "FruitXCooldown", C = "FruitCCooldown", V = "FruitVCooldown" },
+        ["Demon Fruit"] = { Z = "FruitZCooldown", X = "FruitXCooldown", C = "FruitCCooldown", V = "FruitVCooldown" },
+    },
 
     SPY_CLUES = {
         [-1] = "Sin informacion todavia.",
@@ -148,16 +181,42 @@ local DATA = {
 
     HARPOON = {
         SPEED = 400,
-        MIN_PITCH = -0.17453292519943295, -- -10 deg
-        MAX_PITCH = 0.7853981633974483,   -- +45 deg
-        MIN_YAW = -1.1344640137963142,    -- -65 deg
-        MAX_YAW = 1.1344640137963142,     -- +65 deg
+        MIN_PITCH = -0.17453292519943295,      -- -10 deg
+        MAX_PITCH = 0.7853981633974483,        -- +45 deg
+        MIN_YAW = -1.1344640137963142,         -- -65 deg
+        MAX_YAW = 1.1344640137963142,          -- +65 deg
         PITCH_PIVOT_START = 0.4363323129985824, -- 25 deg
         PITCH_PIVOT_SPAN = 0.6108652381980153,  -- 35 deg
         MAX_CHAIN_LENGTH = 550,
+        SEAT_APPROVE_DIST = 12,
     },
 
-    TIKI_HEART_DROPOFF = Vector3.new(-15930.103515625, 0.5000152587890625, 432.59814453125),
+    -- Verified Sea 3 coordinates (PlaceVersion 478)
+    DESTINATIONS = {
+        ["Tiki Outpost"] = {
+            dropoff = Vector3.new(-15930.103515625, 0.5000152587890625, 432.59814453125),
+            center = Vector3.new(-16641.5, 213.3, 435.4),
+            docks = {
+                Vector3.new(-16133.8, 7.7, 434.7),
+                Vector3.new(-16139.4, 7.7, 555.9),
+                Vector3.new(-17013.8, 7.7, 438.5),
+                Vector3.new(-16994.5, 7.7, 569.6),
+            },
+            arriveRadius = 90,
+        },
+        ["Hydra Island"] = {
+            dropoff = Vector3.new(3230.6, 7.7, 2350.8), -- Closest coastal BoatSpawn to Hydra center
+            center = Vector3.new(5298.9, -989.6, 344.7),
+            dojo = Vector3.new(5704.4, 1168.1, 937.0),
+            docks = {
+                Vector3.new(3230.6, 7.7, 2350.8),
+                Vector3.new(3834.0, 7.7, -2630.3),
+            },
+            arriveRadius = 120,
+        },
+    },
+
+    HYDRA_LANTERNS = { "Red", "Green", "Yellow" },
 
     GRAVITY = {
         NORMAL = 196.2,
@@ -176,7 +235,7 @@ local DATA = {
 Leviathan.DATA = DATA
 
 -- ==============================================================================
--- CONFIGURATION & RUNTIME STATE (all inactive while Unlocked == false)
+-- CONFIGURATION & RUNTIME STATE (inactive while Unlocked == false)
 -- ==============================================================================
 local Config = {
     Enabled = false,
@@ -194,12 +253,18 @@ local Config = {
     RetreatStartPct = 0.25,
     RetreatResumePct = 0.70,
     RetreatSkyHeight = 360, -- Below 480st LeviathanFog gravity ramp threshold
-    HoverHeight = 48,
-    MaxAttackRange = 95,
+    HoverHeight = 52,
+    MaxSkillRange = 135,
+    MaxM1Range = 95,
+    UseAllSkillsExceptFruitV = true,
+    UseM1Fallback = false, -- Verified: Assets.Models.Leviathan has 0 M1HitRegistry tags
+    SkillWeaponOrder = { "Melee", "Sword", "Blox Fruit", "Gun" },
     AutoHarpoonHeart = false,
-    AutoTowHeartToTiki = false,
-    WeaponType = "Melee",
+    AutoTowHeart = false,
+    HeartDestination = "Tiki Outpost", -- "Tiki Outpost" | "Hydra Island"
+    AutoIgniteHydraLanterns = false,
     EventRange = 2200,
+    BoatSearchRange = 2400,
 }
 
 local State = {
@@ -210,7 +275,11 @@ local State = {
     GateResult = "Sin consultar",
     LastSegmentHit = nil,
     LastBossHit = nil,
+    MainUnlocked = false,
     ImmuneUntil = setmetatable({}, { __mode = "k" }), -- [Model] = os.clock() expiry
+    SkillCooldownUntil = {}, -- [toolName .. ":" .. key] = os.clock() expiry
+    LastSkillCastAt = 0,
+    SkillCursor = 0,
     ActiveBeams = {},     -- { origin, dir, dist, halfWidth, expireAt, targetVal }
     ActiveWaves = {},     -- { pos, radius, expireAt, kind }
     ActiveTornadoes = {}, -- [BasePart] = true
@@ -224,9 +293,13 @@ local State = {
     Frozen = false,
     LastAppearAt = 0,
     LastBusoAt = 0,
+    LastSeatReqAt = 0,
+    LastHarpoonFireAt = 0,
+    HeartStage = "none",
+    TargetBoat = nil,
+    HydraFrozen = false,
     Connections = {},
     WatchedAnims = setmetatable({}, { __mode = "k" }),
-    HeartStage = "none",
     RunningLoop = false,
 }
 
@@ -234,7 +307,7 @@ Leviathan.Config = Config
 Leviathan.State = State
 
 -- ==============================================================================
--- SHARED HELPERS (Reuse Polar.SeaEvents & Polar.Combat whenever attached)
+-- SHARED HELPERS (Reuse Polar.SeaEvents, Polar.Combat & Polar.EquipTool)
 -- ==============================================================================
 local function getSE()
     return Leviathan._seaEvents or getgenv().PolarSeaEvents or Polar.SeaEvents
@@ -269,6 +342,30 @@ local function invokeCommF(...)
     return pcall(commF.InvokeServer, commF, ...)
 end
 
+local function getNet()
+    local mods = ReplicatedStorage:FindFirstChild("Modules")
+    local netMod = mods and mods:FindFirstChild("Net")
+    if not netMod then return nil end
+    local ok, net = pcall(require, netMod)
+    return (ok and net) or nil
+end
+
+local function getBoatUtil()
+    local util = ReplicatedStorage:FindFirstChild("Util")
+    local m = util and util:FindFirstChild("BoatUtil")
+    if not m then return nil end
+    local ok, res = pcall(require, m)
+    return (ok and res) or nil
+end
+
+local function getServerSeatUtil()
+    local util = ReplicatedStorage:FindFirstChild("Util")
+    local m = util and util:FindFirstChild("ServerSeatUtil")
+    if not m then return nil end
+    local ok, res = pcall(require, m)
+    return (ok and res) or nil
+end
+
 local function getModelPos(inst)
     if not inst or not inst.Parent then return nil end
     if inst:IsA("BasePart") then return inst.Position end
@@ -279,6 +376,26 @@ local function getModelPos(inst)
     end
     local bp = inst:FindFirstChildWhichIsA("BasePart", true)
     return bp and bp.Position or nil
+end
+
+local function stripBodyMovers(hrp)
+    local se = getSE()
+    if se and se.Boat and type(se.Boat.StripBodyMovers) == "function" then
+        pcall(se.Boat.StripBodyMovers, hrp)
+        return
+    end
+    if not hrp then return end
+    local movers = {
+        BodyVelocity = true, BodyPosition = true, BodyGyro = true,
+        BodyAngularVelocity = true, BodyForce = true, BodyThrust = true,
+        LinearVelocity = true, AngularVelocity = true, AlignPosition = true,
+        AlignOrientation = true, VectorForce = true, LineForce = true, Torque = true,
+    }
+    for _, ch in ipairs(hrp:GetChildren()) do
+        if movers[ch.ClassName] then
+            pcall(function() ch:Destroy() end)
+        end
+    end
 end
 
 local function safeMoveTo(cf)
@@ -449,7 +566,159 @@ end
 Leviathan.SpyGate = SpyGate
 
 -- ==============================================================================
--- 3. ENTITY, SEGMENT & IMMUNITY TRACKER (workspace.SeaBeasts + Remotes.SegmentHit)
+-- 3. DESTINATION NAVIGATION: TIKI OUTPOST & HYDRA ISLAND (+ FrozenEventActive)
+-- ==============================================================================
+local Navigation = {}
+
+function Navigation.GetDestinationInfo(destName)
+    local key = (destName == "Hydra Island") and "Hydra Island" or "Tiki Outpost"
+    local base = DATA.DESTINATIONS[key]
+    local targetPos = base.dropoff
+    local targetInst = nil
+
+    if key == "Tiki Outpost" then
+        local map = Workspace:FindFirstChild("Map")
+        local tiki = map and map:FindFirstChild("TikiOutpost")
+        local hd = tiki and tiki:FindFirstChild("HeartDropoff")
+        local part = hd and hd:FindFirstChild("HeartDropoff")
+        if part and part:IsA("BasePart") then
+            targetPos = part.Position
+            targetInst = part
+        end
+    else
+        -- Pick closest verified coastal BoatSpawn on Hydra Island to current position
+        local _, hrp = getCharacter()
+        local refPos = hrp and hrp.Position or base.dropoff
+        local bestD = math.huge
+        for _, dockPos in ipairs(base.docks) do
+            local d = math.sqrt((dockPos.X - refPos.X) ^ 2 + (dockPos.Z - refPos.Z) ^ 2)
+            if d < bestD then
+                bestD = d
+                targetPos = dockPos
+            end
+        end
+    end
+
+    return {
+        name = key,
+        pos = targetPos,
+        center = base.center,
+        dojo = base.dojo,
+        docks = base.docks,
+        arriveRadius = base.arriveRadius,
+        instance = targetInst,
+    }
+end
+
+function Navigation.SailTo(destName, boatOverride)
+    if not isUnlocked() then return false, "locked" end
+    local info = Navigation.GetDestinationInfo(destName)
+    local se = getSE()
+    if not se or not se.Boat then return false, "no_boat_api" end
+    local driven = boatOverride or se.Boat.GetDrivenBoat()
+    if not driven then return false, "no_driven_boat" end
+    local root = se.Boat.GetHelm(driven) or driven.PrimaryPart
+    if not root then return false, "no_root" end
+
+    local dx = info.pos.X - root.Position.X
+    local dz = info.pos.Z - root.Position.Z
+    local dist = math.sqrt(dx * dx + dz * dz)
+    if dist <= info.arriveRadius then
+        se.State.SailThrottle = 0
+        se.State.SailSteer = 0
+        State.Status = "Llegada: " .. info.name
+        return true, "arrived", dist
+    end
+
+    if se.Hazards and se.Hazards.Nav and type(se.Hazards.Nav.Plan) == "function" then
+        local tel = se.Boat.GetSailingTelemetry and se.Boat.GetSailingTelemetry() or nil
+        local plan = se.Hazards.Nav.Plan(driven, root, dx / dist, dz / dist, tel)
+        se.State.SailThrottle = plan.throttle
+        se.State.SailSteer = plan.steer
+        if se.Boat.InstallInputHook then pcall(se.Boat.InstallInputHook) end
+        State.Status = string.format("Navegando a %s (%.0f st)", info.name, dist)
+        return true, "sailing", dist
+    end
+    return false, "no_nav"
+end
+
+function Navigation.GoToTiki()
+    if not isUnlocked() then return false, "locked" end
+    return Navigation.SailTo("Tiki Outpost")
+end
+
+function Navigation.GoToHydra()
+    if not isUnlocked() then return false, "locked" end
+    return Navigation.SailTo("Hydra Island")
+end
+
+function Navigation.TeleportToHydraDojo()
+    if not isUnlocked() then return false, "locked" end
+    local dojo = DATA.DESTINATIONS["Hydra Island"].dojo
+    safeMoveTo(CFrame.new(dojo + Vector3.new(0, 6, 0)))
+    return true, dojo
+end
+
+function Navigation.GetHydraFrozenState()
+    local map = Workspace:FindFirstChild("Map")
+    local waterfall = map and map:FindFirstChild("Waterfall")
+    local frozen = waterfall and waterfall:FindFirstChild("FrozenEventActive") ~= nil or false
+    State.HydraFrozen = frozen
+    local lanterns = {}
+    local islModel = waterfall and waterfall:FindFirstChild("IslandModel")
+    local dojoAdd = islModel and islModel:FindFirstChild("DojoAddition")
+    if dojoAdd then
+        for _, colorName in ipairs(DATA.HYDRA_LANTERNS) do
+            local m = dojoAdd:FindFirstChild(colorName)
+            if m then
+                table.insert(lanterns, {
+                    name = colorName,
+                    model = m,
+                    lit = m:GetAttribute("Lit") == true,
+                    interactable = m:GetAttribute("Interactable") ~= false,
+                    pos = getModelPos(m),
+                })
+            end
+        end
+    end
+    return {
+        streamed = waterfall ~= nil,
+        frozenEventActive = frozen,
+        lanterns = lanterns,
+    }
+end
+
+function Navigation.IgniteHydraLanterns()
+    if not isUnlocked() then return false, "locked" end
+    local st = Navigation.GetHydraFrozenState()
+    if not st.frozenEventActive then return false, "not_frozen" end
+    local hydraClient = Workspace:FindFirstChild("HydraIslandClient")
+    local rf = hydraClient and hydraClient:FindFirstChild("RemoteFunction")
+    if not rf then return false, "no_remote" end
+    local okProg, prog = pcall(rf.InvokeServer, rf, "progress")
+    if okProg and type(prog) == "table" and prog.complete == true then
+        return true, "already_complete"
+    end
+    local ignited = 0
+    for _, l in ipairs(st.lanterns) do
+        if not l.lit and l.interactable and l.pos then
+            safeMoveTo(CFrame.new(l.pos + Vector3.new(0, 4, 0)))
+            local ok, res = pcall(rf.InvokeServer, rf, "Ignite", l.model)
+            if ok and res then
+                ignited = ignited + 1
+                if res == 2 then
+                    return true, "door_opened"
+                end
+            end
+        end
+    end
+    return ignited > 0, ignited
+end
+
+Leviathan.Navigation = Navigation
+
+-- ==============================================================================
+-- 4. ENTITY, SEGMENT ("COLAS") & IMMUNITY TRACKER (workspace.SeaBeasts + SegmentHit)
 -- ==============================================================================
 local Targets = {}
 
@@ -494,7 +763,6 @@ function Targets.GetBestAttackPart(model, myPos)
     end
     if bestPart then return bestPart end
 
-    -- Priority 3: Polar.Combat generic resolver / PrimaryPart
     if Polar.Combat and type(Polar.Combat.GetValidHitPart) == "function" then
         local ok, p = pcall(Polar.Combat.GetValidHitPart, Polar.Combat, model)
         if ok and p then return p end
@@ -568,11 +836,13 @@ function Targets.GetActiveEntities(maxRange)
         return a.dist < b.dist
     end)
 
+    State.MainUnlocked = (#segments == 0 and main ~= nil and not main.immune)
     return main, segments
 end
 
 function Targets.PickTarget(maxRange)
     local main, segments = Targets.GetActiveEntities(maxRange)
+    -- Phase 1: clear all vulnerable segments ("colas") first
     if Config.PreferSegmentsFirst and #segments > 0 then
         for _, seg in ipairs(segments) do
             if not (Config.RespectImmuneF and seg.immune) then
@@ -580,10 +850,10 @@ function Targets.PickTarget(maxRange)
             end
         end
     end
+    -- Phase 2: once segments are defeated (or all briefly immune), focus main Leviathan
     if main and not (Config.RespectImmuneF and main.immune) then
         return main, main, segments
     end
-    -- Fallback if everything briefly flashed immune
     if segments[1] then return segments[1], main, segments end
     return main, main, segments
 end
@@ -591,7 +861,7 @@ end
 Leviathan.Targets = Targets
 
 -- ==============================================================================
--- 4. TELEGRAPHS, EFFECT.BINDABLE & DODGE ENGINE (FreezeBlast/IceWave/Tornado)
+-- 5. TELEGRAPHS, EFFECT.BINDABLE & DODGE ENGINE (FreezeBlast/IceWave/Tornado)
 -- ==============================================================================
 local Dodge = {}
 
@@ -674,7 +944,6 @@ function Dodge.HandleEffect(effName, data)
     elseif effName == "Leviathan.IceWave" then
         local id = data.ID
         if id == 0 and Config.DodgeTailSwipe and typeof(data.CFrame) == "CFrame" then
-            -- Bubble telegraph pulses 2.0s before TailSwipe
             State.TailBubblePos = (data.CFrame * CFrame.new(0, 0, 300)).Position
             State.TailBubbleUntil = now + 4.8
         elseif id == 1 and Config.DodgeIceWave and typeof(data.CFrame) == "CFrame" then
@@ -756,10 +1025,10 @@ function Dodge.ComputeSafePosition(targetInfo, hrpPos, waterY)
     pruneExpiredHazards(now)
 
     local tPos = targetInfo.pos
-    local baseH = math.clamp(Config.HoverHeight or 48, 30, 85)
+    local baseH = math.clamp(Config.HoverHeight or 52, 30, 88)
     local desired = Vector3.new(tPos.X, math.max(tPos.Y, waterY) + baseH, tPos.Z)
     local dodging = false
-    local reason = "Atacando"
+    local reason = targetInfo.isSegment and "Cola" or "Boss"
 
     -- 1. Active FreezeBlast beam ray evasion (perpendicular lateral + lift)
     if Config.DodgeFreezeBlast then
@@ -847,7 +1116,7 @@ end
 Leviathan.Dodge = Dodge
 
 -- ==============================================================================
--- 5. HARPOON BALLISTICS & FROZEN HEART DELIVERY (Cannons.Harpoon + GuideModule)
+-- 6. BEAST HUNTER DETECTION, HARPOON MOUNTING & FROZEN HEART DELIVERY
 -- ==============================================================================
 local Heart = {}
 
@@ -858,15 +1127,8 @@ function Heart.FindFrozenHeart()
     return nil
 end
 
-function Heart.GetDropoffPos()
-    local map = Workspace:FindFirstChild("Map")
-    local tiki = map and map:FindFirstChild("TikiOutpost")
-    local hd = tiki and tiki:FindFirstChild("HeartDropoff")
-    local part = hd and hd:FindFirstChild("HeartDropoff")
-    if part and part:IsA("BasePart") then
-        return part.Position, part
-    end
-    return DATA.TIKI_HEART_DROPOFF, nil
+function Heart.GetDropoffPos(destName)
+    return Navigation.GetDestinationInfo(destName or Config.HeartDestination).pos
 end
 
 function Heart.GetState()
@@ -885,71 +1147,245 @@ function Heart.GetState()
     end
     local inside = fh:FindFirstChild("Inside")
     if inside and inside:GetAttribute("Harpooned") then
-        State.HeartStage = "towing_to_tiki"
-        return "towing_to_tiki", fh
+        State.HeartStage = "harpooned_ready_to_tow"
+        return "harpooned_ready_to_tow", fh
     end
     State.HeartStage = "ready_to_harpoon"
     return "ready_to_harpoon", fh
 end
 
-function Heart.FindBoatHarpoon(boat)
-    if not boat then
-        local se = getSE()
-        boat = se and se.Boat and (se.Boat.GetDrivenBoat() or se.Boat.FindOwnBoat()) or nil
+function Heart.IsBeastHunter(boat)
+    if not boat or not boat:IsA("Model") then return false end
+    if boat:GetAttribute("NpcShip") == true then return false end
+    if boat:GetAttribute("BoatTemplate") == "Beast Hunter" then return true end
+    if boat.Name == "Beast Hunter" then return true end
+    return boat:FindFirstChild("Harpoon") ~= nil
+end
+
+function Heart.IsOwnBoat(boat)
+    if not boat then return false end
+    local ownerVal = boat:FindFirstChild("Owner")
+    if ownerVal then
+        local v = ownerVal.Value
+        if v == LocalPlayer or tostring(v) == LocalPlayer.Name or tonumber(v) == LocalPlayer.UserId then
+            return true
+        end
     end
-    if not boat then return nil end
-    local hp = boat:FindFirstChild("Harpoon")
-    if hp and hp:IsA("Model") then return hp end
-    return nil
+    local ownerId = boat:GetAttribute("OwnerId") or boat:GetAttribute("OwnerUserId")
+    if ownerId and tonumber(ownerId) == LocalPlayer.UserId then
+        return true
+    end
+    return false
+end
+
+function Heart.FindHarpoonSeat(boat)
+    if not boat then return nil, nil end
+    local hpModel = boat:FindFirstChild("Harpoon")
+    local bu = getBoatUtil()
+    local ssu = getServerSeatUtil()
+
+    -- Priority 1: ServerSeat tagged part with ServerSeatRole == "Harpoon"
+    if bu and ssu then
+        for _, desc in ipairs(boat:GetDescendants()) do
+            if ssu.isSeatPart(desc) and bu.getSeatRole(desc) == "Harpoon" then
+                return desc, hpModel
+            end
+        end
+    end
+
+    -- Priority 2: Seat child directly inside Beast Hunter.Harpoon model
+    if hpModel and hpModel:IsA("Model") then
+        local s = hpModel:FindFirstChild("Seat")
+        if s and s:IsA("BasePart") then
+            return s, hpModel
+        end
+    end
+    return nil, hpModel
+end
+
+function Heart.FindBeastHunter(nearPos, maxRange)
+    local boatsFolder = Workspace:FindFirstChild("Boats")
+    if not boatsFolder then return nil, nil, nil end
+    local _, hrp = getCharacter()
+    local refPos = nearPos or (hrp and hrp.Position) or Vector3.zero
+    local range = maxRange or Config.BoatSearchRange or 2400
+    local ssu = getServerSeatUtil()
+    local myId = LocalPlayer and LocalPlayer.UserId or 0
+
+    local bestMine, bestMineDist = nil, math.huge
+    local bestFree, bestFreeDist = nil, math.huge
+    local bestAny, bestAnyDist = nil, math.huge
+
+    for _, boat in ipairs(boatsFolder:GetChildren()) do
+        if Heart.IsBeastHunter(boat) then
+            local pos = getModelPos(boat)
+            if pos then
+                local dist = (pos - refPos).Magnitude
+                if dist <= range then
+                    local seat, hpModel = Heart.FindHarpoonSeat(boat)
+                    local occId = (seat and ssu and ssu.getOccupantUserId) and ssu.getOccupantUserId(seat) or nil
+                    local usable = seat ~= nil and (occId == nil or occId == myId)
+                    if Heart.IsOwnBoat(boat) and dist < bestMineDist then
+                        bestMine, bestMineDist = { boat = boat, seat = seat, harpoon = hpModel, dist = dist, mine = true }, dist
+                    end
+                    if usable and dist < bestFreeDist then
+                        bestFree, bestFreeDist = { boat = boat, seat = seat, harpoon = hpModel, dist = dist, mine = Heart.IsOwnBoat(boat) }, dist
+                    end
+                    if dist < bestAnyDist then
+                        bestAny, bestAnyDist = { boat = boat, seat = seat, harpoon = hpModel, dist = dist, mine = Heart.IsOwnBoat(boat) }, dist
+                    end
+                end
+            end
+        end
+    end
+
+    local pick = bestMine or bestFree or bestAny
+    if not pick then return nil, nil, nil end
+    State.TargetBoat = pick.boat
+    return pick.boat, pick.seat, pick.harpoon
+end
+
+function Heart.IsSeatedOnHarpoon(boat)
+    local char, _, hum = getCharacter()
+    if not char or not hum or not hum.Sit then return false end
+    local seat, hpModel = Heart.FindHarpoonSeat(boat)
+    if not seat then return false end
+
+    local bu = getBoatUtil()
+    if bu and type(bu.isSeatedOn) == "function" then
+        local ok, res = pcall(bu.isSeatedOn, char, seat)
+        if ok and res == true then return true end
+    end
+    local cc = char:FindFirstChild("CannonController")
+    local cVal = cc and cc:FindFirstChild("Cannon")
+    if cVal and cVal:IsA("ObjectValue") and cVal.Value == hpModel then
+        return true
+    end
+    return false
+end
+
+function Heart.BoardAndSitHarpoon(boat)
+    if not isUnlocked() then return false, "locked" end
+    if not boat or not boat.Parent then return false, "no_boat" end
+    local char, hrp, hum = getCharacter()
+    if not char or not hrp or not hum or hum.Health <= 0 then return false, "no_char" end
+
+    local seat, hpModel = Heart.FindHarpoonSeat(boat)
+    if not seat then return false, "no_harpoon_seat" end
+    if Heart.IsSeatedOnHarpoon(boat) then return true, "already_seated", hpModel end
+
+    local ssu = getServerSeatUtil()
+    local occId = (ssu and ssu.getOccupantUserId) and ssu.getOccupantUserId(seat) or nil
+    if occId and occId ~= LocalPlayer.UserId then
+        return false, "occupied"
+    end
+
+    -- If currently seated on Helm or another seat, stand up cleanly first
+    if hum.Sit then
+        local net = getNet()
+        local remote = (ssu and net) and net:RemoteEvent(ssu.REMOTE_NAME) or nil
+        if remote then pcall(remote.FireServer, remote, "Stand", nil) end
+        pcall(function() hum.Sit = false end)
+        task.wait(0.15)
+    end
+
+    -- Critical (LocalSeat.u37): strip ALL force movers BEFORE requesting ServerSeat!
+    if Polar.Combat and type(Polar.Combat.ReleaseHover) == "function" then
+        pcall(Polar.Combat.ReleaseHover, Polar.Combat)
+    end
+    stripBodyMovers(hrp)
+
+    local targetCF = seat.CFrame * CFrame.new(0, 3.0, 0)
+    if ssu and ssu.isSeatPart(seat) and type(ssu.getSitCFrame) == "function" then
+        local ok, cf = pcall(ssu.getSitCFrame, seat, char)
+        if ok and typeof(cf) == "CFrame" then targetCF = cf end
+    end
+
+    if (hrp.Position - seat.Position).Magnitude > DATA.HARPOON.SEAT_APPROVE_DIST then
+        safeMoveTo(targetCF)
+        task.wait(0.15)
+        stripBodyMovers(hrp)
+    else
+        pcall(function()
+            hrp.CFrame = targetCF
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
+        end)
+    end
+
+    if (os.clock() - (State.LastSeatReqAt or 0)) < 0.8 then
+        return false, "seat_cooldown"
+    end
+    State.LastSeatReqAt = os.clock()
+
+    if ssu and ssu.isSeatPart(seat) then
+        local net = getNet()
+        local remote = net and net:RemoteEvent(ssu.REMOTE_NAME)
+        if not remote then return false, "no_seat_remote" end
+        pcall(remote.FireServer, remote, "Sit", seat)
+    elseif seat:IsA("Seat") or seat:IsA("VehicleSeat") then
+        pcall(seat.Sit, seat, hum)
+    end
+
+    local t0 = os.clock()
+    while (os.clock() - t0) < 1.2 do
+        if Heart.IsSeatedOnHarpoon(boat) then
+            return true, "seated", hpModel
+        end
+        task.wait(0.08)
+    end
+    return false, "sit_pending", hpModel
 end
 
 function Heart.SolveHarpoonAngles(harpoonModel, targetPos)
-    if not harpoonModel or not targetPos then return nil, nil end
+    if not harpoonModel or not targetPos then return nil, nil, nil end
     local seat = harpoonModel:FindFirstChild("Seat")
     local boatWeld = seat and seat:FindFirstChild("BoatWeld")
     local tubeWeld = seat and seat:FindFirstChild("TubeWeld")
     local part0 = boatWeld and boatWeld.Part0
     local muzzle = tubeWeld and tubeWeld.Part1
-    if not part0 or not muzzle then return nil, nil end
+    if not part0 or not muzzle then return nil, nil, nil end
 
     local origin = muzzle.Position
     local dx = targetPos.X - origin.X
     local dz = targetPos.Z - origin.Z
     local dy = targetPos.Y - origin.Y
     local horiz = math.sqrt(dx * dx + dz * dz)
-    if horiz < 1 then return nil, nil end
+    if horiz < 1 then return nil, nil, nil end
 
-    -- Yaw in BoatWeld.Part0 local frame (clamped to +/-65 deg)
+    -- Raw yaw in BoatWeld.Part0 local frame (reports out-of-arc if > +/-65 deg).
+    -- NOTE: Harpoon writes BoatWeld.C0 = Angles(0, u31, 0) and C1 = Angles(0, 2*u31, 0),
+    -- so Part1 rotates by C0 * C1:Inverse() = Angles(0, -u31, 0).
+    -- Matching Cannons.Harpoon & HarpoonChain line 100: u31 = -atan2(-x, -z) = atan2(x, -z).
     local localTarget = part0.CFrame:PointToObjectSpace(targetPos)
-    local yaw = math.atan2(-localTarget.X, -localTarget.Z)
-    yaw = math.clamp(yaw, DATA.HARPOON.MIN_YAW, DATA.HARPOON.MAX_YAW)
+    local rawYaw = math.atan2(localTarget.X, -localTarget.Z)
+    local outOfArc = math.abs(rawYaw) > DATA.HARPOON.MAX_YAW
+    local yaw = math.clamp(rawYaw, DATA.HARPOON.MIN_YAW, DATA.HARPOON.MAX_YAW)
 
     -- Ballistic pitch solving v=400, g=workspace.Gravity (low-arc root)
     local v = DATA.HARPOON.SPEED
     local g = math.max(Workspace.Gravity, 1)
     local v2 = v * v
     local disc = v2 * v2 - g * (g * horiz * horiz + 2 * dy * v2)
-    local pitch
-    if disc >= 0 then
-        pitch = math.atan((v2 - math.sqrt(disc)) / (g * horiz))
-    else
-        pitch = math.atan2(dy, horiz)
-    end
+    local pitch = (disc >= 0) and math.atan((v2 - math.sqrt(disc)) / (g * horiz)) or math.atan2(dy, horiz)
     pitch = math.clamp(pitch, DATA.HARPOON.MIN_PITCH, DATA.HARPOON.MAX_PITCH)
-    return pitch, yaw
+    return pitch, yaw, outOfArc
 end
 
 function Heart.AimAndFireHarpoon(harpoonModel, targetPos)
     if not isUnlocked() then return false, "locked" end
     if not harpoonModel or not targetPos then return false, "missing_args" end
     if harpoonModel:FindFirstChild("Cooldown") then return false, "cooldown" end
+    if (os.clock() - (State.LastHarpoonFireAt or 0)) < 0.6 then return false, "rate_limit" end
+
     local seat = harpoonModel:FindFirstChild("Seat")
     local boatWeld = seat and seat:FindFirstChild("BoatWeld")
     local cannonWeld = seat and seat:FindFirstChild("CannonWeld")
     if not boatWeld or not cannonWeld then return false, "bad_rig" end
 
-    local pitch, yaw = Heart.SolveHarpoonAngles(harpoonModel, targetPos)
+    local pitch, yaw, outOfArc = Heart.SolveHarpoonAngles(harpoonModel, targetPos)
     if not pitch or not yaw then return false, "no_solution" end
+    if outOfArc then return false, "align_boat_yaw" end
 
     pcall(function()
         boatWeld.C0 = CFrame.Angles(0, yaw, 0)
@@ -958,55 +1394,143 @@ function Heart.AimAndFireHarpoon(harpoonModel, targetPos)
         cannonWeld.C0 = CFrame.new(0, lift, 0) * CFrame.Angles(pitch, 0, 0) * CFrame.new(0, 0, -lift / 1.4142135623730951)
     end)
 
+    State.LastHarpoonFireAt = os.clock()
     local ok, fired = invokeCommF("FireHarpoon", pitch, yaw, harpoonModel, Workspace:GetServerTimeNow())
     return ok and fired == true, ok and fired or "remote_error"
 end
 
-function Heart.StepTowToTiki()
+function Heart.StepGrabAndTow()
     if not isUnlocked() then return false, "locked" end
     local stage, fh = Heart.GetState()
-    if stage ~= "towing_to_tiki" or not fh then return false, stage end
-    local dropPos = Heart.GetDropoffPos()
-    local se = getSE()
-    if not se or not se.Boat then return false, "no_boat_api" end
-    local driven = se.Boat.GetDrivenBoat()
-    if not driven then return false, "no_boat" end
-    local root = se.Boat.GetHelm(driven) or driven.PrimaryPart
-    if not root then return false, "no_root" end
+    if stage == "none" or stage == "not_eligible" or stage == "dropped_off" then
+        return false, stage
+    end
 
-    local delta = Vector3.new(dropPos.X - root.Position.X, 0, dropPos.Z - root.Position.Z)
-    if delta.Magnitude <= 65 then
-        State.Status = "Corazon entregado en Tiki!"
-        return true, "arrived"
+    local fhPos = fh and (fh.PrimaryPart and fh.PrimaryPart.Position or getModelPos(fh)) or nil
+    if not fhPos then return false, "no_heart_pos" end
+
+    local boat, _, hpModel = Heart.FindBeastHunter(fhPos, Config.BoatSearchRange)
+    if not boat then
+        State.Status = "Buscando Beast Hunter..."
+        return false, "no_beast_hunter"
     end
-    local dir = delta.Unit
-    local tel = se.Boat.GetSailingTelemetry and se.Boat.GetSailingTelemetry() or nil
-    if se.Hazards and se.Hazards.Nav and type(se.Hazards.Nav.Plan) == "function" then
-        local plan = se.Hazards.Nav.Plan(driven, root, dir.X, dir.Z, tel)
-        se.State.SailThrottle = plan.throttle
-        se.State.SailSteer = plan.steer
-        State.Status = string.format("Remolcando Heart a Tiki (%.0f st)", delta.Magnitude)
-        return true, "towing"
+
+    if stage == "ready_to_harpoon" then
+        if not Config.AutoHarpoonHeart then
+            return false, "harpoon_disabled"
+        end
+        -- Check chain range (HarpoonChain clamps at 550 st)
+        local boatPos = getModelPos(boat)
+        if boatPos and (boatPos - fhPos).Magnitude > (DATA.HARPOON.MAX_CHAIN_LENGTH - 80) then
+            State.Status = "Acercando Beast Hunter al Heart"
+            local se = getSE()
+            if se and se.Boat and not se.Boat.GetDrivenBoat() then
+                pcall(se.Boat.SitOnHelm, boat)
+            end
+            local driven = se and se.Boat and se.Boat.GetDrivenBoat() or nil
+            if driven and se.Hazards and se.Hazards.Nav then
+                local root = se.Boat.GetHelm(driven) or driven.PrimaryPart
+                local d = fhPos - root.Position
+                local hl = math.sqrt(d.X * d.X + d.Z * d.Z)
+                if hl > 1 then
+                    local plan = se.Hazards.Nav.Plan(driven, root, d.X / hl, d.Z / hl, se.Boat.GetSailingTelemetry())
+                    se.State.SailThrottle = plan.throttle
+                    se.State.SailSteer = plan.steer
+                end
+            end
+            return true, "approaching_heart"
+        end
+
+        -- If FrozenHeart is outside the Harpoon +/-65 deg yaw arc and nobody else holds the helm,
+        -- align our own Beast Hunter bow toward the heart first.
+        local _, _, outOfArc = Heart.SolveHarpoonAngles(hpModel, fhPos)
+        if outOfArc and Heart.IsOwnBoat(boat) then
+            local se = getSE()
+            local ssu = getServerSeatUtil()
+            local helm = se and se.Boat and se.Boat.GetHelm and se.Boat.GetHelm(boat) or nil
+            local helmOcc = (helm and ssu and ssu.getOccupantUserId) and ssu.getOccupantUserId(helm) or nil
+            if helm and (helmOcc == nil or helmOcc == LocalPlayer.UserId) then
+                State.Status = "Alineando proa hacia Frozen Heart"
+                if Heart.IsSeatedOnHarpoon(boat) then
+                    local net = getNet()
+                    local remote = (ssu and net) and net:RemoteEvent(ssu.REMOTE_NAME) or nil
+                    if remote then pcall(remote.FireServer, remote, "Stand", nil) end
+                    task.wait(0.15)
+                end
+                if not se.Boat.GetDrivenBoat() then
+                    pcall(se.Boat.SitOnHelm, boat)
+                end
+                local driven = se.Boat.GetDrivenBoat()
+                if driven and se.Hazards and se.Hazards.Nav then
+                    local root = se.Boat.GetHelm(driven) or driven.PrimaryPart
+                    local d = fhPos - root.Position
+                    local hl = math.sqrt(d.X * d.X + d.Z * d.Z)
+                    if hl > 1 then
+                        local plan = se.Hazards.Nav.Plan(driven, root, d.X / hl, d.Z / hl, se.Boat.GetSailingTelemetry())
+                        se.State.SailThrottle = math.clamp(plan.throttle or 0, -0.35, 0.35)
+                        se.State.SailSteer = plan.steer
+                        if se.Boat.InstallInputHook then pcall(se.Boat.InstallInputHook) end
+                    end
+                end
+                return true, "align_boat_yaw"
+            end
+        end
+
+        if not Heart.IsSeatedOnHarpoon(boat) then
+            State.Status = "Subiendo al Harpoon..."
+            return Heart.BoardAndSitHarpoon(boat)
+        end
+
+        local okFire, res = Heart.AimAndFireHarpoon(hpModel, fhPos)
+        if not okFire and res == "align_boat_yaw" then
+            State.Status = "Alineando proa hacia Frozen Heart"
+        elseif okFire then
+            State.Status = "Harpoon disparado al Frozen Heart!"
+        end
+        return okFire, res
     end
-    return false, "no_nav"
+
+    if stage == "harpooned_ready_to_tow" then
+        if not Config.AutoTowHeart then
+            return false, "tow_disabled"
+        end
+        local se = getSE()
+        if not se or not se.Boat then return false, "no_boat_api" end
+        if Heart.IsSeatedOnHarpoon(boat) then
+            local ssu = getServerSeatUtil()
+            local net = getNet()
+            local remote = (ssu and net) and net:RemoteEvent(ssu.REMOTE_NAME) or nil
+            if remote then pcall(remote.FireServer, remote, "Stand", nil) end
+            task.wait(0.15)
+        end
+        if not se.Boat.GetDrivenBoat() then
+            State.Status = "Pasando al timon..."
+            pcall(se.Boat.SitOnHelm, boat)
+        end
+        local okNav, navRes = Navigation.SailTo(Config.HeartDestination, boat)
+        if okNav and navRes == "arrived" and Config.HeartDestination == "Hydra Island" and Config.AutoIgniteHydraLanterns then
+            Navigation.IgniteHydraLanterns()
+        end
+        return okNav, navRes
+    end
+
+    return false, stage
 end
 
 Leviathan.Heart = Heart
 
 -- ==============================================================================
--- 6. CRAFTING HELPERS (Net:RemoteFunction("Craft") & CraftingRecipes)
+-- 7. CRAFTING HELPERS (Net:RemoteFunction("Craft") & CraftingRecipes)
 -- ==============================================================================
 local Craft = {}
 
 function Craft.GetPlayerCraftData()
-    local netMod = ReplicatedStorage:FindFirstChild("Modules") and ReplicatedStorage.Modules:FindFirstChild("Net")
-    if not netMod then return nil end
-    local ok, net = pcall(require, netMod)
-    if not ok or not net then return nil end
+    local net = getNet()
+    if not net then return nil end
     local rf = net:RemoteFunction("GetCraftPlayerData")
     if not rf then return nil end
-    local ok2, data = pcall(rf.InvokeServer, rf)
-    return ok2 and data or nil
+    local ok, data = pcall(rf.InvokeServer, rf)
+    return ok and data or nil
 end
 
 function Craft.CheckIngredients(recipeKey)
@@ -1027,22 +1551,151 @@ end
 function Craft.CraftRecipe(recipeKey, amount, extra)
     if not isUnlocked() then return false, "locked" end
     if not DATA.CRAFT_RECIPES[recipeKey] then return false, "unknown_recipe" end
-    local netMod = ReplicatedStorage:FindFirstChild("Modules") and ReplicatedStorage.Modules:FindFirstChild("Net")
-    if not netMod then return false, "no_net" end
-    local ok, net = pcall(require, netMod)
-    if not ok or not net then return false, "net_error" end
+    local net = getNet()
+    if not net then return false, "no_net" end
     local rf = net:RemoteFunction("Craft")
     if not rf then return false, "no_remote" end
-    local ok2, res = pcall(rf.InvokeServer, rf, "Craft", recipeKey, amount or 1, extra)
-    return ok2, res
+    local ok, res = pcall(rf.InvokeServer, rf, "Craft", recipeKey, amount or 1, extra)
+    return ok, res
 end
 
 Leviathan.Craft = Craft
 
 -- ==============================================================================
--- 7. COMBAT STEP (Reuses Polar.Combat directly; zero duplicate engine)
+-- 8. MULTI-WEAPON SKILL-FIRST COMBAT STEP (ALL skills EXCEPT Fruit V!)
 -- ==============================================================================
 local CombatStep = {}
+
+function CombatStep.GetToolCategory(tool)
+    if not tool or not tool:IsA("Tool") then return nil end
+    local tip = tool.ToolTip
+    local wtype = tool:GetAttribute("WeaponType")
+    if tip == "Blox Fruit" or wtype == "Demon Fruit" then
+        return "Blox Fruit"
+    end
+    if DATA.SKILL_KEYS_BY_TYPE[tip] then
+        return tip
+    end
+    if DATA.SKILL_KEYS_BY_TYPE[wtype] then
+        return wtype
+    end
+    return nil
+end
+
+function CombatStep.IsSkillAllowed(tool, key)
+    local cat = CombatStep.GetToolCategory(tool)
+    if not cat then return false end
+    local up = string.upper(tostring(key or ""))
+    if cat == "Blox Fruit" and up == "V" then
+        return false -- Strict user rule: NEVER cast Fruit V on Leviathan
+    end
+    local allowedKeys = DATA.SKILL_KEYS_BY_TYPE[cat]
+    for _, k in ipairs(allowedKeys) do
+        if k == up then return true end
+    end
+    return false
+end
+
+function CombatStep.IsSkillReady(tool, key, char)
+    if not CombatStep.IsSkillAllowed(tool, key) then return false end
+    local up = string.upper(key)
+    local now = os.clock()
+    local cdKey = tool.Name .. ":" .. up
+    if (State.SkillCooldownUntil[cdKey] or 0) > now then
+        return false
+    end
+    -- Check live Character cooldown attribute (Update 31) when present
+    local cat = CombatStep.GetToolCategory(tool)
+    local attrMap = cat and DATA.SKILL_ATTR_MAP[cat]
+    local attrName = attrMap and attrMap[up]
+    if char and attrName then
+        local attrVal = tonumber(char:GetAttribute(attrName)) or 0
+        if attrVal > 0 then return false end
+    end
+    -- Fallback check against legacy PlayerGui.Main.Skills (when present)
+    local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local main = pgui and pgui:FindFirstChild("Main")
+    local skills = main and main:FindFirstChild("Skills")
+    local folder = skills and skills:FindFirstChild(tool.Name)
+    local kFrame = folder and folder:FindFirstChild(up)
+    if kFrame then
+        local cd = kFrame:FindFirstChild("Cooldown")
+        if cd and cd.Visible and cd.Size.X.Scale > 0.05 then
+            return false
+        end
+    end
+    return true
+end
+
+function CombatStep.CollectCombatTools(char)
+    local byCat = {}
+    local function addFrom(container)
+        if not container then return end
+        for _, inst in ipairs(container:GetChildren()) do
+            if inst:IsA("Tool") then
+                local cat = CombatStep.GetToolCategory(inst)
+                if cat and not byCat[cat] then
+                    byCat[cat] = inst
+                end
+            end
+        end
+    end
+    addFrom(char)
+    addFrom(LocalPlayer and LocalPlayer:FindFirstChild("Backpack"))
+
+    local ordered = {}
+    for _, cat in ipairs(Config.SkillWeaponOrder) do
+        if byCat[cat] then
+            table.insert(ordered, { cat = cat, tool = byCat[cat] })
+        end
+    end
+    return ordered
+end
+
+function CombatStep.CastNextAvailableSkill(char, target)
+    if not isUnlocked() or not Config.UseAllSkillsExceptFruitV then return false, "disabled" end
+    if not Polar.Combat or type(Polar.Combat.CastKey) ~= "function" then return false, "no_combat" end
+    local now = os.clock()
+    if (now - (State.LastSkillCastAt or 0)) < 0.28 then return false, "gap" end
+
+    local tools = CombatStep.CollectCombatTools(char)
+    if #tools == 0 then return false, "no_tools" end
+
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    for wOff = 1, #tools do
+        local wIdx = ((State.SkillCursor or 0) + wOff - 1) % #tools + 1
+        local entry = tools[wIdx]
+        local keys = DATA.SKILL_KEYS_BY_TYPE[entry.cat]
+        for _, key in ipairs(keys) do
+            if CombatStep.IsSkillReady(entry.tool, key, char) then
+                if entry.tool.Parent ~= char and hum then
+                    if type(Polar.EquipTool) == "function" then
+                        pcall(Polar.EquipTool, entry.tool, { waitSec = 0 })
+                    else
+                        pcall(hum.EquipTool, hum, entry.tool)
+                    end
+                    task.wait(0.04)
+                    if entry.tool.Parent ~= char then
+                        break
+                    end
+                end
+                State.SkillCursor = wIdx
+                State.LastSkillCastAt = now
+                State.SkillCooldownUntil[entry.tool.Name .. ":" .. key] = now + (DATA.SKILL_FALLBACK_CD[key] or 6.0)
+                local hold = DATA.SKILL_HOLD_SEC[key] or 0.16
+                pcall(Polar.Combat.CastKey, Polar.Combat, key, hold, target.part or target.aimPart, {
+                    preservePitch = true,
+                    noHover = true,
+                })
+                if type(Polar.Combat.ResetDebounces) == "function" then
+                    pcall(Polar.Combat.ResetDebounces, Polar.Combat)
+                end
+                return true, entry.cat .. ":" .. key
+            end
+        end
+    end
+    return false, "all_on_cd"
+end
 
 function CombatStep.StepOnce()
     if not isUnlocked() or not Config.Enabled or not Config.AutoHuntLeviathan then
@@ -1052,6 +1705,15 @@ function CombatStep.StepOnce()
     if not char or not hrp or not hum or hum.Health <= 0 then
         return false, "no_char"
     end
+    if hum.Sit then
+        local se = getSE()
+        if se and se.Boat and type(se.Boat.Dismount) == "function" then
+            pcall(se.Boat.Dismount)
+        else
+            pcall(function() hum.Sit = false end)
+        end
+    end
+
     State.Frozen = char:FindFirstChild("IceBlock") ~= nil
     if State.Frozen then
         State.Status = "Congelado (IceBlock)"
@@ -1108,11 +1770,6 @@ function CombatStep.StepOnce()
         invokeCommF("Buso")
     end
 
-    local se = getSE()
-    if se and se.Util and type(se.Util.EquipWeaponByType) == "function" then
-        pcall(se.Util.EquipWeaponByType, Config.WeaponType)
-    end
-
     local desiredPos, dodging, reason = Dodge.ComputeSafePosition(target, hrp.Position, waterY)
     local desiredCF = CFrame.lookAt(desiredPos, target.aimPart.Position)
     State.Status = reason .. ": " .. target.name
@@ -1133,29 +1790,40 @@ function CombatStep.StepOnce()
 
     if not dodging and Polar.Combat and target.part then
         local actualDist = (hrp.Position - target.part.Position).Magnitude
-        local atkDelay = Polar.Combat.FastAttackDelay or 0.10
-        if actualDist <= (Config.MaxAttackRange or 95) then
-            pcall(function()
-                Polar.Combat:SetAimTarget(target.aimPart, { preservePitch = true })
-                Polar.Combat:ExecuteAttack(target.model, target.part, {
-                    includeSeaBeasts = true,
-                    range = Config.MaxAttackRange or 95,
-                    maxAoE = 10,
-                    noAim = true,
-                    delay = atkDelay,
-                    minCooldown = math.max(atkDelay, 0.08),
-                })
-            end)
+        pcall(Polar.Combat.SetAimTarget, Polar.Combat, target.part or target.aimPart, { preservePitch = true })
+
+        -- Primary damage: multi-weapon skill rotation (Z/X/C/V, strictly skipping Fruit V)
+        if actualDist <= (Config.MaxSkillRange or 135) then
+            local castOk, castRes = CombatStep.CastNextAvailableSkill(char, target)
+            if castOk then
+                State.Status = "Skill " .. tostring(castRes) .. " -> " .. target.name
+                return true, "skill_cast"
+            elseif castRes == "all_on_cd" and not Config.UseM1Fallback then
+                State.Status = "CD skills -> " .. target.name
+            end
+        end
+
+        -- Optional M1 fallback (disabled by default: 0 M1HitRegistry tags on Leviathan template)
+        if Config.UseM1Fallback and actualDist <= (Config.MaxM1Range or 95) then
+            local atkDelay = Polar.Combat.FastAttackDelay or 0.10
+            pcall(Polar.Combat.ExecuteAttack, Polar.Combat, target.model, target.part, {
+                includeSeaBeasts = true,
+                range = Config.MaxM1Range or 95,
+                maxAoE = 10,
+                noAim = true,
+                delay = atkDelay,
+                minCooldown = math.max(atkDelay, 0.08),
+            })
         end
     end
 
-    return true, dodging and "dodging" or "attacking"
+    return true, dodging and "dodging" or "positioning"
 end
 
 Leviathan.Combat = CombatStep
 
 -- ==============================================================================
--- 8. LISTENERS, LIFECYCLE & BLUEPRINT SUMMARY
+-- 9. LISTENERS, LIFECYCLE & BLUEPRINT SUMMARY
 -- ==============================================================================
 function Leviathan.AttachSeaEvents(se)
     Leviathan._seaEvents = se
@@ -1221,8 +1889,8 @@ function Leviathan.Start()
                 if Config.AutoHuntLeviathan then
                     CombatStep.StepOnce()
                 end
-                if Config.AutoTowHeartToTiki then
-                    Heart.StepTowToTiki()
+                if Config.AutoHarpoonHeart or Config.AutoTowHeart then
+                    Heart.StepGrabAndTow()
                 end
             end)
             if not ok then
@@ -1239,14 +1907,17 @@ end
 function Leviathan.Stop()
     Config.Enabled = false
     Config.AutoHuntLeviathan = false
-    Config.AutoTowHeartToTiki = false
+    Config.AutoHarpoonHeart = false
+    Config.AutoTowHeart = false
     State.Active = false
     State.Retreating = false
     State.RunningLoop = false
+    State.TargetBoat = nil
     State.Status = isUnlocked() and "Inactivo" or "Locked (Coming Soon)"
     table.clear(State.ActiveBeams)
     table.clear(State.ActiveWaves)
     table.clear(State.ActiveTornadoes)
+    table.clear(State.SkillCooldownUntil)
     for _, conn in ipairs(State.Connections) do
         pcall(function() conn:Disconnect() end)
     end
@@ -1264,10 +1935,13 @@ function Leviathan.GetBlueprintSummary()
     return {
         unlocked = Leviathan.Unlocked,
         version = Leviathan.Version,
-        subsystems = { "Environment", "SpyGate", "Targets", "Dodge", "Heart", "Craft", "Combat" },
+        subsystems = { "Environment", "SpyGate", "Navigation", "Targets", "Dodge", "Heart", "Craft", "Combat" },
+        destinations = { "Tiki Outpost", "Hydra Island" },
         hitboxCount = #DATA.HITBOX_PARTS,
         recipeCount = 5,
         animCount = 15,
+        m1HitRegistryTagged = false,
+        fruitVExcluded = true,
     }
 end
 
