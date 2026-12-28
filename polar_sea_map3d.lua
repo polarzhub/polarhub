@@ -2001,9 +2001,15 @@ local function queryCachedSDF(wx, wz, profile, snap, extraMargin, includeCam, ti
     local key = packCell(gx, gz)
     local e = State.SdfCache[key]
     local gen = State.SdfGen
+    local hw = (profile and profile.halfWidth) or 20
+    local safeShell = hw + (tightGap and 10 or 20) + (SDF_CELL * 0.72)
     if e and e.gen == gen then
-        State.SdfHits = State.SdfHits + 1
-        return e.cost, e.blk, e.clr
+        if e.clr > safeShell then
+            State.SdfHits = State.SdfHits + 1
+            return e.cost, false, e.clr
+        end
+        -- Near an obstacle boundary: compute exact un-quantized distance so A* and corridor health agree 100%
+        return computeStaticSDF(wx, wz, profile, snap, extraMargin, includeCam, tightGap, cfg)
     end
     State.SdfMisses = State.SdfMisses + 1
     local cx, cz = gx * SDF_CELL, gz * SDF_CELL
@@ -2014,6 +2020,9 @@ local function queryCachedSDF(wx, wz, profile, snap, extraMargin, includeCam, ti
     end
     if not e then State.SdfCount = State.SdfCount + 1 end
     State.SdfCache[key] = { cost = cost, blk = blk, clr = clr, gen = gen }
+    if clr <= safeShell then
+        return computeStaticSDF(wx, wz, profile, snap, extraMargin, includeCam, tightGap, cfg)
+    end
     return cost, blk, clr
 end
 
@@ -2273,30 +2282,36 @@ local function runHybridAStar(sx, sz, startLx, startLz, goalDirX, goalDirZ, targ
                 local dYaw = math.clamp((pr.steer * 0.92 / turnR) * arcLen, -0.454, 0.454)
                 local midYaw = cur.yaw + dYaw * 0.5
                 local endYaw = cur.yaw + dYaw
-                local mx = cur.x + math.sin(midYaw) * (arcLen * 0.5)
-                local mz = cur.z + math.cos(midYaw) * (arcLen * 0.5)
                 local ex = cur.x + math.sin(endYaw) * arcLen
                 local ez = cur.z + math.cos(endYaw) * arcLen
                 local nk = nKey(ex, ez, hBin(endYaw))
 
                 if not closed[nk] then
+                    -- Sample chord at 1/3, 2/3, 1.0 (~63 st spacing) matching evaluatePathHealth corridor checks
+                    local x1, z1 = cur.x + (ex - cur.x) * 0.34, cur.z + (ez - cur.z) * 0.34
+                    local x2, z2 = cur.x + (ex - cur.x) * 0.67, cur.z + (ez - cur.z) * 0.67
                     local tMid = (cur.g + arcLen * 0.5) / boatSpd
                     local tEnd = (cur.g + arcLen) / boatSpd
-                    local p1, b1 = evalCell(mx, mz, profile, snap, extraMargin, includeCam, false, cfg, dangerCtx, tMid, true)
+                    local p1, b1 = evalCell(x1, z1, profile, snap, extraMargin, includeCam, false, cfg, dangerCtx, tMid, true)
                     local p2, b2 = 0, false
                     if not b1 then
-                        p2, b2 = evalCell(ex, ez, profile, snap, extraMargin, includeCam, false, cfg, dangerCtx, tEnd, true)
+                        p2, b2 = evalCell(x2, z2, profile, snap, extraMargin, includeCam, false, cfg, dangerCtx, tMid, true)
                     end
+                    local p3, b3 = 0, false
+                    if not b1 and not b2 then
+                        p3, b3 = evalCell(ex, ez, profile, snap, extraMargin, includeCam, false, cfg, dangerCtx, tEnd, true)
+                    end
+                    local anyBlk = b1 or b2 or b3
                     local distFromStart = math.sqrt((ex - sx)^2 + (ez - sz)^2)
-                    if (not b1 and not b2) or (startBlocked and distFromStart < 260) then
+                    if (not anyBlk) or (startBlocked and distFromStart < 260) then
                         local steerChg = math.abs(pr.steer - cur.steer) * 0.28
                         local sideBias = 0
                         if prefSide and prefSide ~= 0 then
                             local lat = (ex - sx) * rightX + (ez - sz) * rightZ
                             if (lat * prefSide) < -120 then sideBias = 0.34 end
                         end
-                        local blkPen = (b1 or b2) and 18 or 0
-                        local tg = cur.g + arcLen * (1 + pr.pen + steerChg + sideBias) + (p1 + p2) * (arcLen * 0.38) + blkPen * arcLen * 0.5
+                        local blkPen = anyBlk and 18 or 0
+                        local tg = cur.g + arcLen * (1 + pr.pen + steerChg + sideBias) + (p1 + p2 + p3) * (arcLen * 0.255) + blkPen * arcLen * 0.5
                         local existing = nodes[nk]
                         if (not existing) or tg < existing.g then
                             nodes[nk] = { x = ex, z = ez, yaw = endYaw, steer = pr.steer, g = tg, parent = curK }
@@ -2322,9 +2337,10 @@ local function runHybridAStar(sx, sz, startLx, startLz, goalDirX, goalDirZ, targ
     if #path < 2 then
         return { { x = sx, z = sz }, { x = sx + goalDirX * 320, z = sz + goalDirZ * 320 } }, 320, false, expanded, 1.0, math.huge
     end
-    -- Append straight final connector to exact target if clear
+    -- Append straight final connector to exact target only when truly clear
     local last = path[#path]
-    if reached and math.sqrt((goalX - last.x)^2 + (goalZ - last.z)^2) > 35 then
+    if reached and math.sqrt((goalX - last.x)^2 + (goalZ - last.z)^2) > 35
+        and hasLOS(last.x, last.z, goalX, goalZ, profile, snap, extraMargin, includeCam, false, cfg, nil) then
         path[#path + 1] = { x = goalX, z = goalZ }
     end
     local totalDist = 0
