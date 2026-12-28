@@ -2153,6 +2153,10 @@ function Hazards.Nav.GetBoatProfile(boat, root, tel)
         sternOffset = cached.sternOffset,
         heavy = cached.heavy,
         turnRadius = effTurnR,
+        fixedTR = cached.fixedTR,
+        modelLength = cached.modelLength or cached.length,
+        torque = cached.torque or 40,
+        handling = cached.handling,
         speed = horizSpeed,
         maxSpeed = maxSpeed,
         stopDist = stopDist,
@@ -2931,7 +2935,7 @@ function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, p
 
     -- Real Blox Fruits Sim.Steering constants (verified from Modules.Boats.Config & Sim.Steering!)
     local turnR = math.max(profile.turnRadius, 36)
-    local lenShare = math.min(turnR / math.max(profile.modelLength * 0.7, 1), 1)
+    local lenShare = math.min(turnR / math.max((profile.modelLength or profile.length or 108) * 0.7, 1), 1)
     local helmResp = profile.heavy and 0.34 or 1.0
     local trScale = profile.heavy and 0.72 or 1.0
     local maxYawR = (profile.fixedTR and profile.fixedTR > 0)
