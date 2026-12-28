@@ -1427,6 +1427,33 @@ end
 -- ==============================================================================
 -- 3D VIEWPORTFRAME BUILDER (Real Waves + Real World + Click-to-Navigate UI)
 -- ==============================================================================
+local function dangerRouteColor(wx, wz, isGap, isRev)
+    if isRev then return Color3.fromRGB(255, 58, 58) end
+    if isGap then return Color3.fromRGB(0, 255, 240) end
+    local lvl = 0
+    local sw = getSeaWaves()
+    if sw and type(sw.getDanger) == "function" then
+        local okD, rd = pcall(sw.getDanger, wx, wz)
+        if okD and type(rd) == "number" and rd == rd then
+            local d600 = rd * 600
+            if d600 >= 500 then lvl = 6
+            elseif d600 >= 400 then lvl = 5
+            elseif d600 >= 300 then lvl = 4
+            elseif d600 >= 240 then lvl = 3
+            elseif d600 >= 160 then lvl = 2
+            elseif d600 >= 80 then lvl = 1
+            else lvl = 0 end
+        end
+    end
+    if lvl >= 6 then return Color3.fromRGB(255, 36, 92)      -- Extreme (Lv6): Rojo-magenta neon
+    elseif lvl == 5 then return Color3.fromRGB(255, 44, 178) -- Lv5: Magenta vibrante
+    elseif lvl == 4 then return Color3.fromRGB(255, 130, 32) -- Lv4: Naranja intenso
+    elseif lvl == 3 then return Color3.fromRGB(255, 224, 48) -- Lv3: Amarillo oro
+    elseif lvl == 2 then return Color3.fromRGB(132, 92, 255) -- Lv2: Violeta electrico
+    else return Color3.fromRGB(190, 62, 255)                 -- Lv0-1 (agua segura/azul): Morado neon!
+    end
+end
+
 local function makePart(parent, name, color, transparency, material)
     local p = Instance.new("Part")
     p.Name = name
@@ -1681,10 +1708,10 @@ local function buildUI()
     end
 
     local legend = Instance.new("TextLabel", vp)
-    legend.BackgroundColor3 = Color3.fromRGB(10, 16, 28); legend.BackgroundTransparency = 0.24
-    legend.Position = UDim2.new(0, 8, 0, 8); legend.Size = UDim2.new(0, 260, 0, 18)
-    legend.Font = Enum.Font.GothamSemibold; legend.TextSize = 10; legend.TextColor3 = Color3.fromRGB(226, 242, 255)
-    legend.Text = " Clic en el mar = fijar destino | Arrastra = orbitar "
+    legend.BackgroundColor3 = Color3.fromRGB(10, 16, 28); legend.BackgroundTransparency = 0.22
+    legend.Position = UDim2.new(0, 8, 0, 8); legend.Size = UDim2.new(0, 290, 0, 18)
+    legend.Font = Enum.Font.GothamSemibold; legend.TextSize = 9; legend.TextColor3 = Color3.fromRGB(232, 244, 255)
+    legend.Text = " Ruta: Morado(0-1) Oro(3) Nar(4) Mag(5) Rojo(6) Cian(Gap) "
     Instance.new("UICorner", legend).CornerRadius = UDim.new(0, 4)
 
     -- Waypoint action chips (appear when destination is pinned!)
@@ -1707,7 +1734,12 @@ local function buildUI()
     Instance.new("UICorner", wpGo).CornerRadius = UDim.new(0, 4)
     wpGo.MouseButton1Click:Connect(function()
         local se = getgenv().PolarSeaEvents
-        if se and se.Config then se.Config.AutoSail = true end
+        if se and se.Config then
+            se.Config.AutoSail = true
+            if se.State and se.State.AutoSailToggle and type(se.State.AutoSailToggle.Set) == "function" then
+                pcall(function() se.State.AutoSailToggle:Set(true) end)
+            end
+        end
     end)
     State.WpGoBtn = wpGo
 
@@ -1972,7 +2004,6 @@ function Map3D.Render()
     local planStatus = (nav and nav.status) or live.mode or "Libre"
     local isRev = (planStatus == "Reversa" or planStatus == "Pivote salida")
     local isGap = (State.RouteMode == "Gap" or planStatus:find("Canal", 1, true))
-    local arrowColor = isRev and Color3.fromRGB(255, 72, 72) or (isGap and Color3.fromRGB(72, 248, 255) or Color3.fromRGB(72, 255, 132))
     local guidX = (nav and nav.targetX) or lx
     local guidZ = (nav and nav.targetZ) or lz
     if #State.Route >= 2 then
@@ -1980,11 +2011,12 @@ function Map3D.Render()
         local dm = math.sqrt(dx * dx + dz * dz)
         if dm > 15 then guidX, guidZ = dx / dm, dz / dm end
     end
+    local arrowColor = dangerRouteColor(ox + guidX * 160, oz + guidZ * 160, false, isRev)
     local arrowLen = math.clamp(math.max(speed * 2.2, 165), 165, 340)
     dyn.bowArrowShaft.Color = arrowColor
     dyn.bowArrowHead.Color = arrowColor
-    setBeam(dyn.bowArrowShaft, 0, 32, 0, guidX * arrowLen, 32, guidZ * arrowLen, 11)
-    dyn.bowArrowHead.CFrame = CFrame.lookAt(Vector3.new(guidX * (arrowLen + 14), 32, guidZ * (arrowLen + 14)), Vector3.new(guidX * (arrowLen + 60), 32, guidZ * (arrowLen + 60)))
+    setBeam(dyn.bowArrowShaft, 0, 34, 0, guidX * arrowLen, 34, guidZ * arrowLen, 12.5)
+    dyn.bowArrowHead.CFrame = CFrame.lookAt(Vector3.new(guidX * (arrowLen + 14), 34, guidZ * (arrowLen + 14)), Vector3.new(guidX * (arrowLen + 60), 34, guidZ * (arrowLen + 60)))
 
     -- Predicted curved hull path over next ~3.5s using steer & real turnRadius
     local pSegIdx = 0
@@ -2190,24 +2222,29 @@ function Map3D.Render()
     hidePool(pools.gapPosts, gPostIdx + 1)
     hidePool(pools.gapBars, gBarIdx + 1)
 
-    -- Route ribbon + glowing animated chevron arrows!
+    -- Route ribbon + glowing animated chevron arrows (colored dynamically by water Danger Level!)
     local rSegIdx, rChIdx, hSegIdx = 0, 0, 0
     if State.Layers.route then
         local route = State.Route
         for i = 2, #route do
             if rSegIdx >= POOL_LIMITS.routeSegs then break end
             local a, b = route[i - 1], route[i]
+            local segCol = dangerRouteColor((a.x + b.x) * 0.5, (a.z + b.z) * 0.5, false, isRev)
             rSegIdx = rSegIdx + 1
-            setBeam(pools.routeSegs[rSegIdx], a.x - ox, 24, a.z - oz, b.x - ox, 24, b.z - oz, 9.5)
+            local segP = pools.routeSegs[rSegIdx]
+            segP.Color = segCol
+            setBeam(segP, a.x - ox, 30, a.z - oz, b.x - ox, 30, b.z - oz, 12.5)
             local segLen = math.sqrt((b.x - a.x)^2 + (b.z - a.z)^2)
-            local nChev = math.clamp(math.floor(segLen / 170), 1, 4)
+            local nChev = math.clamp(math.floor(segLen / 160), 1, 4)
             for c = 1, nChev do
                 if rChIdx >= POOL_LIMITS.routeChevrons then break end
-                local phase = ((now * 0.9 + c / nChev) % 1)
+                local phase = ((now * 0.95 + c / nChev) % 1)
                 local cx = a.x + (b.x - a.x) * phase - ox
                 local cz = a.z + (b.z - a.z) * phase - oz
                 rChIdx = rChIdx + 1
-                pools.routeChevrons[rChIdx].CFrame = CFrame.lookAt(Vector3.new(cx, 28, cz), Vector3.new(b.x - ox, 28, b.z - oz))
+                local chev = pools.routeChevrons[rChIdx]
+                chev.Color = isGap and Color3.fromRGB(0, 255, 240) or segCol:Lerp(Color3.new(1, 1, 1), 0.35)
+                chev.CFrame = CFrame.lookAt(Vector3.new(cx, 35, cz), Vector3.new(b.x - ox, 35, b.z - oz))
             end
         end
         if nav and nav.harborPath and #nav.harborPath >= 2 then

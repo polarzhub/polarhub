@@ -1375,12 +1375,19 @@ function Boat.UpdateAutoBoost(wantEnabled, navDecision)
 end
 
 function Boat.InstallInputHook()
-    if State.InputHooked then return true end
     local inputMod = Boat.GetBoatInput()
     if not inputMod or type(inputMod.sampleAxes) ~= "function" then
         return false
     end
-    local origSampleAxes = inputMod.sampleAxes
+    -- Save the TRUE unhooked game function globally so hot-reloads never stack hooks!
+    if not getgenv()._PolarTrueOrigSampleAxes then
+        local src = debug and debug.info and debug.info(inputMod.sampleAxes, "s") or ""
+        if src ~= "loadstring" then
+            getgenv()._PolarTrueOrigSampleAxes = inputMod.sampleAxes
+        end
+    end
+    if State.InputHooked then return true end
+    local origSampleAxes = getgenv()._PolarTrueOrigSampleAxes or inputMod.sampleAxes
     State.InputModule = inputMod
     State.OriginalSampleAxes = origSampleAxes
     inputMod.sampleAxes = function(...)
@@ -1396,16 +1403,66 @@ function Boat.InstallInputHook()
     return true
 end
 
+function Boat.StopDrivingNow()
+    Config.AutoSail = false
+    State.SailThrottle = 0
+    State.SailSteer = 0
+    State.SailBoost = false
+    local inputMod = State.InputModule or Boat.GetBoatInput()
+    local trueOrig = getgenv()._PolarTrueOrigSampleAxes or State.OriginalSampleAxes
+    if inputMod and trueOrig then
+        pcall(function() inputMod.sampleAxes = trueOrig end)
+    end
+    if inputMod and type(inputMod.setBoostPressed) == "function" then
+        pcall(inputMod.setBoostPressed, false)
+    end
+    -- Also zero any legacy VehicleSeat throttle/steer immediately
+    local driven = Boat.GetDrivenBoat() or Boat.FindOwnBoat()
+    if driven then
+        local helm = Boat.GetHelm(driven)
+        if helm and helm:IsA("VehicleSeat") then
+            pcall(function()
+                helm.ThrottleFloat = 0
+                helm.SteerFloat = 0
+                helm.Throttle = 0
+                helm.Steer = 0
+            end)
+        end
+    end
+    State.InputHooked = false
+    State.OriginalSampleAxes = nil
+    if Hazards and Hazards.Nav and type(Hazards.Nav.Reset) == "function" then
+        Hazards.Nav.Reset()
+    end
+    if State.AutoSailToggle and type(State.AutoSailToggle.Set) == "function" then
+        pcall(function() State.AutoSailToggle:Set(false) end)
+    end
+end
+
 function Boat.RestoreInputHook()
-    if State.InputModule and State.OriginalSampleAxes then
+    local inputMod = State.InputModule or Boat.GetBoatInput()
+    local trueOrig = getgenv()._PolarTrueOrigSampleAxes or State.OriginalSampleAxes
+    if inputMod and trueOrig then
         pcall(function()
-            State.InputModule.sampleAxes = State.OriginalSampleAxes
+            inputMod.sampleAxes = trueOrig
         end)
         pcall(function()
-            if type(State.InputModule.setBoostPressed) == "function" then
-                State.InputModule.setBoostPressed(false)
+            if type(inputMod.setBoostPressed) == "function" then
+                inputMod.setBoostPressed(false)
             end
         end)
+    end
+    local driven = Boat.GetDrivenBoat()
+    if driven then
+        local helm = Boat.GetHelm(driven)
+        if helm and helm:IsA("VehicleSeat") then
+            pcall(function()
+                helm.ThrottleFloat = 0
+                helm.SteerFloat = 0
+                helm.Throttle = 0
+                helm.Steer = 0
+            end)
+        end
     end
     State.InputHooked = false
     State.OriginalSampleAxes = nil
@@ -1591,7 +1648,8 @@ function Hazards.DesiredHeadingVector(pos)
         return math.cos(State.PatrolAngle), math.sin(State.PatrolAngle)
     end
 
-    -- Auto Danger Zone: move outward from map origin toward TargetDanger, patrol tangentially once inside
+    -- Auto Danger Zone: drive DEEP into the requested Danger ring (especially Level 6!)
+    -- instead of turning sideways on the Level 5/6 threshold border.
     local info = Util.GetDangerInfo(pos.X, pos.Z)
     local distFromOrigin = math.sqrt(pos.X * pos.X + pos.Z * pos.Z)
     local ox, oz = 0, -1
@@ -1600,12 +1658,44 @@ function Hazards.DesiredHeadingVector(pos)
     end
 
     local lvl = info.level or 0
-    if lvl < Config.TargetDanger then
+    local rawDanger = (info.percent or 0) * 6 -- 0..600 scale matching SOFT_CAP = 600
+    local sw = Util.GetSeaWaves()
+    if sw and type(sw.getDanger) == "function" then
+        local okD, rd = pcall(sw.getDanger, pos.X, pos.Z)
+        if okD and type(rd) == "number" and rd == rd then
+            rawDanger = rd * 600
+        end
+    end
+    local toRim = math.huge
+    local sm = (Hazards.Nav and Hazards.Nav.GetSeaMap and Hazards.Nav.GetSeaMap()) or nil
+    if sm and type(sm.toRim) == "function" then
+        local okR, tr = pcall(sm.toRim, pos.X, pos.Z)
+        if okR and type(tr) == "number" and tr == tr then toRim = tr end
+    end
+
+    local target = Config.TargetDanger or 5
+    if target >= 6 then
+        if toRim < 2500 then
+            -- Approaching actual SeaFalls world rim: curve safely inward + tangential
+            return -ox * 0.65 - oz * 0.76, -oz * 0.65 + ox * 0.76
+        elseif lvl < 6 or rawDanger < 588 then
+            -- Push STRAIGHT DEEP into full Danger 6 (don't turn at 500 border!)
+            return ox, oz
+        else
+            -- Deep inside full Danger 6 (588..600): sweep diagonally outward to stay deep in Lv6!
+            return ox * 0.60 - oz * 0.80, oz * 0.60 + ox * 0.80
+        end
+    end
+
+    -- Target ring midpoints (cuts: 0, 80, 160, 240, 300, 400, 500, 600)
+    local ringMin = { [1] = 115, [2] = 195, [3] = 268, [4] = 348, [5] = 445 }
+    local ringMax = { [1] = 148, [2] = 228, [3] = 290, [4] = 385, [5] = 485 }
+    local lo, hi = ringMin[target] or 445, ringMax[target] or 485
+    if lvl < target or rawDanger < lo then
         return ox, oz
-    elseif lvl > Config.TargetDanger and Config.TargetDanger < 6 then
+    elseif lvl > target or rawDanger > hi then
         return -ox, -oz
     else
-        -- Orbit gently inside target danger ring
         return -oz, ox
     end
 end
@@ -7827,9 +7917,16 @@ task.spawn(function()
                 State.SailThrottle = 0
                 State.SailSteer = 0
                 Boat.SetBoost(false)
-                if not Config.AutoSail and State.InputHooked then
-                    Boat.RestoreInputHook()
-                    Hazards.Nav.Reset()
+                if not Config.AutoSail then
+                    if State.InputHooked or State.OriginalSampleAxes then
+                        Boat.RestoreInputHook()
+                        Hazards.Nav.Reset()
+                    elseif driven then
+                        local helm = Boat.GetHelm(driven)
+                        if helm and helm:IsA("VehicleSeat") and (helm.ThrottleFloat ~= 0 or helm.SteerFloat ~= 0) then
+                            pcall(function() helm.ThrottleFloat = 0; helm.SteerFloat = 0 end)
+                        end
+                    end
                 end
             end
 
@@ -8289,14 +8386,20 @@ local function BuildUI()
             end
         end,
     })
-    SecBoat:AddToggle({
+    local autoSailToggle = SecBoat:AddToggle({
         Name = "Explorar (Auto Sail)",
         Default = Config.AutoSail,
         Callback = function(v)
-            Config.AutoSail = v
-            if v then State.LastAutoBuyTick = 0 else Boat.RestoreInputHook() end
+            Config.AutoSail = (v == true)
+            if Config.AutoSail then
+                State.LastAutoBuyTick = 0
+            else
+                Boat.RestoreInputHook()
+                Hazards.Nav.Reset()
+            end
         end,
     })
+    State.AutoSailToggle = autoSailToggle
     SecBoat:AddToggle({
         Name = "Auto Abordar",
         Default = Config.AutoReboard,
