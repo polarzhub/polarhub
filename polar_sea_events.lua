@@ -2986,17 +2986,22 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         end
     end
 
-    -- Reverse / Pivot recovery (blocked arcs OR live stuck escape)
-    if Config.NavAutoReverse and (best.freeDist < (profile.stopDist + profile.length * 0.25) or now < nav.ReverseUntil) then
+    -- Reverse / Pivot recovery (controlled 0.55s pulse, checks stern wall & aligns toward HarborPath!)
+    local revThresh = math.min(profile.stopDist + profile.length * 0.22, math.max(profile.bowOffset + 18, 95))
+    if Config.NavAutoReverse and (best.freeDist < revThresh or now < nav.ReverseUntil) then
         if now >= nav.ReverseUntil then
+            -- Never slam blindly backwards into a dock/wall behind the stern
+            local sternVec = Vector3.new(-lx * (profile.sternOffset + 45), 0, -lz * (profile.sternOffset + 45))
+            local sternHit = workspace:Raycast(Vector3.new(pos.X, seaLevel + 10, pos.Z), sternVec, rayParams)
+            local canBack = (not sternHit) or (sternHit.Distance > profile.sternOffset + 12)
             local rL = workspace:Raycast(Vector3.new(pos.X, seaLevel + 10, pos.Z), Vector3.new(lz * 200, 0, -lx * 200), rayParams)
             local rR = workspace:Raycast(Vector3.new(pos.X, seaLevel + 10, pos.Z), Vector3.new(-lz * 200, 0, lx * 200), rayParams)
             local dL = rL and rL.Distance or 200
             local dR = rR and rR.Distance or 200
-            -- Verified in Sim.stepDriven: steer=+1 turns RIGHT even in reverse on ServerSim boats!
             local bu = Boat.GetBoatUtil()
             local isServerBoat = (bu and type(bu.isServerBoat) == "function" and bu.isServerBoat(boat)) or (boat:GetAttribute("ServerSim") == true)
-            if exitingHarbor and math.abs(dR - dL) <= 25 then
+            -- When HarborPath exists, pivot directly toward the HarborPath waypoint side!
+            if exitingHarbor and nav.HarborPath and #nav.HarborPath > 0 then
                 local sideDot = targetX * (-lz) + targetZ * lx
                 nav.ReverseSteer = isServerBoat and ((sideDot >= 0) and 1 or -1) or ((sideDot >= 0) and -1 or 1)
             elseif isServerBoat then
@@ -3004,19 +3009,38 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
             else
                 nav.ReverseSteer = (dL >= dR) and 1 or -1
             end
-            nav.ReverseUntil = now + 1.15
-        elseif best.freeDist > (profile.stopDist + profile.length * 0.90) then
+            nav.ReverseUntil = canBack and (now + 0.55) or 0
+            -- If stern is blocked too, creep forward while pivoting hard toward target!
+            if not canBack then
+                nav.LastSteer = nav.ReverseSteer
+                nav.LastThrottle = 0.25
+                nav.LastMode = "Pivot"
+                nav.LastFreeDist = best.freeDist
+                nav.StatusText = "Pivote salida"
+                return {
+                    throttle = 0.25,
+                    steer = nav.ReverseSteer,
+                    flightBoost = false,
+                    suppressBoost = true,
+                    flightTargetLift = 0,
+                    openStraight = false,
+                    freeDist = best.freeDist,
+                    gap = best.gap,
+                    status = "Pivote salida",
+                }
+            end
+        elseif best.freeDist > (profile.stopDist + profile.length * 0.75) then
             nav.ReverseUntil = 0
         end
         if now < nav.ReverseUntil then
             nav.LastSteer = nav.ReverseSteer
-            nav.LastThrottle = -0.85
+            nav.LastThrottle = -0.65
             nav.LastMode = "Reverse"
             nav.LastFreeDist = best.freeDist
             nav.LastGapDist = best.gap
             nav.StatusText = "Reversa"
             return {
-                throttle = -0.85,
+                throttle = -0.65,
                 steer = nav.ReverseSteer,
                 flightBoost = false,
                 suppressBoost = true,
