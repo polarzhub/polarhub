@@ -175,10 +175,10 @@ local Config = {
     AutoPerfectRelease = true,
     RepairMode = "Auto (Minigame Perfect)",
     RepairTargetMode = "Mi Barco",
-    RepairThreshold = 95,
+    RepairThreshold = 100,
     RepairStopAt = 100,
     RepairPauseSail = true,
-    RepairOriginalMaxHP = false,
+    RepairOriginalMaxHP = true,
     AutoRefillPlanks = false,
     AutoEatPlatter = false,
 
@@ -3068,18 +3068,22 @@ function Support.StepRepair()
     end
 
     -- Hysteresis: enter repair below startThresh, exit at stopThresh
-    -- BONUS: if the player already grabbed _RepairHammer manually while AutoRepairBoat is ON
-    -- and the boat is actually damaged, take over immediately regardless of RepairThreshold!
+    -- When startThresh >= 100, ANY missing HP (even 1 HP) triggers RequestHammer immediately.
+    -- Also if the player already grabbed _RepairHammer manually while AutoRepairBoat is ON
+    -- and the boat is damaged, take over immediately regardless of RepairThreshold.
+    local isFullHp = (refMax > 0 and hp >= refMax and not needsMaxOnly)
     local manualHammerOut = (Support.FindHammerInstance() ~= nil) and (hp > 0 and (hp < maxHp or (Config.RepairOriginalMaxHP and lockedHp > 0)))
     if not State.ActiveRepair then
-        if refMax <= 0 or hp <= 0 or (pct >= startThresh and not needsMaxOnly and not manualHammerOut) then
-            State.RepairStats.status = string.format("HP OK (%d%% >= %d%%)", math.floor(pct), math.floor(startThresh))
+        if refMax <= 0 or hp <= 0 or isFullHp or (pct >= startThresh and not needsMaxOnly and not manualHammerOut) then
+            State.RepairStats.status = isFullHp
+                and "Barco al 100%"
+                or string.format("HP OK (%d%% >= %d%%)", math.floor(pct), math.floor(startThresh))
             return false
         end
         State.ActiveRepair = true
         State.RepairNoProgressSwings = 0
         State.RepairReqFails = 0
-    elseif refMax <= 0 or hp <= 0 or (pct >= stopThresh and not needsMaxOnly and not (manualHammerOut and hp < maxHp)) then
+    elseif refMax <= 0 or hp <= 0 or isFullHp or (pct >= stopThresh and not needsMaxOnly and not (manualHammerOut and hp < maxHp)) then
         State.RepairStats.status = "Reparado (" .. tostring(math.floor(pct)) .. "%)"
         Support.StopRepair(true)
         return false
@@ -6394,7 +6398,7 @@ local function BuildUI()
     })
     SecSupport:AddSlider({
         Name = "Iniciar < HP",
-        Min = 20, Max = 95, Default = Config.RepairThreshold, Step = 5, Decimals = 0, Suffix = "%",
+        Min = 20, Max = 100, Default = Config.RepairThreshold, Step = 1, Decimals = 0, Suffix = "%",
         Callback = function(v) Config.RepairThreshold = v end,
     })
     SecSupport:AddSlider({
