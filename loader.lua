@@ -114,6 +114,7 @@ end
 getgenv().PolarLoadScript = LoadScriptFile
 getgenv().PolarBaseURL = baseURL
 getgenv().PolarCacheBuster = cacheBuster
+getgenv().PolarForceRemote = true
 
 -- Cargar Motor de Integridad y Diagnosticos V2.0
 print("[Polar Hub] 🛡️ Cargando motor de integridad y diagnosticos...")

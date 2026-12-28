@@ -29,24 +29,36 @@ end)
 
 -- ==================== POLAR UI LIBRARY ====================
 local function LoadPolarUILibrary()
-	-- 1. Intentar cargar archivo local si existe en el entorno del ejecutor
+	-- 1. Intentar cargar archivo local si existe en el entorno del ejecutor (salvo que loader.lua fuerce remoto)
 	local localPaths = {"polar_ui_library.lua", "polarhub_repo/polar_ui_library.lua"}
-	for _, path in ipairs(localPaths) do
-		if readfile then
-			local ok, content = pcall(readfile, path)
-			if ok and content and #content > 100 then
-				local fn, err = loadstring(content)
-				if fn then
-					local libOk, lib = pcall(fn)
-					if libOk and lib and type(lib) == "table" and lib.MakeWindow then
-						return lib
+	if not getgenv().PolarForceRemote then
+		for _, path in ipairs(localPaths) do
+			if readfile then
+				local ok, content = pcall(readfile, path)
+				if ok and content and #content > 100 then
+					local fn, err = loadstring(content)
+					if fn then
+						local libOk, lib = pcall(fn)
+						if libOk and lib and type(lib) == "table" and lib.MakeWindow then
+							return lib
+						end
 					end
 				end
 			end
 		end
 	end
 
-	-- 2. Cargar desde GitHub con el SHA más reciente
+	-- 2. Cargar desde GitHub usando PolarBaseURL si ya fue resuelto, si no SHA mas reciente
+	local remoteBase = getgenv().PolarBaseURL
+	if type(remoteBase) == "string" and remoteBase ~= "" then
+		local sb, libb = pcall(function()
+			return loadstring(game:HttpGet(remoteBase .. "polar_ui_library.lua?t=" .. tostring(os.time())))()
+		end)
+		if sb and libb and type(libb) == "table" and libb.MakeWindow then
+			return libb
+		end
+	end
+
 	local function GetLatestCommitSHA()
 		local s, res = pcall(function()
 			return game:HttpGet("https://api.github.com/repos/polarzhub/polarhub/commits/main")
