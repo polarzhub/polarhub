@@ -145,6 +145,13 @@ local Config = {
     NavAvoidWaves = true,
     NavAvoidFalls = true,
     NavAvoidShips = true,
+    NavAvoidEnemyShips = true,
+    NavAvoidTerrorshark = true,
+    NavAvoidSeaBeast = true,
+    NavAvoidSharksPiranhas = true,
+    NavAvoidFishCrew = true,
+    NavAvoidKingGravelhead = true,
+    NavAvoidLeviathan = true,
     NavFlightDodge = true,
     NavAutoReverse = true,
     Map3DUseAStar = true,
@@ -2720,6 +2727,29 @@ function Hazards.Nav.PickHarborExit(pos, lx, lz, profile, snap, seaLevel, rayPar
     return bestDX, bestDZ
 end
 
+function Hazards.Nav.GetEffectiveAvoid()
+    local master = (Config.AvoidHazards ~= false)
+    local hunting = (Config.AutoHuntEvents == true)
+    return {
+        master = master,
+        hunting = hunting,
+        avoidRocks = master and (Config.NavAvoidRocks ~= false),
+        avoidIsles = master and (Config.NavAvoidIsles ~= false),
+        avoidWaves = master and (Config.NavAvoidWaves ~= false),
+        avoidFalls = master and (Config.NavAvoidFalls ~= false),
+        -- Player / non-NPC boats remain independent of HuntEnemyShips
+        avoidShips = master and (Config.NavAvoidShips ~= false),
+        -- Never evade an entity class that AutoHuntEvents is actively hunting
+        avoidEnemyShips = master and (Config.NavAvoidEnemyShips ~= false) and not (hunting and Config.HuntEnemyShips),
+        avoidTerrorshark = master and (Config.NavAvoidTerrorshark ~= false) and not (hunting and Config.HuntTerrorshark),
+        avoidSeaBeast = master and (Config.NavAvoidSeaBeast ~= false) and not (hunting and Config.HuntSeaBeast),
+        avoidSharksPiranhas = master and (Config.NavAvoidSharksPiranhas ~= false) and not (hunting and Config.HuntSharksPiranhas),
+        avoidFishCrew = master and (Config.NavAvoidFishCrew ~= false) and not (hunting and Config.HuntFishCrew),
+        avoidKingGravelhead = master and (Config.NavAvoidKingGravelhead ~= false) and not (hunting and Config.HuntKingGravelhead),
+        avoidLeviathan = master and (Config.NavAvoidLeviathan ~= false) and not (hunting and Config.HuntLeviathan),
+    }
+end
+
 function Hazards.Nav.SnapshotObstacles(boat, pos, lookahead, profile)
     local snap = {
         isles = {},
@@ -2729,6 +2759,7 @@ function Hazards.Nav.SnapshotObstacles(boat, pos, lookahead, profile)
         vortices = {},
         waves = {},
         ships = {},
+        threats = {},
         seaMap = nil,
         toShore = nil,
         shoreOutX = 0,
@@ -2882,28 +2913,188 @@ function Hazards.Nav.SnapshotObstacles(boat, pos, lookahead, profile)
         end
     end
 
-    -- 6. Other boats & NPC ships (with live velocity for Velocity Obstacles!)
-    if Config.NavAvoidShips then
+    -- 6. Other player boats, NPC enemy ships & live/imposter sea threats (synced with AutoHuntEvents!)
+    local eff = Hazards.Nav.GetEffectiveAvoid()
+    local function clampVel(vx, vz)
+        local m2 = vx * vx + vz * vz
+        if m2 > 220 * 220 then return 0, 0 end
+        return vx, vz
+    end
+    local function hasThreatNear(tx, tz, kind, rad)
+        local r2 = rad * rad
+        for i = 1, #snap.threats do
+            local ex = snap.threats[i]
+            if ex.kind == kind then
+                local dx, dz = ex.x - tx, ex.z - tz
+                if (dx * dx + dz * dz) <= r2 then return true end
+            end
+        end
+        return false
+    end
+
+    if eff.avoidShips or eff.avoidEnemyShips then
         local boatsFolder = workspace:FindFirstChild("Boats")
         if boatsFolder then
             local bcOther = Boat.GetBoatController()
             for _, other in ipairs(boatsFolder:GetChildren()) do
                 if other ~= boat and other:IsA("Model") then
-                    local oPos = Util.GetModelPivotPos(other)
-                    if oPos then
-                        local d = math.sqrt((oPos.X - px) * (oPos.X - px) + (oPos.Z - pz) * (oPos.Z - pz))
-                        if d <= queryR then
-                            local rad = 46
-                            local sz = other:GetAttribute("BoatModelSize")
-                            if typeof(sz) == "Vector3" then
-                                rad = math.clamp(math.max(sz.X, sz.Z) * 0.52, 22, 165)
+                    local isNpc = Boat.IsNpcShip(other)
+                    if (isNpc and eff.avoidEnemyShips) or (not isNpc and eff.avoidShips) then
+                        local oPos = Util.GetModelPivotPos(other)
+                        if oPos then
+                            local d = math.sqrt((oPos.X - px) * (oPos.X - px) + (oPos.Z - pz) * (oPos.Z - pz))
+                            if d <= queryR then
+                                local rad = 46
+                                local sz = other:GetAttribute("BoatModelSize")
+                                if typeof(sz) == "Vector3" then
+                                    rad = math.clamp(math.max(sz.X, sz.Z) * 0.52, 22, 165)
+                                end
+                                local vx, vz = 0, 0
+                                if bcOther and type(bcOther.getVelocity) == "function" then
+                                    local okV, bv = pcall(bcOther.getVelocity, other)
+                                    if okV and typeof(bv) == "Vector3" then vx, vz = clampVel(bv.X, bv.Z) end
+                                end
+                                if isNpc then
+                                    table.insert(snap.threats, {
+                                        x = oPos.X, z = oPos.Z, r = rad + 55, softR = rad + 260,
+                                        w = 4.0, vx = vx, vz = vz, kind = "EnemyShip", label = "Barco NPC",
+                                    })
+                                else
+                                    table.insert(snap.ships, { x = oPos.X, z = oPos.Z, r = rad, vx = vx, vz = vz })
+                                end
                             end
-                            local vx, vz = 0, 0
-                            if bcOther and type(bcOther.getVelocity) == "function" then
-                                local okV, bv = pcall(bcOther.getVelocity, other)
-                                if okV and typeof(bv) == "Vector3" then vx, vz = bv.X, bv.Z end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- 7. KingGravelhead (SeaBosses replicator: exact server-synced position & velocity!)
+    if eff.avoidKingGravelhead then
+        local sbMod = Combat.GetSeaBossesMod()
+        if sbMod and type(sbMod.getBodies) == "function" and type(sbMod.headAt) == "function" then
+            local sNow = workspace:GetServerTimeNow()
+            pcall(function()
+                for _, body in ipairs(sbMod.getBodies()) do
+                    if body.mode ~= "Dead" then
+                        local hPos, hVel = sbMod.headAt(body, sNow)
+                        if hPos then
+                            local d = math.sqrt((hPos.X - px)^2 + (hPos.Z - pz)^2)
+                            if d <= queryR then
+                                local sc = (type(body.scale) == "number" and body.scale > 0) and body.scale or 1
+                                local hr = 55 * sc + 65
+                                local vx, vz = 0, 0
+                                if typeof(hVel) == "Vector3" then vx, vz = clampVel(hVel.X, hVel.Z) end
+                                table.insert(snap.threats, {
+                                    x = hPos.X, z = hPos.Z, r = hr, softR = hr + 240,
+                                    w = 5.4, vx = vx, vz = vz, kind = "KingGravelhead", label = "Gravelhead",
+                                })
                             end
-                            table.insert(snap.ships, { x = oPos.X, z = oPos.Z, r = rad, vx = vx, vz = vz })
+                        end
+                    end
+                end
+            end)
+        end
+    end
+
+    -- 8. SeaBeasts & Leviathan (workspace.SeaBeasts)
+    if eff.avoidSeaBeast or eff.avoidLeviathan then
+        local sbF = workspace:FindFirstChild("SeaBeasts")
+        if sbF then
+            for _, child in ipairs(sbF:GetChildren()) do
+                if child:IsA("Model") and child:GetAttribute("Act") ~= "Death" then
+                    local isLevy = string.find(child.Name, "Leviathan", 1, true) ~= nil
+                    if (isLevy and eff.avoidLeviathan) or (not isLevy and eff.avoidSeaBeast) then
+                        local cPos = Util.GetModelPivotPos(child)
+                        if cPos then
+                            local d = math.sqrt((cPos.X - px)^2 + (cPos.Z - pz)^2)
+                            if d <= queryR then
+                                table.insert(snap.threats, {
+                                    x = cPos.X, z = cPos.Z,
+                                    r = isLevy and 135 or 140,
+                                    softR = isLevy and 320 or 360,
+                                    w = isLevy and 5.6 or 4.6,
+                                    vx = 0, vz = 0,
+                                    kind = isLevy and "Leviathan" or "SeaBeast",
+                                    label = isLevy and "Leviathan" or "Sea Beast",
+                                })
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- 9. Live Sea Enemies (Terrorshark, Shark/Piranha, Fish Crew)
+    if eff.avoidTerrorshark or eff.avoidSharksPiranhas or eff.avoidFishCrew then
+        local enF = workspace:FindFirstChild("Enemies")
+        if enF then
+            for _, mob in ipairs(enF:GetChildren()) do
+                if mob:IsA("Model") then
+                    local name = mob.Name
+                    local kind, label, rad, softR, w = nil, nil, 0, 0, 0
+                    if eff.avoidTerrorshark and string.find(name, "Terrorshark", 1, true) then
+                        kind, label, rad, softR, w = "Terrorshark", "Terrorshark", 95, 280, 5.2
+                    elseif eff.avoidSharksPiranhas and (string.find(name, "Piranha", 1, true) or (string.find(name, "Shark", 1, true) and not string.find(name, "Terrorshark", 1, true))) then
+                        kind, label, rad, softR, w = "Shark", "Shark/Piranha", 58, 175, 3.2
+                    elseif eff.avoidFishCrew and string.find(name, "Fish Crew", 1, true) then
+                        kind, label, rad, softR, w = "FishCrew", "Fish Crew", 55, 165, 3.0
+                    end
+                    if kind then
+                        local hum = mob:FindFirstChildOfClass("Humanoid")
+                        if not hum or hum.Health > 0 then
+                            local rootP = mob:FindFirstChild("HumanoidRootPart") or mob:FindFirstChild("Head") or mob.PrimaryPart
+                            local mPos = (rootP and rootP:IsA("BasePart")) and rootP.Position or Util.GetModelPivotPos(mob)
+                            if mPos then
+                                local d = math.sqrt((mPos.X - px)^2 + (mPos.Z - pz)^2)
+                                if d <= queryR then
+                                    local vx, vz = 0, 0
+                                    if rootP and rootP:IsA("BasePart") then
+                                        local v = rootP.AssemblyLinearVelocity
+                                        vx, vz = clampVel(v.X, v.Z)
+                                    end
+                                    table.insert(snap.threats, {
+                                        x = mPos.X, z = mPos.Z, r = rad, softR = softR,
+                                        w = w, vx = vx, vz = vz, kind = kind, label = label,
+                                    })
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- 10. ReplicatedStorage.SeaImposters (early behind-fog Terrorshark/SeaBeast/Shark detection!)
+    if eff.avoidTerrorshark or eff.avoidSeaBeast or eff.avoidSharksPiranhas then
+        local impF = ReplicatedStorage:FindFirstChild("SeaImposters")
+        if impF then
+            for _, inst in ipairs(impF:GetChildren()) do
+                local sheet = inst:GetAttribute("Sheet")
+                local piv = inst:GetAttribute("Pivot")
+                if type(sheet) == "string" and typeof(piv) == "CFrame" then
+                    local link = inst:FindFirstChild("Stands")
+                    if not (link and link:IsA("ObjectValue") and link.Value ~= nil) then
+                        local kind, label, rad, softR, w = nil, nil, 0, 0, 0
+                        if eff.avoidTerrorshark and string.find(sheet, "Terrorshark", 1, true) then
+                            kind, label, rad, softR, w = "Terrorshark", "Terrorshark", 95, 280, 5.2
+                        elseif eff.avoidSeaBeast and string.find(sheet, "SeaBeastNeck", 1, true) then
+                            kind, label, rad, softR, w = "SeaBeast", "Sea Beast", 140, 360, 4.6
+                        elseif eff.avoidSharksPiranhas and sheet == "Shark" then
+                            kind, label, rad, softR, w = "Shark", "Shark", 58, 175, 3.2
+                        end
+                        if kind then
+                            local ip = piv.Position
+                            local d = math.sqrt((ip.X - px)^2 + (ip.Z - pz)^2)
+                            if d <= queryR and not hasThreatNear(ip.X, ip.Z, kind, 140) then
+                                table.insert(snap.threats, {
+                                    x = ip.X, z = ip.Z, r = rad, softR = softR,
+                                    w = w, vx = 0, vz = 0, kind = kind, label = label, isImposter = true,
+                                })
+                            end
                         end
                     end
                 end
@@ -3039,7 +3230,7 @@ function Hazards.Nav.ScorePointSoftCost(px, pz, snap, profile, extraMargin, star
         end
     end
 
-    -- Other ships
+    -- Other player ships
     for _, sh in ipairs(snap.ships) do
         local dx, dz = px - sh.x, pz - sh.z
         local d = math.sqrt(dx * dx + dz * dz)
@@ -3047,6 +3238,24 @@ function Hazards.Nav.ScorePointSoftCost(px, pz, snap, profile, extraMargin, star
         if d < safeR then
             cost = cost + 2.6 * (1 - d / safeR)
             if d < sh.r + hw + 8 then hardBlock = true end
+        end
+    end
+
+    -- Granular sea threats (Terrorshark, SeaBeast, Leviathan, KingGravelhead, Sharks, FishCrew, NPC ships)
+    if snap.threats then
+        for _, th in ipairs(snap.threats) do
+            local dx, dz = px - th.x, pz - th.z
+            local d = math.sqrt(dx * dx + dz * dz)
+            local hardR = th.r + hw
+            local softR = (th.softR or (th.r + 160)) + hw
+            if d < softR then
+                local u = 1 - d / math.max(softR, 1)
+                cost = cost + (th.w or 3.5) * u * u
+                if d < hardR then
+                    hardBlock = true
+                    cost = cost + (th.w or 3.5)
+                end
+            end
         end
     end
 
@@ -3265,6 +3474,21 @@ function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, p
                             break
                         end
                     end
+                end
+            end
+        end
+
+        -- Velocity Obstacles for moving avoided sea threats (clamped 0..6s prediction!)
+        if snap.threats and #snap.threats > 0 and arrivalT > 0.08 then
+            local tTh = math.min(arrivalT, 6)
+            for _, th in ipairs(snap.threats) do
+                local tx = th.x + (th.vx or 0) * tTh
+                local tz = th.z + (th.vz or 0) * tTh
+                local d = math.sqrt((nx - tx)^2 + (nz - tz)^2)
+                if d < th.r + profile.halfWidth then
+                    freeDist = traveled + segLen * 0.45
+                    hazCost = hazCost + (th.w or 4.0)
+                    break
                 end
             end
         end
@@ -9109,7 +9333,14 @@ local function BuildUI()
         ["Islas y Costa"] = "NavAvoidIsles",
         ["Olas y Clima"] = "NavAvoidWaves",
         ["SeaFalls (Borde)"] = "NavAvoidFalls",
-        ["Otros Barcos"] = "NavAvoidShips",
+        ["Otros Barcos (Jug)"] = "NavAvoidShips",
+        ["Barcos Enemigos (NPC)"] = "NavAvoidEnemyShips",
+        ["Terrorsharks"] = "NavAvoidTerrorshark",
+        ["Sea Beasts"] = "NavAvoidSeaBeast",
+        ["Sharks / Piranha"] = "NavAvoidSharksPiranhas",
+        ["Fish Crew"] = "NavAvoidFishCrew",
+        ["KingGravelhead"] = "NavAvoidKingGravelhead",
+        ["Leviathan"] = "NavAvoidLeviathan",
         ["Vuelo Sentinel"] = "NavFlightDodge",
         ["Reversa Auto"] = "NavAutoReverse",
         ["Rutas A* 3D"] = "Map3DUseAStar",
@@ -9120,7 +9351,12 @@ local function BuildUI()
     SecBoat:AddDropdown({
         Name = "Capas Evasion",
         Multi = true,
-        Options = { "Rocas y Muros", "Islas y Costa", "Olas y Clima", "SeaFalls (Borde)", "Otros Barcos", "Vuelo Sentinel", "Reversa Auto", "Rutas A* 3D", "Escan Camara 3D" },
+        Options = {
+            "Rocas y Muros", "Islas y Costa", "Olas y Clima", "SeaFalls (Borde)",
+            "Otros Barcos (Jug)", "Barcos Enemigos (NPC)", "Terrorsharks", "Sea Beasts",
+            "Sharks / Piranha", "Fish Crew", "KingGravelhead", "Leviathan",
+            "Vuelo Sentinel", "Reversa Auto", "Rutas A* 3D", "Escan Camara 3D",
+        },
         Default = navOptDef,
         Callback = function(sel)
             for lbl, cfgK in pairs(navOptMap) do Config[cfgK] = sel[lbl] == true end
@@ -9156,6 +9392,7 @@ local function BuildUI()
         Callback = function(v)
             Config.AutoHuntEvents = v
             if not v then State.ActiveCombat = false; Util.CancelMovement() end
+            Hazards.Nav.NotifyConfigChanged("HuntSync")
         end,
     })
     local huntMap = {
@@ -9176,6 +9413,7 @@ local function BuildUI()
         Default = huntDef,
         Callback = function(sel)
             for lbl, cfgK in pairs(huntMap) do Config[cfgK] = sel[lbl] == true end
+            Hazards.Nav.NotifyConfigChanged("HuntSync")
         end,
     })
     local combatOptMap = {

@@ -99,7 +99,7 @@ local POOL_LIMITS = {
     camBlocks = 64,
     landPlates = 110,
     isles = 18,
-    hazards = 24,
+    hazards = 36,
     beacons = 14,
     playerBeacons = 10,
     routeSegs = 80,
@@ -1118,13 +1118,41 @@ end
 function Map3D.GetSyncedConfig()
     local se = getgenv().PolarSeaEvents
     local c = (se and type(se.Config) == "table") and se.Config or nil
+    local master = (not c) or (c.AvoidHazards ~= false)
+    local hunting = (c ~= nil) and (c.AutoHuntEvents == true) or false
+    local huntEnemyShips = (c ~= nil) and (c.HuntEnemyShips == true) or false
+    local huntTerrorshark = (c ~= nil) and (c.HuntTerrorshark == true) or false
+    local huntSeaBeast = (c ~= nil) and (c.HuntSeaBeast == true) or false
+    local huntSharks = (c ~= nil) and (c.HuntSharksPiranhas == true) or false
+    local huntFishCrew = (c ~= nil) and (c.HuntFishCrew == true) or false
+    local huntGravelhead = (c ~= nil) and (c.HuntKingGravelhead == true) or false
+    local huntLeviathan = (c ~= nil) and (c.HuntLeviathan == true) or false
     local cfg = {
-        avoidHazards = (not c) or (c.AvoidHazards ~= false),
+        avoidHazards = master,
+        hunting = hunting,
         avoidRocks = (not c) or (c.NavAvoidRocks ~= false),
         avoidIsles = (not c) or (c.NavAvoidIsles ~= false),
         avoidWaves = (not c) or (c.NavAvoidWaves ~= false),
         avoidFalls = (not c) or (c.NavAvoidFalls ~= false),
+        -- Player / non-NPC boats remain independent of HuntEnemyShips
         avoidShips = (not c) or (c.NavAvoidShips ~= false),
+        -- Granular sea threats synced 1:1 with AutoHuntEvents + Hunt* (never dodge what you hunt!)
+        avoidEnemyShips = ((not c) or (c.NavAvoidEnemyShips ~= false)) and not (hunting and huntEnemyShips),
+        avoidTerrorshark = ((not c) or (c.NavAvoidTerrorshark ~= false)) and not (hunting and huntTerrorshark),
+        avoidSeaBeast = ((not c) or (c.NavAvoidSeaBeast ~= false)) and not (hunting and huntSeaBeast),
+        avoidSharksPiranhas = ((not c) or (c.NavAvoidSharksPiranhas ~= false)) and not (hunting and huntSharks),
+        avoidFishCrew = ((not c) or (c.NavAvoidFishCrew ~= false)) and not (hunting and huntFishCrew),
+        avoidKingGravelhead = ((not c) or (c.NavAvoidKingGravelhead ~= false)) and not (hunting and huntGravelhead),
+        avoidLeviathan = ((not c) or (c.NavAvoidLeviathan ~= false)) and not (hunting and huntLeviathan),
+        huntSuppress = {
+            EN = hunting and huntEnemyShips,
+            TS = hunting and huntTerrorshark,
+            SB = hunting and huntSeaBeast,
+            SH = hunting and huntSharks,
+            FC = hunting and huntFishCrew,
+            KG = hunting and huntGravelhead,
+            LV = hunting and huntLeviathan,
+        },
         flightDodge = (not c) or (c.NavFlightDodge ~= false),
         autoReverse = (not c) or (c.NavAutoReverse ~= false),
         useAStar = (not c) or (c.Map3DUseAStar ~= false),
@@ -1146,7 +1174,7 @@ end
 
 local function computeCfgSig(cfg, goalKey)
     return string.format(
-        "%s|%d|%s|%d|%d|%d|%d|%d|%d|%d|%d|%.0f",
+        "%s|%d|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%.0f",
         goalKey or "dir",
         cfg.targetDanger or 5,
         cfg.headingMode or "Auto",
@@ -1156,6 +1184,13 @@ local function computeCfgSig(cfg, goalKey)
         cfg.avoidWaves and 1 or 0,
         cfg.avoidFalls and 1 or 0,
         cfg.avoidShips and 1 or 0,
+        cfg.avoidEnemyShips and 1 or 0,
+        cfg.avoidTerrorshark and 1 or 0,
+        cfg.avoidSeaBeast and 1 or 0,
+        cfg.avoidSharksPiranhas and 1 or 0,
+        cfg.avoidFishCrew and 1 or 0,
+        cfg.avoidKingGravelhead and 1 or 0,
+        cfg.avoidLeviathan and 1 or 0,
         cfg.useAStar and 1 or 0,
         cfg.camScan and 1 or 0,
         cfg.navMargin or 24
@@ -1245,7 +1280,7 @@ function Map3D.BuildSnapshot(pos, radius, cfg)
     local px, pz = pos.X, pos.Z
     local snap = {
         reefs = {}, footprints = {}, isles = {},
-        twisters = {}, vortices = {}, waves = {}, ships = {},
+        twisters = {}, vortices = {}, waves = {}, ships = {}, threats = {},
         seaMap = getSeaMap(), toShore = nil,
     }
     if cfg.avoidRocks then
@@ -1327,31 +1362,201 @@ function Map3D.BuildSnapshot(pos, radius, cfg)
             end
         end
     end
-    if cfg.avoidShips then
+    local function isNpcShipModel(b)
+        if b:GetAttribute("NpcShip") == true then return true end
+        if b:GetAttribute("ServerSim") == true then return false end
+        if b:GetAttribute("OwnerId") ~= nil or b:GetAttribute("OwnerUserId") ~= nil then return false end
+        if b:FindFirstChild("Owner") or b:FindFirstChild("VehicleSeat") then return false end
+        local n = b.Name
+        return string.find(n, "PirateBrigade", 1, true) ~= nil
+            or string.find(n, "PirateGrandBrigade", 1, true) ~= nil
+            or string.find(n, "MarineBrigade", 1, true) ~= nil
+            or string.find(n, "MarineGrandBrigade", 1, true) ~= nil
+    end
+    local function hasThreatNear(tx, tz, kind, rad)
+        local r2 = rad * rad
+        for i = 1, #snap.threats do
+            local ex = snap.threats[i]
+            if ex.kind == kind then
+                local dx, dz = ex.x - tx, ex.z - tz
+                if (dx * dx + dz * dz) <= r2 then return true end
+            end
+        end
+        return false
+    end
+    local function trackVel(inst, pv, bcRef, nowClock)
+        local vx, vz = 0, 0
+        if bcRef and type(bcRef.getVelocity) == "function" then
+            local okV, bv = pcall(bcRef.getVelocity, inst)
+            if okV and typeof(bv) == "Vector3" then vx, vz = bv.X, bv.Z end
+        end
+        local trk = State.OtherBoatTrack[inst]
+        if vx == 0 and vz == 0 and trk and trk.pos and (nowClock - trk.at) > 0.04 and (nowClock - trk.at) < 2.5 then
+            local dt = nowClock - trk.at
+            vx = (pv.X - trk.pos.X) / dt
+            vz = (pv.Z - trk.pos.Z) / dt
+        end
+        if vx * vx + vz * vz > 220 * 220 then vx, vz = 0, 0 end
+        State.OtherBoatTrack[inst] = { pos = pv, vx = vx, vz = vz, at = nowClock }
+        return vx, vz
+    end
+
+    local nowClock = os.clock()
+    if cfg.avoidShips or cfg.avoidEnemyShips then
         local boatsF = workspace:FindFirstChild("Boats")
         if boatsF then
             local bc = getBoatController()
-            local nowClock = os.clock()
             for _, b in ipairs(boatsF:GetChildren()) do
                 if b:IsA("Model") then
-                    local okP, pv = pcall(function() return b:GetPivot().Position end)
-                    if okP and pv then
-                        local d = math.sqrt((pv.X - px)^2 + (pv.Z - pz)^2)
-                        if d > 5 and d <= radius then
-                            local vx, vz = 0, 0
-                            if bc and type(bc.getVelocity) == "function" then
-                                local okV, bv = pcall(bc.getVelocity, b)
-                                if okV and typeof(bv) == "Vector3" then vx, vz = bv.X, bv.Z end
+                    local isNpc = isNpcShipModel(b)
+                    if (isNpc and cfg.avoidEnemyShips) or (not isNpc and cfg.avoidShips) then
+                        local okP, pv = pcall(function() return b:GetPivot().Position end)
+                        if okP and pv then
+                            local d = math.sqrt((pv.X - px)^2 + (pv.Z - pz)^2)
+                            if d > 5 and d <= radius then
+                                local vx, vz = trackVel(b, pv, bc, nowClock)
+                                local rad = 46
+                                local sz = b:GetAttribute("BoatModelSize")
+                                if typeof(sz) == "Vector3" then
+                                    rad = math.clamp(math.max(sz.X, sz.Z) * 0.52, 22, 165)
+                                end
+                                if isNpc then
+                                    snap.threats[#snap.threats + 1] = {
+                                        x = pv.X, z = pv.Z, r = rad + 55, softR = rad + 260,
+                                        w = 4.0, vx = vx, vz = vz, kind = "EnemyShip", label = "Barco NPC",
+                                    }
+                                else
+                                    snap.ships[#snap.ships + 1] = { x = pv.X, z = pv.Z, r = rad, vx = vx, vz = vz }
+                                end
                             end
-                            local trk = State.OtherBoatTrack[b]
-                            if vx == 0 and vz == 0 and trk and trk.pos and (nowClock - trk.at) > 0.04 and (nowClock - trk.at) < 2.5 then
-                                local dt = nowClock - trk.at
-                                vx = (pv.X - trk.pos.X) / dt
-                                vz = (pv.Z - trk.pos.Z) / dt
-                                if vx * vx + vz * vz > 320 * 320 then vx, vz = 0, 0 end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if cfg.avoidKingGravelhead then
+        local sbMod = getMod("SeaBosses", function() return require(ReplicatedStorage.Modules.World.SeaBosses) end)
+        if sbMod and type(sbMod.getBodies) == "function" and type(sbMod.headAt) == "function" then
+            local sNow = workspace:GetServerTimeNow()
+            pcall(function()
+                for _, body in ipairs(sbMod.getBodies()) do
+                    if body.mode ~= "Dead" then
+                        local hPos, hVel = sbMod.headAt(body, sNow)
+                        if hPos then
+                            local d = math.sqrt((hPos.X - px)^2 + (hPos.Z - pz)^2)
+                            if d <= radius then
+                                local sc = (type(body.scale) == "number" and body.scale > 0) and body.scale or 1
+                                local hr = 55 * sc + 65
+                                local vx, vz = 0, 0
+                                if typeof(hVel) == "Vector3" and (hVel.X * hVel.X + hVel.Z * hVel.Z) <= 220 * 220 then
+                                    vx, vz = hVel.X, hVel.Z
+                                end
+                                snap.threats[#snap.threats + 1] = {
+                                    x = hPos.X, z = hPos.Z, r = hr, softR = hr + 240,
+                                    w = 5.4, vx = vx, vz = vz, kind = "KingGravelhead", label = "Gravelhead",
+                                }
                             end
-                            State.OtherBoatTrack[b] = { pos = pv, vx = vx, vz = vz, at = nowClock }
-                            snap.ships[#snap.ships + 1] = { x = pv.X, z = pv.Z, r = 42, vx = vx, vz = vz }
+                        end
+                    end
+                end
+            end)
+        end
+    end
+
+    if cfg.avoidSeaBeast or cfg.avoidLeviathan then
+        local sbF = workspace:FindFirstChild("SeaBeasts")
+        if sbF then
+            for _, child in ipairs(sbF:GetChildren()) do
+                if child:IsA("Model") and child:GetAttribute("Act") ~= "Death" then
+                    local isLevy = string.find(child.Name, "Leviathan", 1, true) ~= nil
+                    if (isLevy and cfg.avoidLeviathan) or (not isLevy and cfg.avoidSeaBeast) then
+                        local okP, pv = pcall(function() return child:GetPivot().Position end)
+                        if okP and pv then
+                            local d = math.sqrt((pv.X - px)^2 + (pv.Z - pz)^2)
+                            if d <= radius then
+                                snap.threats[#snap.threats + 1] = {
+                                    x = pv.X, z = pv.Z,
+                                    r = isLevy and 135 or 140, softR = isLevy and 320 or 360,
+                                    w = isLevy and 5.6 or 4.6, vx = 0, vz = 0,
+                                    kind = isLevy and "Leviathan" or "SeaBeast",
+                                    label = isLevy and "Leviathan" or "Sea Beast",
+                                }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if cfg.avoidTerrorshark or cfg.avoidSharksPiranhas or cfg.avoidFishCrew then
+        local enF = workspace:FindFirstChild("Enemies")
+        if enF then
+            for _, mob in ipairs(enF:GetChildren()) do
+                if mob:IsA("Model") then
+                    local nm = mob.Name
+                    local kind, label, rad, softR, w = nil, nil, 0, 0, 0
+                    if cfg.avoidTerrorshark and string.find(nm, "Terrorshark", 1, true) then
+                        kind, label, rad, softR, w = "Terrorshark", "Terrorshark", 95, 280, 5.2
+                    elseif cfg.avoidSharksPiranhas and (string.find(nm, "Piranha", 1, true) or (string.find(nm, "Shark", 1, true) and not string.find(nm, "Terrorshark", 1, true))) then
+                        kind, label, rad, softR, w = "Shark", "Shark/Piranha", 58, 175, 3.2
+                    elseif cfg.avoidFishCrew and string.find(nm, "Fish Crew", 1, true) then
+                        kind, label, rad, softR, w = "FishCrew", "Fish Crew", 55, 165, 3.0
+                    end
+                    if kind then
+                        local hum = mob:FindFirstChildOfClass("Humanoid")
+                        if not hum or hum.Health > 0 then
+                            local rootP = mob:FindFirstChild("HumanoidRootPart") or mob:FindFirstChild("Head") or mob.PrimaryPart
+                            local okP, mPos = pcall(function() return (rootP and rootP:IsA("BasePart")) and rootP.Position or mob:GetPivot().Position end)
+                            if okP and mPos then
+                                local d = math.sqrt((mPos.X - px)^2 + (mPos.Z - pz)^2)
+                                if d <= radius then
+                                    local vx, vz = 0, 0
+                                    if rootP and rootP:IsA("BasePart") then
+                                        local v = rootP.AssemblyLinearVelocity
+                                        if (v.X * v.X + v.Z * v.Z) <= 220 * 220 then vx, vz = v.X, v.Z end
+                                    end
+                                    snap.threats[#snap.threats + 1] = {
+                                        x = mPos.X, z = mPos.Z, r = rad, softR = softR,
+                                        w = w, vx = vx, vz = vz, kind = kind, label = label,
+                                    }
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if cfg.avoidTerrorshark or cfg.avoidSeaBeast or cfg.avoidSharksPiranhas then
+        local impF = ReplicatedStorage:FindFirstChild("SeaImposters")
+        if impF then
+            for _, inst in ipairs(impF:GetChildren()) do
+                local sheet = inst:GetAttribute("Sheet")
+                local piv = inst:GetAttribute("Pivot")
+                if type(sheet) == "string" and typeof(piv) == "CFrame" then
+                    local link = inst:FindFirstChild("Stands")
+                    if not (link and link:IsA("ObjectValue") and link.Value ~= nil) then
+                        local kind, label, rad, softR, w = nil, nil, 0, 0, 0
+                        if cfg.avoidTerrorshark and string.find(sheet, "Terrorshark", 1, true) then
+                            kind, label, rad, softR, w = "Terrorshark", "Terrorshark", 95, 280, 5.2
+                        elseif cfg.avoidSeaBeast and string.find(sheet, "SeaBeastNeck", 1, true) then
+                            kind, label, rad, softR, w = "SeaBeast", "Sea Beast", 140, 360, 4.6
+                        elseif cfg.avoidSharksPiranhas and sheet == "Shark" then
+                            kind, label, rad, softR, w = "Shark", "Shark", 58, 175, 3.2
+                        end
+                        if kind then
+                            local ip = piv.Position
+                            local d = math.sqrt((ip.X - px)^2 + (ip.Z - pz)^2)
+                            if d <= radius and not hasThreatNear(ip.X, ip.Z, kind, 140) then
+                                snap.threats[#snap.threats + 1] = {
+                                    x = ip.X, z = ip.Z, r = rad, softR = softR,
+                                    w = w, vx = 0, vz = 0, kind = kind, label = label, isImposter = true,
+                                }
+                            end
                         end
                     end
                 end
@@ -1863,6 +2068,23 @@ local function evalDynamicOverlay(wx, wz, arrivalT, profile, snap, extraMargin, 
             if d < sh.r + hw + 95 then cost = cost + 2.0 * (1 - d / (sh.r + hw + 95)) end
         end
     end
+    -- Granular avoided sea threats (Terrorshark, SeaBeast, Leviathan, KingGravelhead, Sharks, FishCrew, NPC ships)
+    if snap and snap.threats and #snap.threats > 0 then
+        local tTh = math.min(tPred, 6)
+        for i = 1, #snap.threats do
+            local th = snap.threats[i]
+            local tx = th.x + (th.vx or 0) * tTh
+            local tz = th.z + (th.vz or 0) * tTh
+            local d = math.sqrt((wx - tx)^2 + (wz - tz)^2)
+            local hardR = th.r + hw
+            if d < hardR then return 999, true end
+            local softR = (th.softR or (th.r + 160)) + hw
+            if d < softR then
+                local u = 1 - d / softR
+                cost = cost + (th.w or 3.5) * u * u
+            end
+        end
+    end
     if useFalls and snap and snap.seaMap and type(snap.seaMap.toRim) == "function" then
         local okR, tr = pcall(snap.seaMap.toRim, wx, wz)
         if okR and type(tr) == "number" and tr == tr then
@@ -1996,6 +2218,7 @@ local function runHybridAStar(sx, sz, startLx, startLz, goalDirX, goalDirZ, targ
         footprints = nearFps or (snap and snap.footprints),
         isles = snap and snap.isles, twisters = snap and snap.twisters,
         vortices = snap and snap.vortices, waves = snap and snap.waves, ships = snap and snap.ships,
+        threats = snap and snap.threats,
         seaMap = snap and snap.seaMap, toShore = snap and snap.toShore,
     } or snap
     snap = lSnap
@@ -2122,6 +2345,7 @@ local function runAStar(sx, sz, goalDirX, goalDirZ, targetDist, profile, snap, e
         footprints = nearFps or (snap and snap.footprints),
         isles = snap and snap.isles, twisters = snap and snap.twisters,
         vortices = snap and snap.vortices, waves = snap and snap.waves, ships = snap and snap.ships,
+        threats = snap and snap.threats,
         seaMap = snap and snap.seaMap, toShore = snap and snap.toShore,
     } or snap
 
@@ -2989,7 +3213,7 @@ local function buildUI()
 
     -- Compact live option-sync & route-lock badge
     local syncBadge = Instance.new("TextLabel", vp)
-    syncBadge.Position = UDim2.new(0, 8, 0, 29); syncBadge.Size = UDim2.new(0, 305, 0, 16)
+    syncBadge.Position = UDim2.new(0, 8, 0, 29); syncBadge.Size = UDim2.new(0, 395, 0, 16)
     syncBadge.BackgroundColor3 = Color3.fromRGB(12, 22, 38); syncBadge.BackgroundTransparency = 0.24
     syncBadge.Font = Enum.Font.Code; syncBadge.TextSize = 9; syncBadge.TextColor3 = Color3.fromRGB(165, 226, 255)
     syncBadge.TextXAlignment = Enum.TextXAlignment.Left
@@ -4001,6 +4225,22 @@ function Map3D.Render()
             p.CFrame = CFrame.lookAt(Vector3.new(w.x - ax, 26, w.z - az), Vector3.new(w.x - ax + (w.dirX or 0), 26, w.z - az + (w.dirZ or 1)))
             showPart(p, wm)
         end
+        for _, th in ipairs(snap.threats or {}) do
+            if hzIdx >= POOL_LIMITS.hazards then break end
+            hzIdx = hzIdx + 1
+            local p = pools.hazards[hzIdx]
+            local tCol = Color3.fromRGB(255, 196, 48)
+            if th.kind == "Terrorshark" then tCol = Color3.fromRGB(255, 36, 68)
+            elseif th.kind == "SeaBeast" or th.kind == "Leviathan" then tCol = Color3.fromRGB(255, 118, 28)
+            elseif th.kind == "KingGravelhead" then tCol = Color3.fromRGB(212, 48, 255)
+            elseif th.kind == "EnemyShip" then tCol = Color3.fromRGB(255, 68, 48) end
+            local sz = Vector3.new(10, th.r * 2, th.r * 2)
+            if p.Color ~= tCol then p.Color = tCol end
+            if p.Size ~= sz then p.Size = sz end
+            p.CFrame = CFrame.new(th.x - ax, 5, th.z - az) * CFrame.Angles(0, 0, math.rad(90))
+            showPart(p, wm)
+            noteThreat(math.sqrt((th.x - ox)^2 + (th.z - oz)^2) - th.r, th.label or th.kind, th.x - ox, th.z - oz)
+        end
     end
     for _, item in ipairs(creatureList) do
         if bcIdx >= POOL_LIMITS.beacons then break end
@@ -4127,11 +4367,24 @@ function Map3D.Render()
         if not cfg.avoidIsles then offLayers[#offLayers + 1] = "I" end
         if not cfg.avoidWaves then offLayers[#offLayers + 1] = "O" end
         if not cfg.avoidFalls then offLayers[#offLayers + 1] = "F" end
-        if not cfg.avoidShips then offLayers[#offLayers + 1] = "B" end
+        if not cfg.avoidShips then offLayers[#offLayers + 1] = "J" end
+        local hs = cfg.huntSuppress
+        local cazaTxt = ""
+        if cfg.hunting and hs then
+            local cl = {}
+            if hs.TS then cl[#cl + 1] = "TS" end
+            if hs.SB then cl[#cl + 1] = "SB" end
+            if hs.LV then cl[#cl + 1] = "LV" end
+            if hs.KG then cl[#cl + 1] = "KG" end
+            if hs.EN then cl[#cl + 1] = "EN" end
+            if hs.SH then cl[#cl + 1] = "SH" end
+            if hs.FC then cl[#cl + 1] = "FC" end
+            if #cl > 0 then cazaTxt = " | Caza:" .. table.concat(cl, ",") end
+        end
         local offTxt = (#offLayers > 0) and (" -" .. table.concat(offLayers, "")) or ""
         State.SyncBadge.Text = string.format(
-            " Obj:%s | Ev:%s%s | M:%dst | %s %.1fs | Sw:%d",
-            objTxt, cfg.avoidHazards and "ON" or "OFF", offTxt, math.floor(cfg.navMargin + 0.5),
+            " Obj:%s | Ev:%s%s%s | M:%dst | %s %.1fs | Sw:%d",
+            objTxt, cfg.avoidHazards and "ON" or "OFF", offTxt, cazaTxt, math.floor(cfg.navMargin + 0.5),
             State.RouteHoldReason or "-", lockRem, State.RouteSwitchCount
         )
         State.SyncBadge.TextColor3 = cfg.avoidHazards
