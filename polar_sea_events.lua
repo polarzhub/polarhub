@@ -821,7 +821,7 @@ end
 -- ==============================================================================
 -- BOAT MANAGER & UPDATE 31 SERVERSIM / SERVERSEAT CONTROLLER
 -- ==============================================================================
-local Boat = {}
+local Boat, Hazards, Combat = {}, {}, {}
 
 function Boat.GetBoatUtil()
     return Util.SafeRequire("BoatUtil", function()
@@ -1713,7 +1713,7 @@ end
 -- ==============================================================================
 -- WORLD HAZARDS & SMART STEERING (RogueWaves, Twisters, Vortices, Islands)
 -- ==============================================================================
-local Hazards = {}
+-- (Hazards forward-declared near line 824 so Boat.ForceStopAndRestore can reset nav cleanly)
 
 function Hazards.GetSummary(x, z)
     local sw = Util.GetSeaWaves()
@@ -4221,7 +4221,7 @@ end
 -- ==============================================================================
 -- SEA COMBAT & TARGET SCANNING (SeaBeasts, Terrorshark, KingGravelhead, Ships)
 -- ==============================================================================
-local Combat = {}
+-- (Combat forward-declared near line 824 so Hazards.Nav.SnapshotObstacles can call Combat.GetSeaBossesMod)
 
 function Combat.GetSeaBossesMod()
     return Util.SafeRequire("SeaBosses", function()
