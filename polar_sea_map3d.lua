@@ -84,12 +84,12 @@ local OCEAN_DEEP_COLOR = Color3.fromRGB(8, 56, 118)
 local OCEAN_CREST_COLOR = Color3.fromRGB(122, 224, 255)
 
 -- Expanded Dual-Resolution Grid A* (powered by O(log n) Binary Min-Heap!)
-local ASTAR_WIDE_STEP = 100
-local ASTAR_WIDE_HALF = 34             -- +/-3,400 st = 340m horizon!
-local ASTAR_WIDE_EXPAND = 1150
+local ASTAR_WIDE_STEP = 135
+local ASTAR_WIDE_HALF = 26             -- +/-3,510 st = 351m horizon in ~5-8ms!
+local ASTAR_WIDE_EXPAND = 680
 local ASTAR_FINE_STEP = 50
 local ASTAR_FINE_HALF = 22
-local ASTAR_FINE_EXPAND = 1350
+local ASTAR_FINE_EXPAND = 1100
 
 local HIDE_CF = CFrame.new(0, -18000, 0)
 
@@ -1659,12 +1659,13 @@ end
 -- HYBRID A* (Kinematic (x, z, headingBin) Arc Expansion + Min-Heap + SDF + VO!)
 -- Every curve generated is physically drivable by the boat's exact turnRadius!
 -- ==============================================================================
+-- Smooth kinematic primitives (turn angle strictly clamped to <= 26 deg/step so no 51-91 deg spirals!)
 local HA_PRIMITIVES = {
     { steer = 0.00, pen = 0.00 },
-    { steer = -0.58, pen = 0.14 },
-    { steer = 0.58, pen = 0.14 },
-    { steer = -1.00, pen = 0.30 },
-    { steer = 1.00, pen = 0.30 },
+    { steer = -0.38, pen = 0.10 },
+    { steer = 0.38, pen = 0.10 },
+    { steer = -0.78, pen = 0.24 },
+    { steer = 0.78, pen = 0.24 },
 }
 
 local function runHybridAStar(sx, sz, startLx, startLz, goalDirX, goalDirZ, targetDist, profile, snap, extraMargin, includeCam, cfg, dangerCtx, prefSide, speed)
@@ -1753,7 +1754,8 @@ local function runHybridAStar(sx, sz, startLx, startLz, goalDirX, goalDirZ, targ
 
             for pi = 1, #HA_PRIMITIVES do
                 local pr = HA_PRIMITIVES[pi]
-                local dYaw = (pr.steer * 0.92 / turnR) * arcLen
+                -- Clamp per-step turn to <= 26 deg (0.454 rad) so curves match adjacent 22.5-deg heading bins cleanly!
+                local dYaw = math.clamp((pr.steer * 0.92 / turnR) * arcLen, -0.454, 0.454)
                 local midYaw = cur.yaw + dYaw * 0.5
                 local endYaw = cur.yaw + dYaw
                 local mx = cur.x + math.sin(midYaw) * (arcLen * 0.5)
@@ -2037,8 +2039,21 @@ local function evaluatePathHealth(px, pz, path, profile, snap, extraMargin, incl
     end
     local trimmed = { { x = px, z = pz } }
     local a0, b0 = path[bestSeg - 1], path[bestSeg]
-    if bestT < 0.92 then
-        trimmed[#trimmed + 1] = { x = b0.x, z = b0.z }
+    local dB0 = math.sqrt((b0.x - px)^2 + (b0.z - pz)^2)
+    -- Drop passed/rear waypoints so Stanley/Pure-Pursuit never loops backward to touch an old corner!
+    if bestT < 0.88 and (dB0 >= 95 or bestSeg == #path) then
+        local skipRear = false
+        if bestSeg < #path then
+            local nxt = path[bestSeg + 1]
+            local v1x, v1z = b0.x - px, b0.z - pz
+            local v2x, v2z = nxt.x - b0.x, nxt.z - b0.z
+            if (v1x * v2x + v1z * v2z) < 0 and dB0 < 220 then
+                skipRear = true
+            end
+        end
+        if not skipRear then
+            trimmed[#trimmed + 1] = { x = b0.x, z = b0.z }
+        end
     end
     for i = bestSeg + 1, #path do
         trimmed[#trimmed + 1] = { x = path[i].x, z = path[i].z }
