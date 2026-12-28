@@ -1576,10 +1576,23 @@ local function TrySea3BoatCastlePortal(hrp, targetPos)
      return Net:RemoteFunction("BoatCastleTeleporters"):InvokeServer("InitiateTeleport", bestA)
     end)
     if tpOk and tpRes then
-     cHrp.CFrame = bestDestCF
-     cHrp.AssemblyLinearVelocity = Vector3.zero
-     task.wait(0.25)
-     return true
+     local destIsland = ((bestDestCF.Position - Vector3.new(-16813.4, 61.6, 304.9)).Magnitude < 500) and "TikiOutpost" or "Boat Castle"
+     local wMin = (Polar.Travel and tonumber(Polar.Travel.PortalLoadWaitSec)) or 1.0
+     local wMax = math.max(wMin, (Polar.Travel and tonumber(Polar.Travel.PortalMaxStreamWaitSec)) or 3.0)
+     local tStart = os.clock()
+     while true do
+      cHrp.CFrame = bestDestCF
+      cHrp.AssemblyLinearVelocity = Vector3.zero
+      cHrp.AssemblyAngularVelocity = Vector3.zero
+      task.wait(0.1)
+      local elapsed = os.clock() - tStart
+      local mapF = workspace:FindFirstChild("Map")
+      local islandLoaded = (mapF and mapF:FindFirstChild(destIsland) ~= nil) or false
+      if elapsed >= wMin and (islandLoaded or elapsed >= wMax) then
+       break
+      end
+     end
+     return (cHrp.Position - bestDestCF.Position).Magnitude <= 220
     end
    end
   end
@@ -1823,7 +1836,9 @@ do
  local Travel = Polar.Travel
  Travel.Enabled = (Travel.Enabled ~= false)
  Travel.MinSaveSeconds = Travel.MinSaveSeconds or 5.0
- Travel.PortalOverheadSec = 2.6
+ Travel.PortalOverheadSec = 3.4
+ Travel.PortalLoadWaitSec = Travel.PortalLoadWaitSec or 1.0
+ Travel.PortalMaxStreamWaitSec = Travel.PortalMaxStreamWaitSec or 3.0
  Travel.SubDiveOverheadSec = 6.5
  Travel.SubExitOverheadSec = 3.5
  Travel.LastRoute = Travel.LastRoute or nil
@@ -2083,16 +2098,16 @@ do
   -- Free Castle portal edges (MapTeleportA, MapTeleportB, MapTeleportC)
   local pCost = Travel.PortalOverheadSec
   if unlocks.indra and portalReady("MapTeleportA") then
-   addEdge(3, 6, pCost, 0, "portal_req", { name = "MapTeleportA", dest = anchors.HydraA, srcName = "Boat Castle", label = "Castle -> Hydra (Portal A)" })
-   addEdge(6, 3, pCost, 0, "portal_req", { name = "MapTeleportA", dest = anchors.CastleA, srcName = "Waterfall", label = "Hydra -> Castle (Portal A)" })
+   addEdge(3, 6, pCost, 0, "portal_req", { name = "MapTeleportA", dest = anchors.HydraA, srcName = "Boat Castle", destName = "Waterfall", label = "Castle -> Hydra (Portal A)" })
+   addEdge(6, 3, pCost, 0, "portal_req", { name = "MapTeleportA", dest = anchors.CastleA, srcName = "Waterfall", destName = "Boat Castle", label = "Hydra -> Castle (Portal A)" })
   end
   if unlocks.indra and portalReady("MapTeleportB") then
-   addEdge(4, 7, pCost, 0, "portal_req", { name = "MapTeleportB", dest = anchors.MansionB, srcName = "Boat Castle", label = "Castle -> Mansion (Portal B)" })
-   addEdge(7, 4, pCost, 0, "portal_req", { name = "MapTeleportB", dest = anchors.CastleB, srcName = "Turtle", label = "Mansion -> Castle (Portal B)" })
+   addEdge(4, 7, pCost, 0, "portal_req", { name = "MapTeleportB", dest = anchors.MansionB, srcName = "Boat Castle", destName = "Turtle", label = "Castle -> Mansion (Portal B)" })
+   addEdge(7, 4, pCost, 0, "portal_req", { name = "MapTeleportB", dest = anchors.CastleB, srcName = "Turtle", destName = "Boat Castle", label = "Mansion -> Castle (Portal B)" })
   end
   if unlocks.tikiC and portalReady("MapTeleportC") then
-   addEdge(5, 8, pCost, 0, "portal_c", { name = "MapTeleportC", dest = anchors.TikiCPiv, srcName = "Boat Castle", label = "Castle -> Tiki (Portal C)" })
-   addEdge(8, 5, pCost, 0, "portal_c", { name = "MapTeleportC", dest = anchors.CastleCPiv, srcName = "TikiOutpost", label = "Tiki -> Castle (Portal C)" })
+   addEdge(5, 8, pCost, 0, "portal_c", { name = "MapTeleportC", dest = anchors.TikiCPiv, srcName = "Boat Castle", destName = "TikiOutpost", label = "Castle -> Tiki (Portal C)" })
+   addEdge(8, 5, pCost, 0, "portal_c", { name = "MapTeleportC", dest = anchors.CastleCPiv, srcName = "TikiOutpost", destName = "Boat Castle", label = "Tiki -> Castle (Portal C)" })
   end
 
   -- Submarine edges (Tiki -> Submerged Island, Submerged Island -> 15 stops)
@@ -2198,6 +2213,36 @@ do
   return string.format("%s | %.1fs (ahorra %.1fs, $%d)", plan.summary, plan.totalSec, plan.savedSec, plan.totalBeli), plan
  end
 
+ -- Wait stationary for >= 1.0s (up to 3.0s if destination island is still streaming into workspace.Map)
+ -- after stepping through ANY of the 3 Castle portals (MapTeleportA / B / C).
+ local function waitForPortalIslandLoad(destCF, destIslandName)
+  local minWait = tonumber(Travel.PortalLoadWaitSec) or 1.0
+  local maxWait = math.max(minWait, tonumber(Travel.PortalMaxStreamWaitSec) or 3.0)
+  local tStart = os.clock()
+  local mapF = workspace:FindFirstChild("Map")
+  while true do
+   local cChar = LocalPlayer.Character
+   local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
+   if not cHrp then return false end
+   pcall(function()
+    cHrp.CFrame = destCF
+    cHrp.AssemblyLinearVelocity = Vector3.zero
+    cHrp.AssemblyAngularVelocity = Vector3.zero
+   end)
+   task.wait(0.1)
+   local elapsed = os.clock() - tStart
+   local islandLoaded = (not destIslandName) or (mapF and mapF:FindFirstChild(destIslandName) ~= nil)
+   if elapsed >= minWait and (islandLoaded or elapsed >= maxWait) then
+    break
+   end
+  end
+  local fChar = LocalPlayer.Character
+  local fHrp = fChar and fChar:FindFirstChild("HumanoidRootPart")
+  if not fHrp then return false end
+  return (fHrp.Position - destCF.Position).Magnitude <= 220
+ end
+ Travel.WaitForPortalIslandLoad = waitForPortalIslandLoad
+
  local function execRequestEntrancePortal(step)
   local cChar = LocalPlayer.Character
   local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
@@ -2215,17 +2260,17 @@ do
 
   cHrp.CFrame = CFrame.new(step.fromPos)
   cHrp.AssemblyLinearVelocity = Vector3.zero
+  cHrp.AssemblyAngularVelocity = Vector3.zero
   task.wait(0.15)
   local ok, ret = pcall(function()
    return CommF:InvokeServer("requestEntrance", destVec)
   end)
   if ok and typeof(ret) == "Vector3" then
-   cHrp.CFrame = CFrame.new(ret)
-   cHrp.AssemblyLinearVelocity = Vector3.zero
-   task.wait(0.25)
-   return true
+   if waitForPortalIslandLoad(CFrame.new(ret), meta.destName) then
+    return true
+   end
   end
-  -- Briefly back off this portal on rejection so we don't stall on cooldown/lock
+  -- Briefly back off this portal on rejection/rubberband so we don't stall
   if meta.name then _portalCooldown[meta.name] = os.clock() + 20 end
   return false
  end
@@ -2268,15 +2313,15 @@ do
   local srcCF = GetBoatCastleEntryCF(srcModel) or CFrame.new(step.fromPos)
   cHrp.CFrame = srcCF
   cHrp.AssemblyLinearVelocity = Vector3.zero
+  cHrp.AssemblyAngularVelocity = Vector3.zero
   task.wait(0.15)
   local tpOk, tpRes = pcall(function()
    return Net:RemoteFunction("BoatCastleTeleporters"):InvokeServer("InitiateTeleport", srcModel)
   end)
   if tpOk and tpRes then
-   cHrp.CFrame = CFrame.new(destVec)
-   cHrp.AssemblyLinearVelocity = Vector3.zero
-   task.wait(0.25)
-   return true
+   if waitForPortalIslandLoad(CFrame.new(destVec), meta.destName) then
+    return true
+   end
   end
   _portalCooldown["MapTeleportC"] = os.clock() + 15
   return false
