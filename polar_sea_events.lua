@@ -373,6 +373,9 @@ local State = {
         LastGapDist = nil,
         LastThrottle = 0,
         LastMode = "Idle",
+        ProgressPos = nil,
+        ProgressAt = 0,
+        FpBuffer = {},
     },
     SpyStatusText = "Sin consultar",
     Connections = {},
@@ -1545,7 +1548,7 @@ function Hazards.DesiredHeadingVector(pos)
 end
 
 -- ==============================================================================
--- MEGA SMART BOAT NAVIGATION ENGINE (DWA Arcs + Hull Sweep + Gap + Sentinel Flight)
+-- MEGA SMART BOAT NAVIGATION ENGINE (DWA Arcs + OBB SeaFormations + SeaMap + Sentinel)
 -- ==============================================================================
 Hazards.Nav = {}
 
@@ -1578,9 +1581,51 @@ local NAV_SENTINEL_BOOSTER = {
 }
 
 local NAV_STEER_CANDIDATES = {
-    0, -0.12, 0.12, -0.25, 0.25, -0.40, 0.40,
+    0, -0.10, 0.10, -0.20, 0.20, -0.28, 0.28, -0.42, 0.42,
     -0.56, 0.56, -0.72, 0.72, -0.88, 0.88, -1.0, 1.0,
 }
+
+-- Local module helpers (zero dependency on `Intel`, which is declared later in this file)
+function Hazards.Nav.GetSeaMap()
+    return Util.SafeRequire("SeaMap", function()
+        return require(ReplicatedStorage.Modules.World.SeaMap)
+    end)
+end
+
+function Hazards.Nav.GetSeaFalls()
+    return Util.SafeRequire("SeaFalls", function()
+        return require(ReplicatedStorage.Modules.World.SeaFalls)
+    end)
+end
+
+function Hazards.Nav.GetSeaFormations()
+    return Util.SafeRequire("SeaFormations", function()
+        return require(ReplicatedStorage.Modules.World.SeaFormations)
+    end)
+end
+
+function Hazards.Nav.GetSimSteering()
+    return Util.SafeRequire("SimSteering", function()
+        return require(ReplicatedStorage.Modules.Boats.Sim.Steering)
+    end)
+end
+
+function Hazards.Nav.FmtMeters(studs)
+    local scl = Util.SafeRequire("SeaChartLogic", function()
+        return require(ReplicatedStorage.React.Components.SeaChart.Logic)
+    end)
+    if scl and type(scl.meters) == "function" then
+        local ok, txt = pcall(scl.meters, studs)
+        if ok and type(txt) == "string" and txt ~= "" then
+            return txt
+        end
+    end
+    local m = math.floor(math.max(tonumber(studs) or 0, 0) / 10)
+    if m >= 1000 then
+        return string.format("%.1fkm", m / 1000)
+    end
+    return tostring(m) .. "m"
+end
 
 function Hazards.Nav.Reset()
     local nav = State.Nav
@@ -1598,6 +1643,8 @@ function Hazards.Nav.Reset()
     nav.LastGapDist = nil
     nav.LastThrottle = 0
     nav.LastMode = "Idle"
+    nav.ProgressPos = nil
+    nav.ProgressAt = 0
 end
 
 function Hazards.Nav.GetRaycastParams(boat)
@@ -1615,7 +1662,10 @@ function Hazards.Nav.GetRaycastParams(boat)
     if boat then table.insert(excl, boat) end
     if char then table.insert(excl, char) end
     if State.WaterPad then table.insert(excl, State.WaterPad) end
-    local folderNames = { "Enemies", "SeaBeasts", "Characters", "Effects", "Boats", "Projectiles", "_WorldOrigin" }
+    local folderNames = {
+        "Enemies", "SeaBeasts", "Characters", "Effects",
+        "Boats", "Projectiles", "_WorldOrigin", "WaterWalkFloor",
+    }
     for _, fname in ipairs(folderNames) do
         local f = workspace:FindFirstChild(fname)
         if f then table.insert(excl, f) end
@@ -1626,6 +1676,41 @@ function Hazards.Nav.GetRaycastParams(boat)
     nav.RayChar = char
     nav.RayBuiltAt = now
     return params
+end
+
+-- Exact oriented rectangle (OBB) signed distance to a SeaFormations footprint.
+-- Verified live: (fp.lx, fp.lz) aligns with halfZ; (-fp.lz, fp.lx) aligns with halfX.
+function Hazards.Nav.FootprintDist(px, pz, fp)
+    local dx, dz = px - fp.x, pz - fp.z
+    local lx, lz = fp.lx, fp.lz
+    local u = math.abs(dx * lx + dz * lz) - fp.halfZ
+    local v = math.abs(dx * (-lz) + dz * lx) - fp.halfX
+    local ox = (u > 0) and u or 0
+    local oz = (v > 0) and v or 0
+    if ox > 0 or oz > 0 then
+        return math.sqrt(ox * ox + oz * oz)
+    end
+    return (u > v) and u or v
+end
+
+-- Compute normalized gradient pointing toward open ocean (+SeaMap.toShore)
+function Hazards.Nav.SampleShoreGradient(sm, px, pz)
+    if not sm or type(sm.toShore) ~= "function" then return nil, 0, 0 end
+    local ok0, d0 = pcall(sm.toShore, px, pz)
+    if not ok0 or type(d0) ~= "number" or d0 ~= d0 then return nil, 0, 0 end
+    local step = 160
+    local okE, dE = pcall(sm.toShore, px + step, pz)
+    local okW, dW = pcall(sm.toShore, px - step, pz)
+    local okS, dS = pcall(sm.toShore, px, pz + step)
+    local okN, dN = pcall(sm.toShore, px, pz - step)
+    if not (okE and okW and okS and okN) then return d0, 0, 0 end
+    local gx = (dE or d0) - (dW or d0)
+    local gz = (dS or d0) - (dN or d0)
+    local gm = math.sqrt(gx * gx + gz * gz)
+    if gm > 0.001 then
+        return d0, gx / gm, gz / gm
+    end
+    return d0, 0, 0
 end
 
 function Hazards.Nav.GetBoatProfile(boat, root, tel)
@@ -1640,9 +1725,10 @@ function Hazards.Nav.GetBoatProfile(boat, root, tel)
 
     if not cached then
         local width, height, length = 26, 26, 68
+        local centerFwd = 0
         local gotSize = false
 
-        -- 1. Live Sim modelSize / BoatModelSize attribute (fast, exact)
+        -- 1. Live Sim modelSize / BoatModelSize attribute (exact)
         local modelSize = (rawParams and typeof(rawParams.modelSize) == "Vector3") and rawParams.modelSize or nil
         if not modelSize then
             local attrSz = boat:GetAttribute("BoatModelSize")
@@ -1651,21 +1737,32 @@ function Hazards.Nav.GetBoatProfile(boat, root, tel)
         if modelSize then
             width = math.clamp(modelSize.X, 12, 130)
             height = math.clamp(modelSize.Y, 14, 260)
-            length = math.clamp(modelSize.Z, 24, 260)
+            length = math.clamp(modelSize.Z, 24, 380)
             gotSize = true
         end
 
-        -- 2. BoundingBox fallback aligned against helm RightVector / LookVector
+        -- 2. Center offset (critical on PirateGrandBrigade: Z=-91.5 -> bow is 246st ahead of helm!)
+        local cOff = (rawParams and typeof(rawParams.centerOffset) == "Vector3") and rawParams.centerOffset or nil
+        if not cOff then
+            local attrOff = boat:GetAttribute("BoatCenterOffset")
+            if typeof(attrOff) == "Vector3" then cOff = attrOff end
+        end
+        if cOff then
+            -- In Roblox local boat space, forward LookVector is -Z
+            centerFwd = math.clamp(-cOff.Z, -length * 0.45, length * 0.55)
+        end
+
+        -- 3. BoundingBox fallback aligned against helm RightVector / LookVector
         if not gotSize then
             local okBB, bbCF, bbSz = pcall(function() return boat:GetBoundingBox() end)
             if okBB and typeof(bbCF) == "CFrame" and typeof(bbSz) == "Vector3" then
                 local rDot = math.abs(bbCF.RightVector:Dot(root.CFrame.RightVector))
                 if rDot >= 0.7 then
                     width = math.clamp(bbSz.X, 12, 130)
-                    length = math.clamp(bbSz.Z, 24, 260)
+                    length = math.clamp(bbSz.Z, 24, 380)
                 else
                     width = math.clamp(bbSz.Z, 12, 130)
-                    length = math.clamp(bbSz.X, 24, 260)
+                    length = math.clamp(bbSz.X, 24, 380)
                 end
                 height = math.clamp(bbSz.Y, 14, 260)
                 gotSize = true
@@ -1673,22 +1770,27 @@ function Hazards.Nav.GetBoatProfile(boat, root, tel)
         end
 
         local heavy = (rawParams and rawParams.heavyDisplacement ~= nil) or NAV_HEAVY_NAMES[boat.Name] == true
-        local turnRadius = (rawParams and tonumber(rawParams.turnRadius))
+        local fixedTR = (rawParams and tonumber(rawParams.turnRadius) and tonumber(rawParams.turnRadius) > 0) and tonumber(rawParams.turnRadius)
             or NAV_TURN_RADIUS_OVERRIDES[boat.Name]
-            or math.max(length * 0.7, 36)
-        if heavy then
-            turnRadius = turnRadius / 0.72
-        end
+        local baseTR = fixedTR or math.max(length * 0.7, 36)
+        local effTR = heavy and (baseTR / 0.72) or baseTR
+        local bowOffset = math.clamp(centerFwd + length * 0.5, length * 0.3, length * 0.95)
+        local sternOffset = math.clamp(length * 0.5 - centerFwd, 18, length * 0.85)
 
         cached = {
             width = width,
             halfWidth = width * 0.5,
             height = height,
-            sweepHeight = math.clamp(height * 0.42, 12, 46),
+            sweepHeight = math.clamp(height * 0.32, 22, 34),
             length = length,
             halfLength = length * 0.5,
+            centerFwd = centerFwd,
+            bowOffset = bowOffset,
+            sternOffset = sternOffset,
             heavy = heavy,
-            turnRadius = turnRadius,
+            baseTurnRadius = baseTR,
+            turnRadius = effTR,
+            fixedTR = fixedTR,
             boatName = boat.Name,
         }
         nav.HullCache[boat] = cached
@@ -1702,6 +1804,24 @@ function Hazards.Nav.GetBoatProfile(boat, root, tel)
     end
     local maxSpeed = (tel and type(tel.maxSpeed) == "number" and tel.maxSpeed > 1) and tel.maxSpeed or math.max(horizSpeed, 95)
 
+    -- Compute effective turn radius using real Sim.Steering.turnRate when valid
+    local effTurnR = cached.turnRadius
+    if horizSpeed > 12 and cached.fixedTR and cached.fixedTR > 0 then
+        local steerMod = Hazards.Nav.GetSimSteering()
+        if steerMod and type(steerMod.turnRate) == "function" then
+            local simP = {
+                modelSize = Vector3.new(cached.width, cached.height, cached.length),
+                maxSpeed = maxSpeed,
+                turnRadius = cached.fixedTR,
+                handling = (rawParams and rawParams.handling) or nil,
+            }
+            local okTR, yawRate = pcall(steerMod.turnRate, simP, { radiusScale = 1, turnScale = 1 }, horizSpeed)
+            if okTR and type(yawRate) == "number" and yawRate == yawRate and yawRate > 0.08 then
+                effTurnR = math.clamp(horizSpeed / yawRate, 32, 520)
+            end
+        end
+    end
+
     local booster = nil
     if tel and tel.hasBooster then
         booster = {}
@@ -1713,8 +1833,8 @@ function Hazards.Nav.GetBoatProfile(boat, root, tel)
     end
 
     -- SPEED_DECAY = 40, REVERSE_DIVISOR = 1.4 (from verified Modules.Boats.Config)
-    local stopDist = (horizSpeed * horizSpeed) / (2 * 56) + cached.length * 0.45
-    local lookahead = math.clamp(math.max(cached.length * 2.8, horizSpeed * 2.6 + stopDist), 200, 1350)
+    local stopDist = (horizSpeed * horizSpeed) / (2 * 56) + cached.length * 0.35
+    local lookahead = math.clamp(math.max(cached.length * 2.5 + 140, horizSpeed * 2.7 + stopDist + cached.bowOffset * 0.6), 280, 1500)
 
     return {
         width = cached.width,
@@ -1723,8 +1843,11 @@ function Hazards.Nav.GetBoatProfile(boat, root, tel)
         sweepHeight = cached.sweepHeight,
         length = cached.length,
         halfLength = cached.halfLength,
+        centerFwd = cached.centerFwd,
+        bowOffset = cached.bowOffset,
+        sternOffset = cached.sternOffset,
         heavy = cached.heavy,
-        turnRadius = cached.turnRadius,
+        turnRadius = effTurnR,
         speed = horizSpeed,
         maxSpeed = maxSpeed,
         stopDist = stopDist,
@@ -1745,7 +1868,7 @@ function Hazards.Nav.SweepSegment(origin, delta, boxWidth, boxHeight, rayParams)
 
     local ok, hit = pcall(function()
         local cf = CFrame.lookAt(startPos, startPos + dir)
-        return workspace:Blockcast(cf, Vector3.new(math.max(boxWidth, 4), math.max(boxHeight, 6), 2), castVec, rayParams)
+        return workspace:Blockcast(cf, Vector3.new(math.max(boxWidth, 4), math.max(boxHeight, 8), 2), castVec, rayParams)
     end)
     if ok then
         if hit then
@@ -1759,13 +1882,12 @@ function Hazards.Nav.SweepSegment(origin, delta, boxWidth, boxHeight, rayParams)
         return nil
     end
 
-    -- Fallback: 3 parallel hull-width rays (-halfW, 0, +halfW)
+    -- Fallback: 5 parallel hull-width rays (-0.48, -0.24, 0, +0.24, +0.48)
     local cf = CFrame.lookAt(origin, origin + dir)
-    local side = cf.RightVector * (math.max(boxWidth, 4) * 0.46)
-    local offsets = { Vector3.zero, -side, side }
+    local hw = math.max(boxWidth, 4) * 0.48
     local best = nil
-    for _, off in ipairs(offsets) do
-        local r = workspace:Raycast(origin + off, delta, rayParams)
+    for _, frac in ipairs({ 0, -0.5, 0.5, -1, 1 }) do
+        local r = workspace:Raycast(origin + cf.RightVector * (hw * frac), delta, rayParams)
         if r and (not best or r.Distance < best.dist) then
             best = { dist = r.Distance, pos = r.Position, normal = r.Normal, inst = r.Instance }
         end
@@ -1776,20 +1898,34 @@ end
 function Hazards.Nav.SnapshotObstacles(boat, pos, lookahead, profile)
     local snap = {
         isles = {},
-        rocks = {},
+        footprints = {},
         twisters = {},
         vortices = {},
         waves = {},
         ships = {},
+        seaMap = nil,
+        toShore = nil,
+        shoreOutX = 0,
+        shoreOutZ = 0,
         fallsZone = "Safe",
         fallsInX = 0,
         fallsInZ = 0,
         fallsToRim = math.huge,
     }
     local px, pz = pos.X, pos.Z
-    local queryR = lookahead + profile.length + 380
+    local queryR = lookahead + profile.length + 420
 
-    -- 1. Islands (SeaChart.Isles)
+    -- 1. SeaMap shoreline gradient (critical for Tiki Outpost where SeaChart.Isles is empty!)
+    local sm = Hazards.Nav.GetSeaMap()
+    snap.seaMap = sm
+    if sm then
+        local d0, gx, gz = Hazards.Nav.SampleShoreGradient(sm, px, pz)
+        snap.toShore = d0
+        snap.shoreOutX = gx
+        snap.shoreOutZ = gz
+    end
+
+    -- 2. Islands (SeaChart.Isles)
     if Config.NavAvoidIsles then
         local islesMod = Util.SafeRequire("SeaChartIsles", function()
             return require(ReplicatedStorage.React.Components.SeaChart.Isles)
@@ -1804,36 +1940,31 @@ function Hazards.Nav.SnapshotObstacles(boat, pos, lookahead, profile)
         end
     end
 
-    -- 2. SeaFormations rock footprints (optional defensive probe)
+    -- 3. SeaFormations EXACT oriented OBB footprints (all 2,587+ rocks/giant walls, even behind fog!)
     if Config.NavAvoidRocks then
-        local sfMod = Util.SafeRequire("SeaFormations", function()
-            return require(ReplicatedStorage.Modules.World.SeaFormations)
-        end)
-        if sfMod and type(sfMod.standingNear) == "function" then
-            pcall(function()
-                local list = sfMod.standingNear(px, pz, queryR)
-                if type(list) == "table" then
-                    for _, rock in ipairs(list) do
-                        local rx = tonumber(rock.x or (rock.cf and rock.cf.Position.X) or (rock.pos and rock.pos.X))
-                        local rz = tonumber(rock.z or (rock.cf and rock.cf.Position.Z) or (rock.pos and rock.pos.Z))
-                        if rx and rz then
-                            local rad = tonumber(rock.radius)
-                            if not rad and typeof(rock.size) == "Vector3" then
-                                rad = math.max(rock.size.X, rock.size.Z) * 0.5
-                            end
-                            local topY = tonumber(rock.top or rock.height)
-                            if not topY and typeof(rock.cf) == "CFrame" and typeof(rock.size) == "Vector3" then
-                                topY = rock.cf.Position.Y + rock.size.Y * 0.5
-                            end
-                            table.insert(snap.rocks, { x = rx, z = rz, r = math.clamp(rad or 38, 12, 320), topY = topY })
+        local sfMod = Hazards.Nav.GetSeaFormations()
+        if sfMod and type(sfMod.footprintsIn) == "function" then
+            local buf = State.Nav.FpBuffer
+            table.clear(buf)
+            local okFP = pcall(sfMod.footprintsIn, px - queryR, pz - queryR, px + queryR, pz + queryR, buf)
+            if okFP then
+                for _, fp in ipairs(buf) do
+                    if type(fp) == "table" and fp.x and fp.z and fp.halfX and fp.halfZ and fp.lx and fp.lz then
+                        local cleared = false
+                        if type(sfMod.isCleared) == "function" and fp.group then
+                            local okC, isC = pcall(sfMod.isCleared, fp.group)
+                            cleared = okC and isC == true
+                        end
+                        if not cleared then
+                            table.insert(snap.footprints, fp)
                         end
                     end
                 end
-            end)
+            end
         end
     end
 
-    -- 3. Dynamic sea hazards (Twisters, Vortices, RogueWaves)
+    -- 4. Dynamic sea hazards (Twisters, Vortices, RogueWaves)
     if Config.NavAvoidWaves then
         local sw = Util.GetSeaWaves()
         local now = workspace:GetServerTimeNow()
@@ -1881,9 +2012,14 @@ function Hazards.Nav.SnapshotObstacles(boat, pos, lookahead, profile)
         end
     end
 
-    -- 4. SeaFalls world rim
+    -- 5. SeaFalls world rim (safe origin-inward vector; avoids Vector3 mismatch error in SeaFalls.inward)
     if Config.NavAvoidFalls then
-        local sf = Intel.GetSeaFalls()
+        local sf = Hazards.Nav.GetSeaFalls()
+        local dOrigin = math.sqrt(px * px + pz * pz)
+        if dOrigin > 1 then
+            snap.fallsInX = -px / dOrigin
+            snap.fallsInZ = -pz / dOrigin
+        end
         if sf then
             pcall(function()
                 if type(sf.isOver) == "function" and sf.isOver(px, pz) then
@@ -1891,30 +2027,22 @@ function Hazards.Nav.SnapshotObstacles(boat, pos, lookahead, profile)
                 elseif type(sf.isPulled) == "function" and sf.isPulled(px, pz) then
                     snap.fallsZone = "Pulled"
                 end
-                local dOrigin = math.sqrt(px * px + pz * pz)
-                if dOrigin > 1 then
-                    snap.fallsInX = -px / dOrigin
-                    snap.fallsInZ = -pz / dOrigin
-                end
-                if type(sf.inward) == "function" then
-                    local ix, iz = sf.inward(px, pz)
-                    if type(ix) == "number" and type(iz) == "number" then
-                        local m = math.sqrt(ix * ix + iz * iz)
-                        if m > 0.01 then
-                            snap.fallsInX, snap.fallsInZ = ix / m, iz / m
-                        end
+            end)
+        end
+        if sm and type(sm.toRim) == "function" then
+            pcall(function()
+                local tr = sm.toRim(px, pz)
+                if type(tr) == "number" and tr == tr then
+                    snap.fallsToRim = tr
+                    if snap.fallsZone == "Safe" and tr < 1400 then
+                        snap.fallsZone = "NearRim"
                     end
-                end
-                local sm = Intel.GetSeaMap and Intel.GetSeaMap() or nil
-                if sm and type(sm.toRim) == "function" then
-                    local tr = sm.toRim(px, pz)
-                    if type(tr) == "number" then snap.fallsToRim = tr end
                 end
             end)
         end
     end
 
-    -- 5. Other boats & NPC ships
+    -- 6. Other boats & NPC ships
     if Config.NavAvoidShips then
         local boatsFolder = workspace:FindFirstChild("Boats")
         if boatsFolder then
@@ -1924,10 +2052,10 @@ function Hazards.Nav.SnapshotObstacles(boat, pos, lookahead, profile)
                     if oPos then
                         local d = math.sqrt((oPos.X - px) * (oPos.X - px) + (oPos.Z - pz) * (oPos.Z - pz))
                         if d <= queryR then
-                            local rad = 44
+                            local rad = 46
                             local sz = other:GetAttribute("BoatModelSize")
                             if typeof(sz) == "Vector3" then
-                                rad = math.clamp(math.max(sz.X, sz.Z) * 0.52, 22, 140)
+                                rad = math.clamp(math.max(sz.X, sz.Z) * 0.52, 22, 165)
                             end
                             table.insert(snap.ships, { x = oPos.X, z = oPos.Z, r = rad })
                         end
@@ -1940,12 +2068,55 @@ function Hazards.Nav.SnapshotObstacles(boat, pos, lookahead, profile)
     return snap
 end
 
-function Hazards.Nav.ScorePointSoftCost(px, pz, snap, profile, extraMargin)
+function Hazards.Nav.ScorePointSoftCost(px, pz, snap, profile, extraMargin, startToShore)
     local cost = 0
     local hardBlock = false
     local hw = profile.halfWidth
 
-    -- Islands (tight margin so leaving Tiki Outpost dock channel stays smooth)
+    -- Exact OBB SeaFormations collision & soft cushion (oriented rock walls & arches!)
+    local minObb = math.huge
+    for _, fp in ipairs(snap.footprints) do
+        -- Fast bounding-circle reject before OBB math
+        local dx, dz = px - fp.x, pz - fp.z
+        local reach = (fp.reach or math.max(fp.halfX, fp.halfZ) * 1.42)
+        local maxCheck = reach + hw + extraMargin + 95
+        if (dx * dx + dz * dz) <= (maxCheck * maxCheck) then
+            local d = Hazards.Nav.FootprintDist(px, pz, fp)
+            if d < minObb then minObb = d end
+            if d <= (hw + math.max(extraMargin * 0.5, 6)) then
+                hardBlock = true
+                cost = cost + 6.5
+            elseif d < (hw + extraMargin + 85) then
+                cost = cost + 1.8 * (1 - d / (hw + extraMargin + 85))
+            end
+        end
+    end
+
+    -- SeaMap.toShore shoreline intelligence (guides cleanly out of Tiki Outpost & prevents beaching!)
+    if Config.NavAvoidIsles and snap.seaMap and type(snap.seaMap.toShore) == "function" then
+        local okTS, ts = pcall(snap.seaMap.toShore, px, pz)
+        if okTS and type(ts) == "number" and ts == ts then
+            if startToShore and startToShore < 260 then
+                -- Inside/leaving harbor: strongly reward heading toward open sea (+toShore)
+                if ts < startToShore - 10 then
+                    cost = cost + math.clamp((startToShore - ts) / 140, 0, 3.8)
+                elseif ts > startToShore + 30 then
+                    cost = cost - math.clamp((ts - startToShore) / 450, 0, 0.9)
+                end
+            else
+                -- Open water: avoid cutting inside shoreline cushion
+                local shoreLimit = hw + extraMargin + 24
+                if ts < shoreLimit then
+                    cost = cost + 3.2 * (1 - math.max(ts, -200) / math.max(shoreLimit, 1))
+                    if ts < -(hw * 0.6) then
+                        hardBlock = true
+                    end
+                end
+            end
+        end
+    end
+
+    -- SeaChart.Isles soft avoidance
     for _, isle in ipairs(snap.isles) do
         local dx, dz = px - isle.x, pz - isle.z
         local d = math.sqrt(dx * dx + dz * dz)
@@ -1961,27 +2132,14 @@ function Hazards.Nav.ScorePointSoftCost(px, pz, snap, profile, extraMargin)
         end
     end
 
-    -- SeaFormations footprints (catches distant/unrendered rock arches & pillars)
-    for _, rock in ipairs(snap.rocks) do
-        local dx, dz = px - rock.x, pz - rock.z
-        local d = math.sqrt(dx * dx + dz * dz)
-        local safeR = rock.r + hw + extraMargin
-        if d < safeR then
-            hardBlock = true
-            cost = cost + 5.0
-        elseif d < safeR + 75 then
-            cost = cost + 1.1 * (1 - (d - safeR) / 75)
-        end
-    end
-
     -- Twisters
     for _, tw in ipairs(snap.twisters) do
         local dx, dz = px - tw.x, pz - tw.z
         local d = math.sqrt(dx * dx + dz * dz)
-        local safeR = tw.r + hw + 110
+        local safeR = tw.r + hw + 120
         if d < safeR then
             cost = cost + 3.8 * (1 - d / safeR) + 0.8
-            if d < tw.r + hw + 25 then hardBlock = true end
+            if d < tw.r + hw + 28 then hardBlock = true end
         end
     end
 
@@ -1989,10 +2147,10 @@ function Hazards.Nav.ScorePointSoftCost(px, pz, snap, profile, extraMargin)
     for _, v in ipairs(snap.vortices) do
         local dx, dz = px - v.x, pz - v.z
         local d = math.sqrt(dx * dx + dz * dz)
-        local safeR = v.r + hw + 110
+        local safeR = v.r + hw + 120
         if d < safeR then
             cost = cost + 4.2 * (1 - d / safeR) + 0.9
-            if d < v.r + hw + 20 then hardBlock = true end
+            if d < v.r + hw + 22 then hardBlock = true end
         end
     end
 
@@ -2017,35 +2175,64 @@ function Hazards.Nav.ScorePointSoftCost(px, pz, snap, profile, extraMargin)
         end
     end
 
-    return cost, hardBlock
+    return cost, hardBlock, minObb
 end
 
-function Hazards.Nav.MeasureGapWidth(midPos, dirX, dirZ, maxProbe, rayParams)
+-- Hybrid gap-width check: fuses 3D lateral raycasts AND analytical SeaFormations OBB distances
+function Hazards.Nav.MeasureGapWidth(midPos, dirX, dirZ, maxProbe, rayParams, snap)
     local rx, rz = -dirZ, dirX
     local leftDist, rightDist = maxProbe, maxProbe
+    local hitL, hitR = false, false
+
     local rL = workspace:Raycast(midPos, Vector3.new(-rx * maxProbe, 0, -rz * maxProbe), rayParams)
-    if rL then leftDist = rL.Distance end
+    if rL then leftDist = rL.Distance; hitL = true end
     local rR = workspace:Raycast(midPos, Vector3.new(rx * maxProbe, 0, rz * maxProbe), rayParams)
-    if rR then rightDist = rR.Distance end
-    if rL or rR then
-        return leftDist + rightDist, rL ~= nil, rR ~= nil
+    if rR then rightDist = rR.Distance; hitR = true end
+
+    if snap and snap.footprints and #snap.footprints > 0 then
+        local px, pz = midPos.X, midPos.Z
+        for _, stepD in ipairs({ 30, 65, 105, 150, 200, 260 }) do
+            if stepD > maxProbe then break end
+            if not hitL or stepD < leftDist then
+                local lx, lz = px - rx * stepD, pz - rz * stepD
+                for _, fp in ipairs(snap.footprints) do
+                    if Hazards.Nav.FootprintDist(lx, lz, fp) <= 0 then
+                        leftDist = math.min(leftDist, stepD); hitL = true; break
+                    end
+                end
+            end
+            if not hitR or stepD < rightDist then
+                local rpx, rpz = px + rx * stepD, pz + rz * stepD
+                for _, fp in ipairs(snap.footprints) do
+                    if Hazards.Nav.FootprintDist(rpx, rpz, fp) <= 0 then
+                        rightDist = math.min(rightDist, stepD); hitR = true; break
+                    end
+                end
+            end
+        end
+    end
+
+    if hitL or hitR then
+        return leftDist + rightDist, hitL, hitR
     end
     return nil, false, false
 end
 
 function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, profile, snap, rayParams, boxWidth, extraMargin, seaLevel, currentLift)
     local lookahead = profile.lookahead
-    local segs = (lookahead >= 600) and 5 or 4
+    local segs = (lookahead >= 650) and 5 or 4
     local segLen = lookahead / segs
-    -- Effective curvature scaled by turning radius; gentle steer inside STEADY_HELM stays wide
     local turnR = math.max(profile.turnRadius, 36)
     local kappa = (steerCmd * 0.92) / turnR
     local dTheta = math.clamp(kappa * segLen, -0.58, 0.58)
     local cosT, sinT = math.cos(dTheta), math.sin(dTheta)
 
-    local cx, cz = startPos.X, startPos.Z
+    -- Anchor hull sweep using bowOffset so giant ships (PirateGrandBrigade) never underestimate bow reach!
+    local bowShift = math.max(profile.centerFwd or 0, 0) * 0.55
+    local cx = startPos.X + lx * bowShift
+    local cz = startPos.Z + lz * bowShift
     local fx, fz = lx, lz
-    local sweepY = math.max(seaLevel + 7 + math.max(currentLift * 0.85, 0), startPos.Y - 4)
+    local sweepY = math.max(seaLevel + 10 + math.max(currentLift * 0.85, 0), seaLevel + 8)
     local traveled = 0
     local freeDist = lookahead
     local hazCost = 0
@@ -2053,7 +2240,6 @@ function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, p
     local minGap = nil
 
     for i = 1, segs do
-        -- Rotate forward heading around +Y (positive steer -> toward +RightVector = (-fz, fx))
         local rx, rz = -fz, fx
         local nfx = fx * cosT + rx * sinT
         local nfz = fz * cosT + rz * sinT
@@ -2074,21 +2260,20 @@ function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, p
             end
         end
 
-        local sCost, hardBlock = Hazards.Nav.ScorePointSoftCost(nx, nz, snap, profile, extraMargin)
+        local sCost, hardBlock = Hazards.Nav.ScorePointSoftCost(nx, nz, snap, profile, extraMargin, snap.toShore)
         hazCost = hazCost + sCost
         if hardBlock then
             freeDist = traveled + segLen * 0.45
             break
         end
 
-        -- Check lateral gap width on the first two segments to detect rock corridors
+        -- Check hybrid gap width (3D rays + exact SeaFormations OBBs) between rock walls
         if i <= 2 and Config.NavAvoidRocks and minGap == nil then
             local mid = Vector3.new((cx + nx) * 0.5, sweepY, (cz + nz) * 0.5)
-            local gapW, hitL, hitR = Hazards.Nav.MeasureGapWidth(mid, nfx, nfz, profile.width * 2.2 + 70, rayParams)
+            local gapW, hitL, hitR = Hazards.Nav.MeasureGapWidth(mid, nfx, nfz, profile.width * 2.2 + 85, rayParams, snap)
             if gapW and hitL and hitR then
                 minGap = gapW
                 if gapW < (profile.width + math.max(extraMargin, 8)) then
-                    -- Corridor too narrow for hull!
                     freeDist = traveled + segLen * 0.35
                     hazCost = hazCost + 6.0
                     break
@@ -2101,13 +2286,10 @@ function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, p
         traveled = traveled + segLen
     end
 
-    -- Progress alignment toward desired heading at the end of the simulated arc
     local avgX, avgZ = (fx + lx) * 0.5, (fz + lz) * 0.5
     local am = math.sqrt(avgX * avgX + avgZ * avgZ)
     if am > 0.001 then avgX, avgZ = avgX / am, avgZ / am end
-    local alignFinal = fx * targetX + fz * targetZ
-    local alignAvg = avgX * targetX + avgZ * targetZ
-    local align = alignFinal * 0.65 + alignAvg * 0.35
+    local align = (fx * targetX + fz * targetZ) * 0.65 + (avgX * targetX + avgZ * targetZ) * 0.35
 
     local freeRatio = math.clamp(freeDist / lookahead, 0, 1)
     local smoothPenalty = math.abs(steerCmd - State.Nav.LastSteer) * 0.28
@@ -2115,11 +2297,11 @@ function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, p
     local commitBonus = 0
     if os.clock() < State.Nav.CommitUntil and State.Nav.CommitSide ~= 0 then
         if (steerCmd * State.Nav.CommitSide) > 0.1 then
-            commitBonus = 0.25
+            commitBonus = 0.26
         end
     end
 
-    local score = (freeRatio * 3.8) + (align * 2.1) - (hazCost * 0.62) - smoothPenalty + cruiseBonus + commitBonus
+    local score = (freeRatio * 3.9) + (align * 2.15) - (hazCost * 0.62) - smoothPenalty + cruiseBonus + commitBonus
     return {
         steer = steerCmd,
         score = score,
@@ -2152,11 +2334,10 @@ function Hazards.Nav.EvaluateFlightDodge(pos, dirX, dirZ, profile, tel, seaLevel
     local lift = tel.lift or 0
     local fuel = tel.fuel or 0
     local cd = tel.boostCooldown or 0
-    local keelClear = 20
-    local checkDist = math.clamp(profile.speed * 2.8 + profile.length, 260, 950)
+    local keelClear = 22
+    local checkDist = math.clamp(profile.speed * 2.8 + profile.bowOffset + 80, 280, 1000)
 
-    -- Check forward waterline collision along target heading
-    local sweepY = seaLevel + 9 + math.max(lift * 0.85, 0)
+    local sweepY = seaLevel + 10 + math.max(lift * 0.85, 0)
     local fwdHit = Hazards.Nav.SweepSegment(
         Vector3.new(pos.X, sweepY, pos.Z),
         Vector3.new(dirX * checkDist, 0, dirZ * checkDist),
@@ -2165,7 +2346,22 @@ function Hazards.Nav.EvaluateFlightDodge(pos, dirX, dirZ, profile, tel, seaLevel
         rayParams
     )
 
-    -- Also check RogueWave crest right ahead if NavAvoidWaves
+    -- Also check analytical SeaFormations OBB rocks along direct path (before 3D mesh renders)
+    local fpHitDist = nil
+    if not fwdHit and snap.footprints and #snap.footprints > 0 then
+        for d = 40, checkDist, 45 do
+            local sx, sz = pos.X + dirX * d, pos.Z + dirZ * d
+            for _, fp in ipairs(snap.footprints) do
+                if Hazards.Nav.FootprintDist(sx, sz, fp) <= (profile.halfWidth + 12) then
+                    fpHitDist = d
+                    break
+                end
+            end
+            if fpHitDist then break end
+        end
+    end
+
+    -- RogueWave crest right ahead
     local waveTopY, waveDist = nil, nil
     if Config.NavAvoidWaves then
         for _, w in ipairs(snap.waves) do
@@ -2182,28 +2378,29 @@ function Hazards.Nav.EvaluateFlightDodge(pos, dirX, dirZ, profile, tel, seaLevel
         end
     end
 
-    -- If currently executing a climb-over, check if obstacle beneath/ahead is cleared
+    -- Active climb-over state: hold until keel + ahead water are confirmed clear
     if nav.FlightActive then
         local underClear = true
-        for _, distAhead in ipairs({ 0, math.min(profile.length * 0.6, 55), math.min(profile.length * 1.3, 120) }) do
-            local sampleX = pos.X + dirX * distAhead
-            local sampleZ = pos.Z + dirZ * distAhead
+        for _, distAhead in ipairs({ 0, math.min(profile.bowOffset * 0.5, 65), math.min(profile.bowOffset, 130) }) do
+            local sx, sz = pos.X + dirX * distAhead, pos.Z + dirZ * distAhead
             local downR = workspace:Raycast(
-                Vector3.new(sampleX, seaLevel + ceiling + 30, sampleZ),
-                Vector3.new(0, -(ceiling + 60), 0),
+                Vector3.new(sx, seaLevel + ceiling + 35, sz),
+                Vector3.new(0, -(ceiling + 70), 0),
                 rayParams
             )
             if downR and downR.Position.Y > (seaLevel + 8) then
                 underClear = false
-                if (downR.Position.Y - seaLevel + keelClear) > nav.FlightTargetLift then
-                    nav.FlightTargetLift = math.min(ceiling, downR.Position.Y - seaLevel + keelClear)
+                local need = math.min(ceiling, downR.Position.Y - seaLevel + keelClear)
+                if need > nav.FlightTargetLift then nav.FlightTargetLift = need end
+            end
+            for _, fp in ipairs(snap.footprints) do
+                if Hazards.Nav.FootprintDist(sx, sz, fp) <= (profile.halfWidth + 12) then
+                    underClear = false
+                    break
                 end
             end
         end
-
-        if fwdHit then
-            underClear = false
-        end
+        if fwdHit then underClear = false end
 
         if underClear and not waveTopY then
             nav.FlightClearTicks = nav.FlightClearTicks + 1
@@ -2230,23 +2427,27 @@ function Hazards.Nav.EvaluateFlightDodge(pos, dirX, dirZ, profile, tel, seaLevel
         return res
     end
 
-    -- Measure new obstacle top height
-    local obsDist = fwdHit and fwdHit.dist or waveDist
+    local obsDist = (fwdHit and fwdHit.dist) or fpHitDist or waveDist
     if not obsDist then return res end
+
+    -- Avoid blindly jumping inside harbor (e.g. Tiki Outpost walls/roofs)
+    if snap.toShore and snap.toShore < -80 and not waveDist then
+        res.suppressBoost = true
+        res.reason = "Costa/muelle (giro)"
+        return res
+    end
 
     local maxTopY = waveTopY
     local plateauBlocked = false
     if fwdHit then
         local hitX, hitZ = fwdHit.pos.X, fwdHit.pos.Z
-        local hitSamples = 0
         local blockedSamples = 0
-        for _, push in ipairs({ 6, math.min(profile.length * 0.65, 65), math.min(profile.length * 1.4, 130) }) do
+        for _, push in ipairs({ 6, math.min(profile.length * 0.55, 65), math.min(profile.length * 1.15, 130) }) do
             local downR = workspace:Raycast(
                 Vector3.new(hitX + dirX * push, seaLevel + ceiling + 35, hitZ + dirZ * push),
                 Vector3.new(0, -(ceiling + 70), 0),
                 rayParams
             )
-            hitSamples = hitSamples + 1
             if downR then
                 if not maxTopY or downR.Position.Y > maxTopY then
                     maxTopY = downR.Position.Y
@@ -2256,13 +2457,15 @@ function Hazards.Nav.EvaluateFlightDodge(pos, dirX, dirZ, profile, tel, seaLevel
                 end
             end
         end
-        if blockedSamples >= 2 then
-            plateauBlocked = true
-        end
+        if blockedSamples >= 2 then plateauBlocked = true end
+    elseif fpHitDist then
+        -- Unrendered SeaFormations rock: steer laterally by default instead of guessing blind height
+        res.suppressBoost = true
+        res.reason = "Roca radar (rodeo)"
+        return res
     end
 
     if not maxTopY or plateauBlocked then
-        -- Giant impassable wall / mountain taller than Sentinel ceiling! Suppress boost & steer around.
         res.suppressBoost = true
         res.reason = "Muro alto (rodeo)"
         return res
@@ -2283,7 +2486,6 @@ function Hazards.Nav.EvaluateFlightDodge(pos, dirX, dirZ, profile, tel, seaLevel
         res.flightTargetLift = reqLift
         res.reason = string.format("Saltar %.0fst", reqLift)
     else
-        -- Cannot clear in time / low fuel -> never ram head-first while boosting
         res.suppressBoost = true
         res.reason = "Sin alcance vuelo"
     end
@@ -2298,22 +2500,55 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
     local rayParams = Hazards.Nav.GetRaycastParams(boat)
     local extraMargin = math.clamp(tonumber(Config.NavMargin) or 24, 6, 90)
     local currentLift = (tel and tonumber(tel.lift)) or math.max(pos.Y - seaLevel, 0)
+    local now = os.clock()
 
     local look = root.CFrame.LookVector
     local lx, lz = look.X, look.Z
     local lmag = math.sqrt(lx * lx + lz * lz)
     if lmag > 0.001 then lx, lz = lx / lmag, lz / lmag else lx, lz = 0, -1 end
 
-    -- Normalize desired target heading and inject SeaFalls inward override when near abyss rim
     local snap = Hazards.Nav.SnapshotObstacles(boat, pos, profile.lookahead, profile)
+    local exitingHarbor = false
+
+    -- SeaFalls rim override
     if snap.fallsZone ~= "Safe" then
-        targetX = targetX * 0.15 + snap.fallsInX * 2.2
-        targetZ = targetZ * 0.15 + snap.fallsInZ * 2.2
+        targetX = targetX * 0.12 + snap.fallsInX * 2.4
+        targetZ = targetZ * 0.12 + snap.fallsInZ * 2.4
+    -- Harbor-exit gradient (critical for escaping Tiki Outpost cleanly!)
+    elseif Config.NavAvoidIsles and snap.toShore and snap.toShore < 180 and (snap.shoreOutX ~= 0 or snap.shoreOutZ ~= 0) then
+        local blend = math.clamp((180 - snap.toShore) / 260, 0.35, 1.0)
+        targetX = targetX * (1 - blend * 0.72) + snap.shoreOutX * (blend * 1.35)
+        targetZ = targetZ * (1 - blend * 0.72) + snap.shoreOutZ * (blend * 1.35)
+        exitingHarbor = true
     end
+
     local tm = math.sqrt(targetX * targetX + targetZ * targetZ)
     if tm > 0.001 then targetX, targetZ = targetX / tm, targetZ / tm else targetX, targetZ = lx, lz end
 
-    -- If AvoidHazards disabled, do simple smooth direct steer
+    -- Real-time stuck detector (only triggers while actually commanding forward throttle)
+    if nav.LastThrottle > 0.35 then
+        if not nav.ProgressPos or nav.ProgressAt == 0 then
+            nav.ProgressPos = pos
+            nav.ProgressAt = now
+        elseif (now - nav.ProgressAt) >= 2.2 then
+            local moved = math.sqrt((pos.X - nav.ProgressPos.X)^2 + (pos.Z - nav.ProgressPos.Z)^2)
+            nav.ProgressPos = pos
+            nav.ProgressAt = now
+            if moved < 12 and Config.NavAutoReverse then
+                local rL = workspace:Raycast(Vector3.new(pos.X, seaLevel + 10, pos.Z), Vector3.new(lz * 220, 0, -lx * 220), rayParams)
+                local rR = workspace:Raycast(Vector3.new(pos.X, seaLevel + 10, pos.Z), Vector3.new(-lz * 220, 0, lx * 220), rayParams)
+                local dL = rL and rL.Distance or 220
+                local dR = rR and rR.Distance or 220
+                nav.ReverseSteer = (dL >= dR) and 1 or -1
+                nav.ReverseUntil = now + 1.65
+            end
+        end
+    else
+        nav.ProgressPos = pos
+        nav.ProgressAt = now
+    end
+
+    -- Direct mode when AvoidHazards toggle is off
     if not Config.AvoidHazards then
         local rx, rz = -lz, lx
         local sideDot = targetX * rx + targetZ * rz
@@ -2340,7 +2575,7 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         }
     end
 
-    -- Check Sentinel flight-over dodge FIRST along direct desired heading
+    -- Sentinel flight-over check along desired heading
     local flight = Hazards.Nav.EvaluateFlightDodge(pos, targetX, targetZ, profile, tel, seaLevel, rayParams, snap)
     if flight.flightBoost and nav.FlightActive then
         local rx, rz = -lz, lx
@@ -2375,8 +2610,8 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         end
     end
 
-    -- Pass 2 (tight channel pass): if no comfortable arc clears stopping distance, test tight hull + 6st (Tiki exits / narrow rock gaps!)
-    local minSafe = profile.stopDist + profile.length * 0.55
+    -- Pass 2: tight channel pass (beam + 6st) for narrow rock gaps & Tiki exits
+    local minSafe = profile.stopDist + profile.length * 0.45
     local tightMode = false
     if best.freeDist < minSafe then
         local tightBest = nil
@@ -2387,25 +2622,22 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
                 tightBest = ev
             end
         end
-        if tightBest and tightBest.freeDist > best.freeDist + 12 then
+        if tightBest and tightBest.freeDist > best.freeDist + 14 then
             best = tightBest
             tightMode = true
         end
     end
 
-    -- Reverse / Pivot recovery if all arcs are blocked inside braking distance
-    local now = os.clock()
-    if Config.NavAutoReverse and (best.freeDist < (profile.stopDist + profile.length * 0.35) or now < nav.ReverseUntil) then
+    -- Reverse / Pivot recovery (blocked arcs OR live stuck escape)
+    if Config.NavAutoReverse and (best.freeDist < (profile.stopDist + profile.length * 0.25) or now < nav.ReverseUntil) then
         if now >= nav.ReverseUntil then
-            -- Measure left vs right open space to swing bow toward wider water
-            local rL = workspace:Raycast(Vector3.new(pos.X, seaLevel + 8, pos.Z), Vector3.new(lz * 180, 0, -lx * 180), rayParams)
-            local rR = workspace:Raycast(Vector3.new(pos.X, seaLevel + 8, pos.Z), Vector3.new(-lz * 180, 0, lx * 180), rayParams)
-            local dL = rL and rL.Distance or 180
-            local dR = rR and rR.Distance or 180
-            -- While reversing, turning wheel RIGHT swings bow LEFT; turn toward open side
+            local rL = workspace:Raycast(Vector3.new(pos.X, seaLevel + 10, pos.Z), Vector3.new(lz * 200, 0, -lx * 200), rayParams)
+            local rR = workspace:Raycast(Vector3.new(pos.X, seaLevel + 10, pos.Z), Vector3.new(-lz * 200, 0, lx * 200), rayParams)
+            local dL = rL and rL.Distance or 200
+            local dR = rR and rR.Distance or 200
             nav.ReverseSteer = (dL >= dR) and 1 or -1
-            nav.ReverseUntil = now + 1.1
-        elseif best.freeDist > (profile.stopDist + profile.length * 0.95) then
+            nav.ReverseUntil = now + 1.15
+        elseif best.freeDist > (profile.stopDist + profile.length * 0.90) then
             nav.ReverseUntil = 0
         end
         if now < nav.ReverseUntil then
@@ -2429,7 +2661,6 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         end
     end
 
-    -- Update hysteresis commitment side when dodging strongly
     local steer = math.clamp(best.steer, -1, 1)
     if math.abs(steer) >= 0.38 and best.freeRatio < 0.99 then
         local side = (steer > 0) and 1 or -1
@@ -2441,10 +2672,10 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         nav.CommitSide = 0
     end
 
-    -- Dynamic throttle modulation (slow down slightly for tight channels/sharp turns so turning radius shrinks!)
+    -- Dynamic throttle modulation
     local throttle = 1.0
-    if best.freeDist < profile.lookahead * 0.42 then
-        throttle = math.clamp(best.freeDist / math.max(profile.lookahead * 0.42, 1), 0.38, 0.85)
+    if best.freeDist < profile.lookahead * 0.40 then
+        throttle = math.clamp(best.freeDist / math.max(profile.lookahead * 0.40, 1), 0.40, 0.85)
     elseif math.abs(steer) >= 0.72 then
         throttle = 0.62
     elseif math.abs(steer) >= 0.48 then
@@ -2454,22 +2685,23 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         throttle = math.min(throttle, 0.68)
     end
 
-    -- Suppress boost during hard turns or imminent un-clearable walls
-    local suppressBoost = flight.suppressBoost or (math.abs(steer) >= 0.56) or (best.freeDist < profile.stopDist + profile.length * 0.8)
-    local openStraight = (best.freeRatio >= 0.95 and math.abs(steer) <= 0.28 and best.hazCost < 0.1)
+    local suppressBoost = flight.suppressBoost or (math.abs(steer) >= 0.56) or (best.freeDist < profile.stopDist + profile.length * 0.7)
+    local openStraight = (best.freeRatio >= 0.95 and math.abs(steer) <= 0.28 and best.hazCost < 0.1 and not exitingHarbor)
 
     local status = "Libre"
     if snap.fallsZone ~= "Safe" then
         status = "SeaFalls!"
     elseif tightMode then
         status = "Canal estrecho"
+    elseif exitingHarbor then
+        status = "Saliendo costa"
     elseif math.abs(steer) >= 0.35 and (best.hazCost > 0.2 or best.freeRatio < 0.95) then
         status = (steer > 0) and "Esquiva Der" or "Esquiva Izq"
     elseif openStraight and Config.CruiseSmoothSteer then
         status = "Cruise OK"
     end
     if best.gap then
-        status = string.format("%s (Gap %s)", status, Intel.FmtMeters(best.gap))
+        status = string.format("%s (Gap %s)", status, Hazards.Nav.FmtMeters(best.gap))
     end
 
     nav.LastSteer = steer
