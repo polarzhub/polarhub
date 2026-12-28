@@ -2083,6 +2083,8 @@ function Hazards.Nav.GetBoatProfile(boat, root, tel)
             baseTurnRadius = baseTR,
             turnRadius = effTR,
             fixedTR = fixedTR,
+            torque = (rawParams and tonumber(rawParams.torque)) or 40,
+            handling = (rawParams and rawParams.handling) or nil,
             boatName = boat.Name,
         }
         nav.HullCache[boat] = cached
@@ -2569,7 +2571,7 @@ function Hazards.Nav.SnapshotObstacles(boat, pos, lookahead, profile)
         end
     end
 
-    -- 4. Dynamic sea hazards (Twisters, Vortices, RogueWaves)
+    -- 4. Dynamic sea hazards (Twisters, Vortices, RogueWaves) — keep .ref for Velocity Obstacles!
     if Config.NavAvoidWaves then
         local sw = Util.GetSeaWaves()
         local now = workspace:GetServerTimeNow()
@@ -2580,7 +2582,7 @@ function Hazards.Nav.SnapshotObstacles(boat, pos, lookahead, profile)
                         if sw.Twisters.isActive(tw, now) then
                             local tx, tz = sw.Twisters.position(tw, now)
                             if tx and tz then
-                                table.insert(snap.twisters, { x = tx, z = tz, r = (tw.radius or 140) })
+                                table.insert(snap.twisters, { x = tx, z = tz, r = (tw.radius or 140), ref = tw })
                             end
                         end
                     end
@@ -2608,6 +2610,7 @@ function Hazards.Nav.SnapshotObstacles(boat, pos, lookahead, profile)
                                     dirZ = w.dirZ or 1,
                                     halfLen = (w.length or 900) * 0.55,
                                     height = tonumber(w.height) or 45,
+                                    ref = w,
                                 })
                             end
                         end
@@ -2647,10 +2650,11 @@ function Hazards.Nav.SnapshotObstacles(boat, pos, lookahead, profile)
         end
     end
 
-    -- 6. Other boats & NPC ships
+    -- 6. Other boats & NPC ships (with live velocity for Velocity Obstacles!)
     if Config.NavAvoidShips then
         local boatsFolder = workspace:FindFirstChild("Boats")
         if boatsFolder then
+            local bcOther = Boat.GetBoatController()
             for _, other in ipairs(boatsFolder:GetChildren()) do
                 if other ~= boat and other:IsA("Model") then
                     local oPos = Util.GetModelPivotPos(other)
@@ -2662,7 +2666,12 @@ function Hazards.Nav.SnapshotObstacles(boat, pos, lookahead, profile)
                             if typeof(sz) == "Vector3" then
                                 rad = math.clamp(math.max(sz.X, sz.Z) * 0.52, 22, 165)
                             end
-                            table.insert(snap.ships, { x = oPos.X, z = oPos.Z, r = rad })
+                            local vx, vz = 0, 0
+                            if bcOther and type(bcOther.getVelocity) == "function" then
+                                local okV, bv = pcall(bcOther.getVelocity, other)
+                                if okV and typeof(bv) == "Vector3" then vx, vz = bv.X, bv.Z end
+                            end
+                            table.insert(snap.ships, { x = oPos.X, z = oPos.Z, r = rad, vx = vx, vz = vz })
                         end
                     end
                 end
@@ -2863,19 +2872,79 @@ function Hazards.Nav.MeasureGapWidth(midPos, dirX, dirZ, maxProbe, rayParams, sn
     return nil, false, false
 end
 
-function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, profile, snap, rayParams, boxWidth, extraMargin, seaLevel, currentLift, openBiasSide, maxLookOverride)
+-- Stanley + PD Path-Tracking Controller (uses cross-track error + heading + liveYawRate!)
+function Hazards.Nav.ComputeStanleySteer(pos, lx, lz, route, targetX, targetZ, profile, liveYawRate, hasFixedTR)
+    local speed = math.max(profile.speed or 100, 48)
+    local rx, rz = -lz, lx
+    local pSide = targetX * rx + targetZ * rz
+    local pFwd = targetX * lx + targetZ * lz
+    local headErr = math.atan2(pSide, pFwd)
+
+    local crossErr = 0
+    if route and #route >= 2 then
+        local bestDist, bestSign = math.huge, 0
+        local px, pz = pos.X, pos.Z
+        for i = 2, math.min(#route, 4) do
+            local a, b = route[i - 1], route[i]
+            local vx, vz = b.x - a.x, b.z - a.z
+            local l2 = vx * vx + vz * vz
+            if l2 > 4 then
+                local t = math.clamp(((px - a.x) * vx + (pz - a.z) * vz) / l2, 0, 1)
+                local qx, qz = a.x + vx * t, a.z + vz * t
+                local d = math.sqrt((qx - px)^2 + (qz - pz)^2)
+                if d < bestDist then
+                    bestDist = d
+                    bestSign = (qx - px) * rx + (qz - pz) * rz
+                end
+            end
+        end
+        if bestDist < 260 then
+            crossErr = (bestSign >= 0) and bestDist or -bestDist
+        end
+    end
+
+    -- Nonlinear Stanley cross-track term + PD derivative damping against live sailing.steer
+    local ctAng = math.atan2(0.018 * crossErr, speed)
+    local wantAng = math.clamp(headErr + ctAng, -math.rad(78), math.rad(78))
+    local maxTR = (profile.fixedTR and profile.fixedTR > 0)
+        and (speed / profile.fixedTR)
+        or (math.rad(40 + (profile.torque or 40)) * (speed / 80))
+    if profile.heavy then maxTR = maxTR * 0.72 end
+    maxTR = math.max(maxTR, 0.14)
+
+    -- In Sim.step, yaw = yaw - steer * ..., so positive right-turn angle corresponds to +wantYawRate
+    local wantYawRate = math.clamp(wantAng * 1.48 - (liveYawRate or 0) * 0.34, -maxTR, maxTR)
+    local rawSteer = math.clamp(wantYawRate / maxTR, -1, 1)
+    return Hazards.Nav.QuantizeSteerInput(rawSteer, liveYawRate, hasFixedTR), crossErr
+end
+
+function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, profile, snap, rayParams, boxWidth, extraMargin, seaLevel, currentLift, openBiasSide, maxLookOverride, liveYawRate)
     local lookahead = maxLookOverride or profile.lookahead
-    -- Keep harbor sweeps nimble while open-sea lookahead reaches up to 2,600st
+    -- Keep harbor sweeps nimble while open-sea lookahead reaches up to 2,800st
     if not maxLookOverride and snap.toShore and snap.toShore < 320 then
         lookahead = math.min(lookahead, 680)
     end
     local segs = (lookahead >= 1100) and 6 or ((lookahead >= 520) and 5 or 3)
     local segLen = lookahead / segs
-    local turnR = math.max(profile.turnRadius, 36)
-    local kappa = (steerCmd * 0.92) / turnR
-    local baseDTheta = math.clamp(kappa * segLen, -0.52, 0.52)
+    local simSpd = math.max(profile.speed or 110, 42)
+    local dtSeg = math.clamp(segLen / simSpd, 0.25, 2.6)
 
-    -- Anchor hull sweep using bowOffset so giant ships (PirateGrandBrigade) never underestimate bow reach
+    -- Real Blox Fruits Sim.Steering constants (verified from Modules.Boats.Config & Sim.Steering!)
+    local turnR = math.max(profile.turnRadius, 36)
+    local lenShare = math.min(turnR / math.max(profile.modelLength * 0.7, 1), 1)
+    local helmResp = profile.heavy and 0.34 or 1.0
+    local trScale = profile.heavy and 0.72 or 1.0
+    local maxYawR = (profile.fixedTR and profile.fixedTR > 0)
+        and ((simSpd / profile.fixedTR) * lenShare * trScale)
+        or (math.rad(40 + (profile.torque or 40)) * (simSpd / 80) * lenShare * trScale)
+    local simYawRate = tonumber(liveYawRate) or 0
+
+    -- Real ocean wind & drift (Boats.World.drift/wind: serverNow * 30 matches a3 * Config.DT!)
+    local bw = Util.SafeRequire("BoatsWorld", function() return require(ReplicatedStorage.Modules.Boats.World) end)
+    local serverNow = workspace:GetServerTimeNow()
+    local sw = Util.GetSeaWaves()
+
+    -- Anchor hull sweep using bowOffset so giant ships never underestimate bow reach
     local bowShift = math.max(profile.centerFwd or 0, 0) * 0.55
     local cx = startPos.X + lx * bowShift
     local cz = startPos.Z + lz * bowShift
@@ -2885,28 +2954,49 @@ function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, p
     local freeDist = lookahead
     local hazCost = 0
     local hitInfo = nil
-    -- Cap total simulated turn so long lookaheads don't simulate a fake 200-deg U-turn back into passed rocks!
-    -- Instead: turn smoothly until aligned with target (or max 82 deg), then sail STRAIGHT down the heading!
     local remTurn = math.rad(82)
 
     for i = 1, segs do
         local rx, rz = -fz, fx
-        local segTheta = baseDTheta
+        -- Exact Sim.Steering yaw-rate integrator (honors INPUT_THRESHOLD = 0.50!)
+        if profile.fixedTR and profile.fixedTR > 0 then
+            local targetYR = (math.abs(steerCmd) < 0.05) and 0 or (maxYawR * math.clamp(steerCmd, -1, 1))
+            local tau = (math.abs(targetYR) < math.abs(simYawRate)) and 0.25 or 0.35
+            local maxStep = (maxYawR * lenShare / tau) * helmResp * dtSeg
+            simYawRate = simYawRate + math.clamp(targetYR - simYawRate, -maxStep, maxStep)
+        else
+            if math.abs(steerCmd) >= 0.50 then
+                simYawRate = math.clamp(simYawRate + 0.6375 * helmResp * dtSeg * simSpd * lenShare * lenShare * steerCmd, -maxYawR, maxYawR)
+            else
+                local decay = helmResp * (simSpd / 20) * lenShare * lenShare * dtSeg
+                simYawRate = (simYawRate < 0) and math.min(0, simYawRate + decay) or math.max(0, simYawRate - decay)
+            end
+        end
+        local segTheta = math.clamp(simYawRate * dtSeg, -0.52, 0.52)
         if math.abs(segTheta) > 0.001 then
             local wantSide = targetX * rx + targetZ * rz
             local wantFwd = targetX * fx + targetZ * fz
-            -- If turning toward target and almost aligned, straighten out onto target!
             if (segTheta * wantSide) > 0 and wantFwd > 0.94 then
                 local remAng = math.atan2(wantSide, wantFwd)
-                if math.abs(remAng) < math.abs(segTheta) then
-                    segTheta = remAng
-                end
+                if math.abs(remAng) < math.abs(segTheta) then segTheta = remAng end
             end
             if math.abs(segTheta) > remTurn then
                 segTheta = (segTheta >= 0) and remTurn or -remTurn
             end
             remTurn = math.max(remTurn - math.abs(segTheta), 0)
         end
+
+        -- Sample current drift & wind displacement at predicted arrival time
+        local arrivalT = (traveled + segLen * 0.5) / simSpd
+        local driftX, driftZ = 0, 0
+        if bw and type(bw.drift) == "function" then
+            local okDr, dx, dz = pcall(bw.drift, cx, cz, (serverNow + arrivalT) * 30)
+            if okDr and type(dx) == "number" and type(dz) == "number" then
+                driftX = math.clamp(dx, -65, 65)
+                driftZ = math.clamp(dz, -65, 65)
+            end
+        end
+
         local halfCos, halfSin = math.cos(segTheta * 0.5), math.sin(segTheta * 0.5)
         local cosT, sinT = math.cos(segTheta), math.sin(segTheta)
         local mx = fx * halfCos + rx * halfSin
@@ -2915,8 +3005,8 @@ function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, p
         local nfz = fz * cosT + rz * sinT
         local mag = math.sqrt(nfx * nfx + nfz * nfz)
         if mag > 0.001 then nfx, nfz = nfx / mag, nfz / mag end
-        local nx = cx + mx * segLen
-        local nz = cz + mz * segLen
+        local nx = cx + mx * segLen + driftX * dtSeg * 0.5
+        local nz = cz + mz * segLen + driftZ * dtSeg * 0.5
 
         if Config.NavAvoidRocks then
             local o3 = Vector3.new(cx, sweepY, cz)
@@ -2930,7 +3020,23 @@ function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, p
             end
         end
 
-        -- Check shoreline/OBB/hazards on every segment, with toShore only on key checkpoints for speed
+        -- Velocity Obstacles penalty for moving Twisters & RogueWaves at predicted arrivalT
+        if Config.NavAvoidWaves and sw and arrivalT > 0.15 then
+            for _, tw in ipairs(snap.twisters or {}) do
+                if tw.ref and sw.Twisters and type(sw.Twisters.position) == "function" then
+                    local okP, px, pz = pcall(sw.Twisters.position, tw.ref, serverNow + arrivalT)
+                    if okP and px and pz then
+                        local d = math.sqrt((nx - px)^2 + (nz - pz)^2)
+                        if d < tw.r + profile.halfWidth + 26 then
+                            freeDist = traveled + segLen * 0.45
+                            hazCost = hazCost + 6.2
+                            break
+                        end
+                    end
+                end
+            end
+        end
+
         local checkShore = (i == 1 or i == 2 or i == segs)
         local sCost, hardBlock = Hazards.Nav.ScorePointSoftCost(nx, nz, snap, profile, extraMargin, checkShore and snap.toShore or nil)
         hazCost = hazCost + sCost
@@ -3298,7 +3404,7 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
     -- Open-sea A* tactical routing (fuses SeaFormations + Layout.reefsIn + Danger + Waypoint!)
     local routeDriven = false
     if Config.Map3DUseAStar and (not exitingHarbor or (m3d and m3d.State and m3d.State.Waypoint)) and snap.fallsZone == "Safe" and m3d and type(m3d.PlanRoute) == "function" then
-        local okR, rx, rz = pcall(m3d.PlanRoute, pos, targetX, targetZ, profile, snap, extraMargin, { includeCam = Config.Map3DCamScan, speed = profile.speed })
+        local okR, rx, rz = pcall(m3d.PlanRoute, pos, targetX, targetZ, profile, snap, extraMargin, { includeCam = Config.Map3DCamScan, speed = profile.speed, lx = lx, lz = lz })
         if okR and rx and rz then
             targetX, targetZ = rx, rz
             routeDriven = true
@@ -3367,8 +3473,10 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
 
     -- In harbors/piers, keep hull margin tight so we thread smoothly between dock piers!
     local effMargin = exitingHarbor and math.min(extraMargin, 8) or extraMargin
+    local liveYawRate = (tel and tonumber(tel.steer)) or 0
+    local hasFixedTR = (profile.fixedTR ~= nil and profile.fixedTR > 0)
     -- Quick center probe first to detect if straight path is blocked (guides wall-tangent bias)
-    local centerEv = Hazards.Nav.EvaluateArc(0, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, profile.width + effMargin * 2, effMargin, seaLevel, currentLift, 0)
+    local centerEv = Hazards.Nav.EvaluateArc(0, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, profile.width + effMargin * 2, effMargin, seaLevel, currentLift, 0, nil, liveYawRate)
     local openBiasSide = 0
     if centerEv.freeRatio < 0.85 then
         local probeY = seaLevel + 10 + math.max(currentLift * 0.85, 0)
@@ -3391,25 +3499,20 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
     -- an immediate short turning-arc clearance (340-440st) instead of spinning 2,600st into rocks!
     local prefWidth = profile.width + effMargin * 2
     local minSafe = profile.stopDist + profile.length * 0.45
-    local liveYawRate = (tel and tonumber(tel.steer)) or 0
-    local hasFixedTR = (profile.fixedTR ~= nil and profile.fixedTR > 0)
     local best = centerEv
     local followingRibbon = false
     if routeDriven then
-        local rx, rz = -lz, lx
-        local pSide = targetX * rx + targetZ * rz
-        local pFwd = targetX * lx + targetZ * lz
-        local angErr = math.atan2(pSide, pFwd)
-        local rawSteer = (math.abs(angErr) >= 0.48) and ((angErr >= 0) and 1 or -1) or math.clamp(angErr * 1.85, -1, 1)
-        local directSteer = Hazards.Nav.QuantizeSteerInput(rawSteer, liveYawRate, hasFixedTR)
+        -- Stanley + PD controller locks bow cleanly onto Hybrid A* ribbon using liveYawRate!
+        local directSteer = Hazards.Nav.ComputeStanleySteer(
+            pos, lx, lz, m3d and m3d.State and m3d.State.Route or nil,
+            targetX, targetZ, profile, liveYawRate, hasFixedTR
+        )
         local shortLook = math.clamp(profile.stopDist + profile.length * 1.35, 320, 480)
-        local directEv = Hazards.Nav.EvaluateArc(directSteer, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, profile.width + 16, math.min(effMargin, 10), seaLevel, currentLift, 0, shortLook)
-        -- Ribbon hold hysteresis: avoid dropping out of Pure-Pursuit on a single 5-stud dip!
+        local directEv = Hazards.Nav.EvaluateArc(directSteer, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, profile.width + 16, math.min(effMargin, 10), seaLevel, currentLift, 0, shortLook, liveYawRate)
         local holdThreshold = (now < (nav.RibbonHoldUntil or 0))
             and math.max(145, minSafe * 0.68)
             or math.min(shortLook * 0.72, math.max(minSafe * 0.85, 190))
         if directEv.freeDist >= holdThreshold then
-            -- Re-scale freeDist/freeRatio to full lookahead when immediate ribbon turn is clear!
             directEv.freeDist = math.max(directEv.freeDist, profile.lookahead * 0.88)
             directEv.freeRatio = math.max(directEv.freeRatio, 0.92)
             best = directEv
@@ -3421,7 +3524,7 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
     if not followingRibbon then
         for _, cand in ipairs(NAV_STEER_CANDIDATES) do
             if cand ~= 0 then
-                local ev = Hazards.Nav.EvaluateArc(cand, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, prefWidth, effMargin, seaLevel, currentLift, openBiasSide)
+                local ev = Hazards.Nav.EvaluateArc(cand, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, prefWidth, effMargin, seaLevel, currentLift, openBiasSide, nil, liveYawRate)
                 if ev.score > best.score then
                     best = ev
                 end
@@ -3436,7 +3539,7 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         local tightBest = nil
         local tightWidth = profile.width + 6
         for _, cand in ipairs(NAV_STEER_CANDIDATES) do
-            local ev = Hazards.Nav.EvaluateArc(cand, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, tightWidth, 4, seaLevel, currentLift, openBiasSide)
+            local ev = Hazards.Nav.EvaluateArc(cand, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, tightWidth, 4, seaLevel, currentLift, openBiasSide, nil, liveYawRate)
             if not tightBest or ev.score > tightBest.score then
                 tightBest = ev
             end
@@ -3582,11 +3685,16 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         steer = Hazards.Nav.QuantizeSteerInput(steer, liveYawRate, hasFixedTR)
     end
 
-    -- Dynamic throttle modulation with anti-stall open-cove rule
-    -- (prevents crawling at 16 st/s when straight water ahead is clearly open!)
+    -- Curvature-based throttle profile & AutoBoost gating (slows ahead of sharp turns!)
+    local curvDeg = (m3d and m3d.State and tonumber(m3d.State.RouteCurvature)) or 0
+    local straightAhead = (m3d and m3d.State and tonumber(m3d.State.RouteStraightDist)) or profile.lookahead
     local throttle = 1.0
     if best.freeDist < profile.lookahead * 0.40 then
         throttle = math.clamp(best.freeDist / math.max(profile.lookahead * 0.40, 1), 0.48, 0.90)
+    elseif curvDeg >= 48 then
+        throttle = 0.78
+    elseif curvDeg >= 26 then
+        throttle = 0.90
     elseif math.abs(steer) >= 0.90 and not followingRibbon then
         throttle = 0.72
     elseif math.abs(steer) >= 0.75 and not followingRibbon then
@@ -3595,12 +3703,12 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
     if tightMode then
         throttle = math.min(throttle, 0.74)
     end
-    if centerEv.freeDist >= 135 and centerEv.freeRatio >= 0.68 and math.abs(steer) < 0.65 then
+    if centerEv.freeDist >= 135 and centerEv.freeRatio >= 0.68 and math.abs(steer) < 0.65 and curvDeg < 35 then
         throttle = math.max(throttle, 0.90)
     end
 
-    local suppressBoost = flight.suppressBoost or (math.abs(steer) >= 0.56) or (best.freeDist < profile.stopDist + profile.length * 0.7)
-    local openStraight = (not flight.suppressBoost and centerEv.freeRatio >= 0.95 and centerEv.hazCost < 0.1 and best.freeRatio >= 0.95 and math.abs(steer) <= 0.28 and best.hazCost < 0.1 and not exitingHarbor)
+    local suppressBoost = flight.suppressBoost or (math.abs(steer) >= 0.56) or (best.freeDist < profile.stopDist + profile.length * 0.7) or (curvDeg >= 24) or (straightAhead < 600)
+    local openStraight = (not flight.suppressBoost and centerEv.freeRatio >= 0.95 and centerEv.hazCost < 0.1 and best.freeRatio >= 0.95 and math.abs(steer) <= 0.28 and best.hazCost < 0.1 and not exitingHarbor and curvDeg < 18 and straightAhead >= 600)
 
     local status = "Libre"
     if snap.fallsZone ~= "Safe" then

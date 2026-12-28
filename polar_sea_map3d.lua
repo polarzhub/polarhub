@@ -33,7 +33,7 @@ local Lighting = game:GetService("Lighting")
 local LocalPlayer = Players.LocalPlayer
 
 local Map3D = {}
-Map3D._version = "3.0.0"
+Map3D._version = "4.0.0"
 
 -- ==============================================================================
 -- CONSTANTS & BUDGETS
@@ -42,12 +42,13 @@ local CELL_SIZE = 56
 local CAM_TTL = 32
 local CAM_MAX_CELLS = 100
 local MAX_RAY_DIST = 2200
-local HORIZON_RADIUS = 4600            -- 460m early analytical wall/reef horizon
+local HORIZON_RADIUS = 4800            -- 480m early analytical wall/reef horizon
 local REAL_ROCK_CAP = 260              -- up to 260 real SeaScenery rock meshes
 local REAL_WORLD_CAP = 360             -- up to 360 real Workspace.Map buildings/cliffs/trees
 local CLONES_PER_TICK = 42             -- smooth streaming without frame drops
 local WORLD_SCAN_INTERVAL = 0.55
 local OTHER_BOAT_CAP = 5
+local OTHER_PLAYER_CAP = 10            -- up to 10 nearby real player avatars
 local SEA_CREATURE_CAP = 6
 local RENDER_INTERVAL = 0.05           -- 20 Hz smooth animation
 local SCAN_INTERVAL = 0.07
@@ -62,6 +63,18 @@ local ROUTE_SIDE_FLIP_PENALTY = 1.26   -- extra 26% cost penalty to flip left <-
 local ROUTE_MAX_CROSS_TRACK = 175      -- allow natural turning radius before invalidating
 local WAYPOINT_ARRIVE_DIST = 125
 
+-- Persistent local SDF / clearance sector cache (D* Lite-inspired incremental invalidation)
+local SDF_CELL = 68
+local SDF_MAX_ENTRIES = 2600
+
+-- Hybrid A* kinematic state planner (x, z, headingBin)
+local HA_POS_STEP = 110
+local HA_HEADING_BINS = 16
+local HA_MAX_EXPAND = 560
+local HA_MAX_RANGE = 3200
+local HA_ARC_LEN = 190
+local HA_SHORT_ARC = 135
+
 -- Live 13x13 animated wave grid covering 2,600 x 2,600 st
 local WAVE_N = 13
 local WAVE_HALF = 6
@@ -70,13 +83,13 @@ local OCEAN_BASE_COLOR = Color3.fromRGB(13, 124, 172)
 local OCEAN_DEEP_COLOR = Color3.fromRGB(8, 56, 118)
 local OCEAN_CREST_COLOR = Color3.fromRGB(122, 224, 255)
 
--- Dual-resolution A*
-local ASTAR_WIDE_STEP = 95
-local ASTAR_WIDE_HALF = 17
-local ASTAR_WIDE_EXPAND = 860
+-- Expanded Dual-Resolution Grid A* (powered by O(log n) Binary Min-Heap!)
+local ASTAR_WIDE_STEP = 100
+local ASTAR_WIDE_HALF = 34             -- +/-3,400 st = 340m horizon!
+local ASTAR_WIDE_EXPAND = 1150
 local ASTAR_FINE_STEP = 50
-local ASTAR_FINE_HALF = 20
-local ASTAR_FINE_EXPAND = 1200
+local ASTAR_FINE_HALF = 22
+local ASTAR_FINE_EXPAND = 1350
 
 local HIDE_CF = CFrame.new(0, -18000, 0)
 
@@ -88,8 +101,9 @@ local POOL_LIMITS = {
     isles = 18,
     hazards = 24,
     beacons = 14,
-    routeSegs = 40,
-    routeChevrons = 24,
+    playerBeacons = 10,
+    routeSegs = 46,
+    routeChevrons = 26,
     predArcSegs = 12,
     harborSegs = 18,
     gapPosts = 16,
@@ -163,6 +177,7 @@ local State = {
         waves = true,
         shore = true,
         gaps = true,
+        players = true,
         route = true,
     },
     Dragging = false,
@@ -181,10 +196,15 @@ local State = {
     ScanCursor = 0,
     LastScanAt = 0,
 
-    -- Cloned real 3D geometry caches
+    -- Cloned real 3D geometry & real player avatar caches
     OwnBoatSrc = nil,
     OwnBoatClone = nil,
+    OwnPlayerSrc = nil,
+    OwnPlayerClone = nil,
+    OtherPlayerClones = {},
+    OtherPlayerShown = 0,
     OtherBoatClones = {},
+    OtherBoatTrack = setmetatable({}, { __mode = "k" }),
     CreatureClones = {},
     RealRockClones = {},
     RealRockCount = 0,
@@ -196,14 +216,24 @@ local State = {
     WorldCands = {},
     LastWorldScanAt = 0,
 
+    -- Persistent Incremental SDF / Clearance Grid Cache
+    SdfCache = {},
+    SdfCount = 0,
+    SdfStamp = "",
+    SdfGen = 0,
+    SdfHits = 0,
+    SdfMisses = 0,
+
     -- Decoded SeaChart.Land spans
     LandSpans = nil,
 
-    -- A* & Gap Gates + Committed-Route Anti-Thrashing State
+    -- A* / Hybrid A* / Gap Gates + Committed-Route Anti-Thrashing State
     Route = {},
-    RouteMode = "Wide",
+    RouteMode = "HybridA*",
     RouteDist = 0,
     RouteComputeMs = 0,
+    RouteCurvature = 0,
+    RouteStraightDist = 0,
     RouteAt = 0,
     RouteCommittedUntil = 0,
     RouteHoldReason = "Init",
@@ -998,7 +1028,7 @@ function Map3D.BuildSnapshot(pos, radius, cfg)
                     for _, tw in ipairs(sw.Twisters.getTwisters()) do
                         if sw.Twisters.isActive(tw, nowS) then
                             local tx, tz = sw.Twisters.position(tw, nowS)
-                            if tx and tz then snap.twisters[#snap.twisters + 1] = { x = tx, z = tz, r = tw.radius or 140 } end
+                            if tx and tz then snap.twisters[#snap.twisters + 1] = { x = tx, z = tz, r = tw.radius or 140, ref = tw } end
                         end
                     end
                 end)
@@ -1018,7 +1048,7 @@ function Map3D.BuildSnapshot(pos, radius, cfg)
                         if sw.RogueWaves.isActive(w, nowS) then
                             local wx, wz = sw.RogueWaves.center(w, nowS)
                             if wx and wz then
-                                snap.waves[#snap.waves + 1] = { x = wx, z = wz, dirX = w.dirX or 0, dirZ = w.dirZ or 1, halfLen = (w.length or 900) * 0.55, height = tonumber(w.height) or 45 }
+                                snap.waves[#snap.waves + 1] = { x = wx, z = wz, dirX = w.dirX or 0, dirZ = w.dirZ or 1, halfLen = (w.length or 900) * 0.55, height = tonumber(w.height) or 45, ref = w }
                             end
                         end
                     end
@@ -1029,12 +1059,29 @@ function Map3D.BuildSnapshot(pos, radius, cfg)
     if cfg.avoidShips then
         local boatsF = workspace:FindFirstChild("Boats")
         if boatsF then
+            local bc = getBoatController()
+            local nowClock = os.clock()
             for _, b in ipairs(boatsF:GetChildren()) do
                 if b:IsA("Model") then
                     local okP, pv = pcall(function() return b:GetPivot().Position end)
                     if okP and pv then
                         local d = math.sqrt((pv.X - px)^2 + (pv.Z - pz)^2)
-                        if d > 5 and d <= radius then snap.ships[#snap.ships + 1] = { x = pv.X, z = pv.Z, r = 42 } end
+                        if d > 5 and d <= radius then
+                            local vx, vz = 0, 0
+                            if bc and type(bc.getVelocity) == "function" then
+                                local okV, bv = pcall(bc.getVelocity, b)
+                                if okV and typeof(bv) == "Vector3" then vx, vz = bv.X, bv.Z end
+                            end
+                            local trk = State.OtherBoatTrack[b]
+                            if vx == 0 and vz == 0 and trk and trk.pos and (nowClock - trk.at) > 0.04 and (nowClock - trk.at) < 2.5 then
+                                local dt = nowClock - trk.at
+                                vx = (pv.X - trk.pos.X) / dt
+                                vz = (pv.Z - trk.pos.Z) / dt
+                                if vx * vx + vz * vz > 320 * 320 then vx, vz = 0, 0 end
+                            end
+                            State.OtherBoatTrack[b] = { pos = pv, vx = vx, vz = vz, at = nowClock }
+                            snap.ships[#snap.ships + 1] = { x = pv.X, z = pv.Z, r = 42, vx = vx, vz = vz }
+                        end
                     end
                 end
             end
@@ -1284,100 +1331,257 @@ local NEIGHBORS = {
     { 1, 1, 1.4142 }, { -1, 1, 1.4142 }, { 1, -1, 1.4142 }, { -1, -1, 1.4142 },
 }
 
-local function evalCell(wx, wz, profile, snap, extraMargin, includeCam, tightGap, cfg, dangerCtx)
-    if cfg and not cfg.avoidHazards then
-        return 0, false
+-- ==============================================================================
+-- O(log n) BINARY MIN-HEAP (Reusable Priority Queue for Hybrid A* & Grid A*)
+-- ==============================================================================
+local function heapPush(heap, key, prio)
+    local n = heap.n + 1
+    heap.n = n
+    local keys, prios = heap.keys, heap.prios
+    keys[n], prios[n] = key, prio
+    local i = n
+    while i > 1 do
+        local p = math.floor(i * 0.5)
+        if prios[p] <= prios[i] then break end
+        keys[p], keys[i] = keys[i], keys[p]
+        prios[p], prios[i] = prios[i], prios[p]
+        i = p
     end
+end
+
+local function heapPop(heap)
+    local n = heap.n
+    if n == 0 then return nil, nil end
+    local keys, prios = heap.keys, heap.prios
+    local topK, topP = keys[1], prios[1]
+    if n == 1 then
+        keys[1], prios[1] = nil, nil
+        heap.n = 0
+        return topK, topP
+    end
+    keys[1], prios[1] = keys[n], prios[n]
+    keys[n], prios[n] = nil, nil
+    n = n - 1
+    heap.n = n
+    local i = 1
+    while true do
+        local l = i * 2
+        if l > n then break end
+        local r = l + 1
+        local m = (r <= n and prios[r] < prios[l]) and r or l
+        if prios[i] <= prios[m] then break end
+        keys[i], keys[m] = keys[m], keys[i]
+        prios[i], prios[m] = prios[m], prios[i]
+        i = m
+    end
+    return topK, topP
+end
+
+-- ==============================================================================
+-- PERSISTENT INCREMENTAL SDF / CLEARANCE CACHE (D* Lite-inspired lazy updates)
+-- Computes true obstacle distance so boat threads the exact center of wide gaps!
+-- ==============================================================================
+local function sdfSyncStamp(snap, cfg, extraMargin, includeCam, tightGap, hw)
+    local rN = (snap and snap.reefs) and #snap.reefs or 0
+    local r0x = (rN > 0 and snap.reefs[1].x) and math.floor(snap.reefs[1].x / 20) or 0
+    local rLx = (rN > 1 and snap.reefs[rN].x) and math.floor(snap.reefs[rN].x / 20) or 0
+    local sig = string.format(
+        "%d:%d:%d|%d|%d|%d|%d|%d|%d|%.0f|%.0f|%d|%d|%d",
+        rN, r0x, rLx,
+        (snap and snap.footprints) and #snap.footprints or 0,
+        (snap and snap.isles) and #snap.isles or 0,
+        includeCam and (State.CamCellCount or 0) or -1,
+        (cfg and cfg.avoidHazards) and 1 or 0,
+        (cfg and cfg.avoidRocks) and 1 or 0,
+        (cfg and cfg.avoidIsles) and 1 or 0,
+        extraMargin or 24,
+        hw or 20,
+        tightGap and 1 or 0,
+        (cfg and cfg.avoidFalls) and 1 or 0,
+        (cfg and cfg.camScan) and 1 or 0
+    )
+    if sig ~= State.SdfStamp then
+        State.SdfStamp = sig
+        State.SdfGen = State.SdfGen + 1
+        -- Prune far stale entries periodically without blowing away nearby sectors
+        if State.SdfCount > SDF_MAX_ENTRIES then
+            table.clear(State.SdfCache)
+            State.SdfCount = 0
+        end
+    end
+    return State.SdfGen
+end
+
+local function computeStaticSDF(wx, wz, profile, snap, extraMargin, includeCam, tightGap, cfg)
+    if cfg and not cfg.avoidHazards then return 0, false, 999 end
     local hw = (profile and profile.halfWidth) or 20
-    local cost = 0
+    local cost, minClr = 0, 999
     local useRocks = (not cfg) or cfg.avoidRocks
     local useIsles = (not cfg) or cfg.avoidIsles
-    local useWaves = (not cfg) or cfg.avoidWaves
-    local useFalls = (not cfg) or cfg.avoidFalls
-    local useShips = (not cfg) or cfg.avoidShips
     local useCam = includeCam and ((not cfg) or cfg.camScan) and useRocks
 
     if useRocks and snap and snap.footprints then
-        local sPad = tightGap and 50 or 140
+        local sPad = tightGap and 50 or 165
         local hAdd = tightGap and 6 or 15
         for i = 1, #snap.footprints do
             local fp = snap.footprints[i]
             local reach = fp.reach or math.max(fp.halfX, fp.halfZ) * 1.42
             local isGiant = (reach >= 180)
-            local pad = isGiant and (tightGap and 65 or 175) or sPad
-            local maxR = reach + hw + extraMargin + pad
+            local pad = isGiant and (tightGap and 65 or 210) or sPad
+            local maxR = reach + hw + extraMargin + pad + 90
             local dx, dz = wx - fp.x, wz - fp.z
             if (dx * dx + dz * dz) <= maxR * maxR then
                 local d = footprintDist(wx, wz, fp)
-                if d <= hw + hAdd then return 999, true end
+                if d < minClr then minClr = d end
+                if d <= hw + hAdd then return 999, true, d end
                 if d < hw + extraMargin + pad then
                     local u = 1 - (d / math.max(hw + extraMargin + pad, 1))
-                    cost = cost + (isGiant and 3.4 or 2.4) * u * u
+                    cost = cost + (isGiant and 3.6 or 2.5) * u * u
                 end
             end
         end
     end
     if useRocks and snap and snap.reefs then
-        local sPad = tightGap and 34 or 88
+        local sPad = tightGap and 34 or 105
         local hAdd = tightGap and 5 or 11
         for i = 1, #snap.reefs do
             local rf = snap.reefs[i]
             local r = rf.radius or 20
-            local maxR = r + hw + extraMargin + sPad
+            local maxR = r + hw + extraMargin + sPad + 80
             local dx, dz = wx - rf.x, wz - rf.z
             local d2 = dx * dx + dz * dz
             if d2 <= maxR * maxR then
                 local d = math.sqrt(d2) - r
-                if d <= hw + hAdd then return 999, true end
+                if d < minClr then minClr = d end
+                if d <= hw + hAdd then return 999, true, d end
                 if d < hw + extraMargin + sPad then
                     local u = 1 - (d / math.max(hw + extraMargin + sPad, 1))
-                    cost = cost + 2.6 * u * u
+                    cost = cost + 2.7 * u * u
                 end
             end
         end
     end
     if useCam then
-        local cCost, cBlk = Map3D.QueryCamObstacleCost(wx, wz, hw, tightGap and 4 or extraMargin)
-        if cBlk then return 999, true end
+        local cCost, cBlk, cMin = Map3D.QueryCamObstacleCost(wx, wz, hw, tightGap and 4 or extraMargin)
+        if cMin and cMin < minClr then minClr = cMin end
+        if cBlk then return 999, true, cMin or 0 end
         cost = cost + cCost * 0.75
     end
     if useIsles and snap and snap.seaMap and type(snap.seaMap.toShore) == "function" then
         local okTS, ts = pcall(snap.seaMap.toShore, wx, wz)
         if okTS and type(ts) == "number" and ts == ts then
-            if ts < -(hw * 0.35) then return 999, true end
-            if ts < hw + extraMargin + 50 then
-                cost = cost + 2.4 * (1 - math.max(ts, 0) / math.max(hw + extraMargin + 50, 1))
+            if ts < minClr then minClr = ts end
+            if ts < -(hw * 0.35) then return 999, true, ts end
+            if ts < hw + extraMargin + 65 then
+                cost = cost + 2.5 * (1 - math.max(ts, 0) / math.max(hw + extraMargin + 65, 1))
             end
         end
     end
     if useIsles and snap and snap.isles then
         for i = 1, #snap.isles do
             local isle = snap.isles[i]
-            local d = math.sqrt((wx - isle.x)^2 + (wz - isle.z)^2)
-            if d < isle.r + hw + 10 then return 999, true end
-            if d < isle.r + hw + extraMargin + 120 then cost = cost + 2.2 * (1 - d / (isle.r + hw + extraMargin + 120)) end
+            local d = math.sqrt((wx - isle.x)^2 + (wz - isle.z)^2) - isle.r
+            if d < minClr then minClr = d end
+            if d < hw + 10 then return 999, true, d end
+            if d < hw + extraMargin + 135 then
+                cost = cost + 2.3 * (1 - math.max(d, 0) / math.max(hw + extraMargin + 135, 1))
+            end
         end
     end
+    -- Channel-centering clearance reward: smoothly favors wide-gap centers over wall-hugging!
+    local wantClr = hw + extraMargin + (tightGap and 85 or 190)
+    if minClr < wantClr then
+        local u = 1 - math.max(minClr, 0) / math.max(wantClr, 1)
+        cost = cost + (tightGap and 1.15 or 0.90) * u * u
+    end
+    return cost, false, minClr
+end
+
+local function queryCachedSDF(wx, wz, profile, snap, extraMargin, includeCam, tightGap, cfg, useCache)
+    if not useCache or (cfg and not cfg.avoidHazards) then
+        return computeStaticSDF(wx, wz, profile, snap, extraMargin, includeCam, tightGap, cfg)
+    end
+    local gx, gz = math.floor(wx / SDF_CELL + 0.5), math.floor(wz / SDF_CELL + 0.5)
+    local key = packCell(gx, gz)
+    local e = State.SdfCache[key]
+    local gen = State.SdfGen
+    if e and e.gen == gen then
+        State.SdfHits = State.SdfHits + 1
+        return e.cost, e.blk, e.clr
+    end
+    State.SdfMisses = State.SdfMisses + 1
+    local cx, cz = gx * SDF_CELL, gz * SDF_CELL
+    local cost, blk, clr = computeStaticSDF(cx, cz, profile, snap, extraMargin, includeCam, tightGap, cfg)
+    if State.SdfCount > SDF_MAX_ENTRIES then
+        table.clear(State.SdfCache)
+        State.SdfCount = 0
+    end
+    if not e then State.SdfCount = State.SdfCount + 1 end
+    State.SdfCache[key] = { cost = cost, blk = blk, clr = clr, gen = gen }
+    return cost, blk, clr
+end
+
+-- Velocity Obstacles: predicts moving Twisters, RogueWaves & other boats at arrival time t!
+local function evalDynamicOverlay(wx, wz, arrivalT, profile, snap, extraMargin, cfg, dangerCtx)
+    if cfg and not cfg.avoidHazards then return 0, false end
+    local hw = (profile and profile.halfWidth) or 20
+    local cost = 0
+    local tPred = math.clamp(tonumber(arrivalT) or 0, 0, 14)
+    local useWaves = (not cfg) or cfg.avoidWaves
+    local useFalls = (not cfg) or cfg.avoidFalls
+    local useShips = (not cfg) or cfg.avoidShips
+
     if useWaves and snap then
-        for _, tw in ipairs(snap.twisters or {}) do
-            local d = math.sqrt((wx - tw.x)^2 + (wz - tw.z)^2)
-            if d < tw.r + hw + 28 then return 999, true end
-            if d < tw.r + hw + 160 then cost = cost + 4.0 * (1 - d / (tw.r + hw + 160)) end
+        local sw = getSeaWaves()
+        local serverNow = workspace:GetServerTimeNow()
+        if snap.twisters and #snap.twisters > 0 then
+            for i = 1, #snap.twisters do
+                local tw = snap.twisters[i]
+                local tx, tz = tw.x, tw.z
+                if tPred > 0.15 and tw.ref and sw and sw.Twisters and type(sw.Twisters.position) == "function" then
+                    local okP, px, pz = pcall(sw.Twisters.position, tw.ref, serverNow + tPred)
+                    if okP and px and pz then tx, tz = px, pz end
+                end
+                local d = math.sqrt((wx - tx)^2 + (wz - tz)^2)
+                if d < tw.r + hw + 28 then return 999, true end
+                if d < tw.r + hw + 175 then cost = cost + 4.2 * (1 - d / (tw.r + hw + 175)) end
+            end
         end
-        for _, v in ipairs(snap.vortices or {}) do
-            local d = math.sqrt((wx - v.x)^2 + (wz - v.z)^2)
-            if d < v.r + hw + 24 then return 999, true end
-            if d < v.r + hw + 160 then cost = cost + 4.5 * (1 - d / (v.r + hw + 160)) end
+        if snap.vortices and #snap.vortices > 0 then
+            for i = 1, #snap.vortices do
+                local v = snap.vortices[i]
+                local d = math.sqrt((wx - v.x)^2 + (wz - v.z)^2)
+                if d < v.r + hw + 24 then return 999, true end
+                if d < v.r + hw + 165 then cost = cost + 4.5 * (1 - d / (v.r + hw + 165)) end
+            end
+        end
+        if snap.waves and #snap.waves > 0 and tPred > 0.05 then
+            for i = 1, #snap.waves do
+                local w = snap.waves[i]
+                local rwx, rwz = w.x, w.z
+                if w.ref and sw and sw.RogueWaves and type(sw.RogueWaves.center) == "function" then
+                    local okC, cx, cz = pcall(sw.RogueWaves.center, w.ref, serverNow + tPred)
+                    if okC and cx and cz then rwx, rwz = cx, cz end
+                end
+                local dx, dz = wx - rwx, wz - rwz
+                local along = math.abs(dx * (w.dirX or 0) + dz * (w.dirZ or 1))
+                local lat = math.abs(dx * (-(w.dirZ or 1)) + dz * (w.dirX or 0))
+                if along < 95 and lat < (w.halfLen or 450) then
+                    cost = cost + 3.2 * (1 - along / 95)
+                end
+            end
         end
     end
-    if useShips and snap then
-        for _, sh in ipairs(snap.ships or {}) do
-            local d = math.sqrt((wx - sh.x)^2 + (wz - sh.z)^2)
-            if d < sh.r + hw + 10 then return 999, true end
-            if d < sh.r + hw + 85 then cost = cost + 1.8 * (1 - d / (sh.r + hw + 85)) end
+    if useShips and snap and snap.ships then
+        for i = 1, #snap.ships do
+            local sh = snap.ships[i]
+            local sx = sh.x + (sh.vx or 0) * tPred
+            local sz = sh.z + (sh.vz or 0) * tPred
+            local d = math.sqrt((wx - sx)^2 + (wz - sz)^2)
+            if d < sh.r + hw + 12 then return 999, true end
+            if d < sh.r + hw + 95 then cost = cost + 2.0 * (1 - d / (sh.r + hw + 95)) end
         end
     end
-    -- SeaFalls outer rim protection synced with Capas Evasion
     if useFalls and snap and snap.seaMap and type(snap.seaMap.toRim) == "function" then
         local okR, tr = pcall(snap.seaMap.toRim, wx, wz)
         if okR and type(tr) == "number" and tr == tr then
@@ -1388,7 +1592,6 @@ local function evalCell(wx, wz, profile, snap, extraMargin, includeCam, tightGap
             end
         end
     end
-    -- Danger-Level-Aware A* Cost: honors Config.TargetDanger & avoids retreating to lower levels!
     if dangerCtx and dangerCtx.sw then
         local okD, rd = pcall(dangerCtx.sw.getDanger, wx, wz)
         if okD and type(rd) == "number" and rd == rd then
@@ -1397,15 +1600,12 @@ local function evalCell(wx, wz, profile, snap, extraMargin, includeCam, tightGap
             local curD = dangerCtx.curD
             if tgt >= 6 then
                 if d600 < 500 then
-                    -- Never cut back into Lv5/Lv4 when targeting Lv6 (unless dodging hard wall)
                     cost = cost + math.min((500 - d600) / 90, 2.8) + ((curD >= 500) and 1.65 or 0.45)
                 elseif d600 < 575 then
-                    -- Gentle preference for deeper Lv6 over border edge
                     cost = cost + ((575 - d600) / 180) * 0.55
                 end
             else
                 if curD < dangerCtx.lo and d600 < (curD - 18) then
-                    -- Climbing outward: discourage retreating to lower danger level
                     cost = cost + math.min((curD - d600) / 95, 2.1)
                 elseif d600 < dangerCtx.lo then
                     cost = cost + math.min((dangerCtx.lo - d600) / 110, 1.35)
@@ -1418,13 +1618,24 @@ local function evalCell(wx, wz, profile, snap, extraMargin, includeCam, tightGap
     return cost, false
 end
 
+local function evalCell(wx, wz, profile, snap, extraMargin, includeCam, tightGap, cfg, dangerCtx, arrivalT, useSdfCache)
+    if cfg and not cfg.avoidHazards then
+        return 0, false, 999
+    end
+    local sCost, sBlk, clr = queryCachedSDF(wx, wz, profile, snap, extraMargin, includeCam, tightGap, cfg, useSdfCache)
+    if sBlk then return 999, true, clr end
+    local dCost, dBlk = evalDynamicOverlay(wx, wz, arrivalT or 0, profile, snap, extraMargin, cfg, dangerCtx)
+    if dBlk then return 999, true, clr end
+    return sCost + dCost, false, clr
+end
+
 local function hasLOS(ax, az, bx, bz, profile, snap, extraMargin, includeCam, tightGap, cfg, dangerCtx)
     if cfg and not cfg.avoidHazards then return true end
     local dist = math.sqrt((bx - ax)^2 + (bz - az)^2)
-    local steps = math.max(2, math.ceil(dist / 42))
+    local steps = math.max(2, math.ceil(dist / 48))
     for s = 1, steps - 1 do
         local u = s / steps
-        local _, blk = evalCell(ax + (bx - ax) * u, az + (bz - az) * u, profile, snap, extraMargin, includeCam, tightGap, cfg, nil)
+        local _, blk = evalCell(ax + (bx - ax) * u, az + (bz - az) * u, profile, snap, extraMargin, includeCam, tightGap, cfg, nil, 0, false)
         if blk then return false end
     end
     if tightGap and ((not cfg) or cfg.avoidRocks) then
@@ -1434,15 +1645,150 @@ local function hasLOS(ax, az, bx, bz, profile, snap, extraMargin, includeCam, ti
     return true
 end
 
-local function runAStar(sx, sz, goalDirX, goalDirZ, targetDist, profile, snap, extraMargin, includeCam, step, H, maxExpand, tightGap, cfg, dangerCtx, prefSide)
+-- ==============================================================================
+-- HYBRID A* (Kinematic (x, z, headingBin) Arc Expansion + Min-Heap + SDF + VO!)
+-- Every curve generated is physically drivable by the boat's exact turnRadius!
+-- ==============================================================================
+local HA_PRIMITIVES = {
+    { steer = 0.00, pen = 0.00 },
+    { steer = -0.58, pen = 0.14 },
+    { steer = 0.58, pen = 0.14 },
+    { steer = -1.00, pen = 0.30 },
+    { steer = 1.00, pen = 0.30 },
+}
+
+local function runHybridAStar(sx, sz, startLx, startLz, goalDirX, goalDirZ, targetDist, profile, snap, extraMargin, includeCam, cfg, dangerCtx, prefSide, speed)
+    local goalDist = math.min(targetDist or 2400, HA_MAX_RANGE)
+    local goalX, goalZ = sx + goalDirX * goalDist, sz + goalDirZ * goalDist
+    local turnR = math.max((profile and profile.turnRadius) or 115, 48)
+    local arcLen = (goalDist < 700) and HA_SHORT_ARC or HA_ARC_LEN
+    local boatSpd = math.max(tonumber(speed) or 120, 48)
+    local rightX, rightZ = -goalDirZ, goalDirX
+    local stepRad = (math.pi * 2) / HA_HEADING_BINS
+
+    -- Snap goal onto free cell if inside a rock/island
+    local _, gBlk = evalCell(goalX, goalZ, profile, snap, extraMargin, includeCam, false, cfg, nil, goalDist / boatSpd, true)
+    if gBlk then
+        for rad = 1, 5 do
+            local found = false
+            for ox = -rad, rad do
+                for oz = -rad, rad do
+                    local tx, tz = goalX + ox * 100, goalZ + oz * 100
+                    local _, b = evalCell(tx, tz, profile, snap, extraMargin, includeCam, false, cfg, nil, goalDist / boatSpd, true)
+                    if not b then goalX, goalZ = tx, tz; found = true; break end
+                end
+                if found then break end
+            end
+            if found then break end
+        end
+    end
+
+    local startYaw = math.atan2(startLx, startLz)
+    local function hBin(yaw) return (math.floor((yaw / stepRad) + 0.5) % HA_HEADING_BINS) end
+    local function nKey(x, z, hb)
+        local ix = math.clamp(math.floor((x - sx) / HA_POS_STEP + 0.5), -45, 45) + 64
+        local iz = math.clamp(math.floor((z - sz) / HA_POS_STEP + 0.5), -45, 45) + 64
+        return (ix * 128 + iz) * 32 + hb
+    end
+
+    local _, startBlocked = evalCell(sx, sz, profile, snap, extraMargin, includeCam, false, cfg, nil, 0, false)
+    local sKey = nKey(sx, sz, hBin(startYaw))
+    local gStartDist = math.sqrt((goalX - sx)^2 + (goalZ - sz)^2)
+
+    local nodes = { [sKey] = { x = sx, z = sz, yaw = startYaw, steer = 0, g = 0, parent = nil } }
+    local closed = {}
+    local heap = { keys = {}, prios = {}, n = 0 }
+    heapPush(heap, sKey, gStartDist)
+
+    local expanded, bestKey, bestH, reached = 0, sKey, gStartDist, false
+    local reachTol = math.max(arcLen * 1.15, 220)
+
+    while heap.n > 0 and expanded < HA_MAX_EXPAND do
+        local curK = heapPop(heap)
+        if not closed[curK] then
+            closed[curK] = true
+            local cur = nodes[curK]
+            expanded = expanded + 1
+
+            local dGoal = math.sqrt((goalX - cur.x)^2 + (goalZ - cur.z)^2)
+            if dGoal < bestH then bestH = dGoal; bestKey = curK end
+            if dGoal <= reachTol then reached = true; bestKey = curK; break end
+
+            for pi = 1, #HA_PRIMITIVES do
+                local pr = HA_PRIMITIVES[pi]
+                local dYaw = (pr.steer * 0.92 / turnR) * arcLen
+                local midYaw = cur.yaw + dYaw * 0.5
+                local endYaw = cur.yaw + dYaw
+                local mx = cur.x + math.sin(midYaw) * (arcLen * 0.5)
+                local mz = cur.z + math.cos(midYaw) * (arcLen * 0.5)
+                local ex = cur.x + math.sin(endYaw) * arcLen
+                local ez = cur.z + math.cos(endYaw) * arcLen
+                local nk = nKey(ex, ez, hBin(endYaw))
+
+                if not closed[nk] then
+                    local tMid = (cur.g + arcLen * 0.5) / boatSpd
+                    local tEnd = (cur.g + arcLen) / boatSpd
+                    local p1, b1 = evalCell(mx, mz, profile, snap, extraMargin, includeCam, false, cfg, dangerCtx, tMid, true)
+                    local p2, b2 = 0, false
+                    if not b1 then
+                        p2, b2 = evalCell(ex, ez, profile, snap, extraMargin, includeCam, false, cfg, dangerCtx, tEnd, true)
+                    end
+                    local distFromStart = math.sqrt((ex - sx)^2 + (ez - sz)^2)
+                    if (not b1 and not b2) or (startBlocked and distFromStart < 260) then
+                        local steerChg = math.abs(pr.steer - cur.steer) * 0.28
+                        local sideBias = 0
+                        if prefSide and prefSide ~= 0 then
+                            local lat = (ex - sx) * rightX + (ez - sz) * rightZ
+                            if (lat * prefSide) < -120 then sideBias = 0.34 end
+                        end
+                        local blkPen = (b1 or b2) and 18 or 0
+                        local tg = cur.g + arcLen * (1 + pr.pen + steerChg + sideBias) + (p1 + p2) * (arcLen * 0.38) + blkPen * arcLen * 0.5
+                        local existing = nodes[nk]
+                        if (not existing) or tg < existing.g then
+                            nodes[nk] = { x = ex, z = ez, yaw = endYaw, steer = pr.steer, g = tg, parent = curK }
+                            local h = math.sqrt((goalX - ex)^2 + (goalZ - ez)^2) * 1.12
+                            heapPush(heap, nk, tg + h)
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local rev, tk, guard = {}, bestKey, 0
+    while tk and guard < 120 do
+        guard = guard + 1
+        local nd = nodes[tk]
+        if not nd then break end
+        rev[#rev + 1] = { x = nd.x, z = nd.z }
+        tk = nd.parent
+    end
+    local path = {}
+    for i = #rev, 1, -1 do path[#path + 1] = rev[i] end
+    if #path < 2 then
+        return { { x = sx, z = sz }, { x = sx + goalDirX * 320, z = sz + goalDirZ * 320 } }, 320, false, expanded, 1.0, math.huge
+    end
+    -- Append straight final connector to exact target if clear
+    local last = path[#path]
+    if reached and math.sqrt((goalX - last.x)^2 + (goalZ - last.z)^2) > 35 then
+        path[#path + 1] = { x = goalX, z = goalZ }
+    end
+    local totalDist = 0
+    for i = 2, #path do totalDist = totalDist + math.sqrt((path[i].x - path[i - 1].x)^2 + (path[i].z - path[i - 1].z)^2) end
+    local straight = math.max(math.sqrt((path[#path].x - sx)^2 + (path[#path].z - sz)^2), 1)
+    local endNode = nodes[bestKey]
+    return path, totalDist, (reached or bestH <= goalDist * 0.25), expanded, totalDist / straight, (endNode and endNode.g) or totalDist
+end
+
+local function runAStar(sx, sz, goalDirX, goalDirZ, targetDist, profile, snap, extraMargin, includeCam, step, H, maxExpand, tightGap, cfg, dangerCtx, prefSide, speed)
     local maxRange = (H - 1.5) * step
     local goalDist = math.min(targetDist or maxRange, maxRange)
     local gxIdx = math.clamp(math.floor((goalDirX * goalDist) / step + 0.5), -H, H)
     local gzIdx = math.clamp(math.floor((goalDirZ * goalDist) / step + 0.5), -H, H)
-    local function gKey(ix, iz) return (ix + 64) * 128 + (iz + 64) end
+    local function gKey(ix, iz) return (ix + 96) * 256 + (iz + 96) end
     local rightX, rightZ = -goalDirZ, goalDirX
+    local boatSpd = math.max(tonumber(speed) or 120, 48)
 
-    -- Prefilter reefs & footprints once to bounding box
     local boxR = (H + 2) * step
     local nearReefs, nearFps = nil, nil
     if snap and snap.reefs and #snap.reefs > 60 then
@@ -1464,12 +1810,12 @@ local function runAStar(sx, sz, goalDirX, goalDirZ, targetDist, profile, snap, e
         reefs = nearReefs or (snap and snap.reefs),
         footprints = nearFps or (snap and snap.footprints),
         isles = snap and snap.isles, twisters = snap and snap.twisters,
-        vortices = snap and snap.vortices, ships = snap and snap.ships,
+        vortices = snap and snap.vortices, waves = snap and snap.waves, ships = snap and snap.ships,
         seaMap = snap and snap.seaMap,
     } or snap
 
     local bestGX, bestGZ = gxIdx, gzIdx
-    local _, gBlk = evalCell(sx + gxIdx * step, sz + gzIdx * step, profile, lSnap, extraMargin, includeCam, tightGap, cfg, dangerCtx)
+    local _, gBlk = evalCell(sx + gxIdx * step, sz + gzIdx * step, profile, lSnap, extraMargin, includeCam, tightGap, cfg, dangerCtx, goalDist / boatSpd, false)
     if gBlk then
         local found = false
         for rad = 1, 6 do
@@ -1477,7 +1823,7 @@ local function runAStar(sx, sz, goalDirX, goalDirZ, targetDist, profile, snap, e
                 for oz = -rad, rad do
                     local tx, tz = gxIdx + ox, gzIdx + oz
                     if math.abs(tx) <= H and math.abs(tz) <= H then
-                        local _, b = evalCell(sx + tx * step, sz + tz * step, profile, lSnap, extraMargin, includeCam, tightGap, cfg, dangerCtx)
+                        local _, b = evalCell(sx + tx * step, sz + tz * step, profile, lSnap, extraMargin, includeCam, tightGap, cfg, dangerCtx, goalDist / boatSpd, false)
                         if not b then bestGX, bestGZ = tx, tz; found = true; break end
                     end
                 end
@@ -1489,57 +1835,50 @@ local function runAStar(sx, sz, goalDirX, goalDirZ, targetDist, profile, snap, e
 
     local startK = gKey(0, 0)
     local goalK = gKey(bestGX, bestGZ)
-    local _, startBlocked = evalCell(sx, sz, profile, lSnap, extraMargin, includeCam, tightGap, cfg, nil)
+    local _, startBlocked = evalCell(sx, sz, profile, lSnap, extraMargin, includeCam, tightGap, cfg, nil, 0, false)
     local escRadius = tightGap and 5 or 4
-    local gScore, fScore = { [startK] = 0 }, { [startK] = math.sqrt(bestGX^2 + bestGZ^2) * step }
+    local gScore = { [startK] = 0 }
     local cameFrom, closed, cellX, cellZ, costCache = {}, {}, { [startK] = 0 }, { [startK] = 0 }, {}
-    local open, inOpen = { startK }, { [startK] = true }
-    local expanded, bestFK, bestFH, reached = 0, startK, fScore[startK], false
+    local heap = { keys = {}, prios = {}, n = 0 }
+    heapPush(heap, startK, math.sqrt(bestGX^2 + bestGZ^2) * step)
+    local expanded, bestFK, bestFH, reached = 0, startK, math.sqrt(bestGX^2 + bestGZ^2) * step, false
 
-    while #open > 0 and expanded < maxExpand do
-        local bestIdx, bestF = 1, fScore[open[1]] or math.huge
-        for i = 2, #open do
-            local fi = fScore[open[i]] or math.huge
-            if fi < bestF then bestF = fi; bestIdx = i end
-        end
-        local curK = open[bestIdx]
-        open[bestIdx] = open[#open]; open[#open] = nil
-        inOpen[curK] = nil
-        if curK == goalK then reached = true; break end
-        closed[curK] = true
-        expanded = expanded + 1
-        local cx, cz = cellX[curK], cellZ[curK]
-        local ch = math.sqrt((bestGX - cx)^2 + (bestGZ - cz)^2) * step
-        if ch < bestFH then bestFH = ch; bestFK = curK end
-        local curG = gScore[curK] or math.huge
-        for ni = 1, 8 do
-            local nb = NEIGHBORS[ni]
-            local nx, nz = cx + nb[1], cz + nb[2]
-            if math.abs(nx) <= H and math.abs(nz) <= H then
-                local nk = gKey(nx, nz)
-                if not closed[nk] then
-                    local cached = costCache[nk]
-                    local pen, blk
-                    if cached then pen, blk = cached[1], cached[2] else
-                        pen, blk = evalCell(sx + nx * step, sz + nz * step, profile, lSnap, extraMargin, includeCam, tightGap, cfg, dangerCtx)
-                        costCache[nk] = { pen, blk }
-                    end
-                    if (not blk) or (startBlocked and math.abs(nx) <= escRadius and math.abs(nz) <= escRadius) then
-                        -- Symmetry-breaking side commitment bias so tied left/right paths don't flip-flop!
-                        local sideBias = 0
-                        if prefSide and prefSide ~= 0 then
-                            local lat = (nx * step) * rightX + (nz * step) * rightZ
-                            if (lat * prefSide) < -step * 1.2 then
-                                sideBias = 0.34
-                            end
+    while heap.n > 0 and expanded < maxExpand do
+        local curK = heapPop(heap)
+        if not closed[curK] then
+            if curK == goalK then reached = true; bestFK = curK; break end
+            closed[curK] = true
+            expanded = expanded + 1
+            local cx, cz = cellX[curK], cellZ[curK]
+            local ch = math.sqrt((bestGX - cx)^2 + (bestGZ - cz)^2) * step
+            if ch < bestFH then bestFH = ch; bestFK = curK end
+            local curG = gScore[curK] or math.huge
+            for ni = 1, 8 do
+                local nb = NEIGHBORS[ni]
+                local nx, nz = cx + nb[1], cz + nb[2]
+                if math.abs(nx) <= H and math.abs(nz) <= H then
+                    local nk = gKey(nx, nz)
+                    if not closed[nk] then
+                        local cached = costCache[nk]
+                        local pen, blk
+                        if cached then pen, blk = cached[1], cached[2] else
+                            local tPred = (curG + nb[3] * step) / boatSpd
+                            pen, blk = evalCell(sx + nx * step, sz + nz * step, profile, lSnap, extraMargin, includeCam, tightGap, cfg, dangerCtx, tPred, not tightGap)
+                            costCache[nk] = { pen, blk }
                         end
-                        local tg = curG + nb[3] * step + (pen + sideBias + (blk and 20 or 0)) * step * 0.65
-                        if tg < (gScore[nk] or math.huge) then
-                            cameFrom[nk] = curK
-                            cellX[nk], cellZ[nk] = nx, nz
-                            gScore[nk] = tg
-                            fScore[nk] = tg + math.sqrt((bestGX - nx)^2 + (bestGZ - nz)^2) * step * 1.12
-                            if not inOpen[nk] then inOpen[nk] = true; open[#open + 1] = nk end
+                        if (not blk) or (startBlocked and math.abs(nx) <= escRadius and math.abs(nz) <= escRadius) then
+                            local sideBias = 0
+                            if prefSide and prefSide ~= 0 then
+                                local lat = (nx * step) * rightX + (nz * step) * rightZ
+                                if (lat * prefSide) < -step * 1.2 then sideBias = 0.34 end
+                            end
+                            local tg = curG + nb[3] * step + (pen + sideBias + (blk and 20 or 0)) * step * 0.65
+                            if tg < (gScore[nk] or math.huge) then
+                                cameFrom[nk] = curK
+                                cellX[nk], cellZ[nk] = nx, nz
+                                gScore[nk] = tg
+                                heapPush(heap, nk, tg + math.sqrt((bestGX - nx)^2 + (bestGZ - nz)^2) * step * 1.12)
+                            end
                         end
                     end
                 end
@@ -1549,7 +1888,7 @@ local function runAStar(sx, sz, goalDirX, goalDirZ, targetDist, profile, snap, e
 
     local endK = reached and goalK or bestFK
     local rev, trace, guard = {}, endK, 0
-    while trace and guard < 180 do
+    while trace and guard < 240 do
         guard = guard + 1
         rev[#rev + 1] = { x = sx + (cellX[trace] or 0) * step, z = sz + (cellZ[trace] or 0) * step }
         if trace == startK then break end
@@ -1580,6 +1919,42 @@ local function runAStar(sx, sz, goalDirX, goalDirZ, targetDist, profile, snap, e
     local straight = math.max(math.sqrt((smooth[#smooth].x - sx)^2 + (smooth[#smooth].z - sz)^2), 1)
     local effCost = gScore[endK] or totalDist
     return smooth, totalDist, reached, expanded, totalDist / straight, effCost
+end
+
+-- Computes maximum upcoming turn angle (deg) & straight clear distance for curvature throttle/boost!
+local function computePathCurvature(path)
+    if not path or #path < 2 then return 0, 0 end
+    local accum = 0
+    local maxDeg = 0
+    local straightClear = 0
+    local hitTurn = false
+    for i = 2, #path - 1 do
+        local a, b, c = path[i - 1], path[i], path[i + 1]
+        local u1x, u1z = b.x - a.x, b.z - a.z
+        local u2x, u2z = c.x - b.x, c.z - b.z
+        local l1 = math.sqrt(u1x * u1x + u1z * u1z)
+        local l2 = math.sqrt(u2x * u2x + u2z * u2z)
+        if l1 > 5 and l2 > 5 then
+            local dot = math.clamp((u1x * u2x + u1z * u2z) / (l1 * l2), -1, 1)
+            local deg = math.deg(math.acos(dot))
+            if accum <= 750 and deg > maxDeg then maxDeg = deg end
+            if not hitTurn then
+                if deg < 18 then
+                    straightClear = straightClear + l1
+                else
+                    straightClear = straightClear + l1
+                    hitTurn = true
+                end
+            end
+            accum = accum + l1
+            if accum > 1100 then break end
+        end
+    end
+    if not hitTurn and #path >= 2 then
+        local a, b = path[#path - 1], path[#path]
+        straightClear = straightClear + math.sqrt((b.x - a.x)^2 + (b.z - a.z)^2)
+    end
+    return maxDeg, straightClear
 end
 
 local function dominantTurnSide(px, pz, fwdX, fwdZ, path)
@@ -1771,8 +2146,16 @@ function Map3D.PlanRoute(startPos, goalDirX, goalDirZ, profile, snap, extraMargi
         or (((snap and snap.footprints) and #snap.footprints or 0) >= 10)
         or (State.RouteMode == "Gap")
     State.RouteDense = denseField
+    local speedNow = tonumber(opts.speed) or 120
     local dangerCtx = buildDangerCtx(startPos.X, startPos.Z, cfg, snap)
     local curTight = (State.RouteMode == "Gap")
+    local hw = (profile and profile.halfWidth) or 20
+    -- Sync persistent SDF sector cache generation lazily (zero full-map rebuild!)
+    sdfSyncStamp(snap, cfg, curTight and math.min(effMargin, 10) or effMargin, includeCam, curTight, hw)
+
+    -- Dynamic Pure-Pursuit lookahead shortens on sharp curves / dense reefs & lengthens on open straights!
+    local dynLook = (State.RouteCurvature >= 32 or denseField) and 0.78 or ((State.RouteStraightDist >= 600) and 1.25 or 1.0)
+    lookDist = math.clamp(math.max(speedNow, 80) * 1.45 * dynLook, 150, 520)
 
     -- Evaluate currently committed route FIRST (anti-thrashing hysteresis!)
     local curHealth = nil
@@ -1811,8 +2194,8 @@ function Map3D.PlanRoute(startPos, goalDirX, goalDirZ, profile, snap, extraMargi
     -- Forward-cone gap gates with sticky gap lock
     local gates = findNavigableGaps(startPos, goalDirX, goalDirZ, profile, snap, cfg)
 
-    -- FAST STRAIGHT-LINE FIRST (only skips A* if corridor is clear AND danger ring cost isn't heavily worse)
-    local checkLen = math.min(targetDist or 1850, 1850)
+    -- FAST STRAIGHT-LINE FIRST (up to 3,200 st horizon!)
+    local checkLen = math.min(targetDist or 2400, 2400)
     local endX, endZ = startPos.X + goalDirX * checkLen, startPos.Z + goalDirZ * checkLen
     local straightClear = hasLOS(startPos.X, startPos.Z, endX, endZ, profile, snap, effMargin, includeCam, false, cfg, nil)
     if straightClear then
@@ -1827,6 +2210,8 @@ function Map3D.PlanRoute(startPos, goalDirX, goalDirZ, profile, snap, extraMargi
         State.RouteDist = targetDist or checkLen
         State.RouteBlocked = false
         State.RouteNodesVisited = 0
+        State.RouteCurvature = 0
+        State.RouteStraightDist = checkLen
         State.CommittedSide = 0
         State.RouteCommittedUntil = now + (denseField and 1.1 or 0.7)
         State.RouteHoldReason = "Clear"
@@ -1835,22 +2220,42 @@ function Map3D.PlanRoute(startPos, goalDirX, goalDirZ, profile, snap, extraMargi
         return goalDirX, goalDirZ, straightPath
     end
 
-    -- Straight path IS blocked -> Pass 1 (Wide A*) with danger-aware cost & side-commitment tie-breaker
-    local p1, d1, ok1, exp1, detour1 = runAStar(startPos.X, startPos.Z, goalDirX, goalDirZ, targetDist, profile, snap, effMargin, includeCam, ASTAR_WIDE_STEP, ASTAR_WIDE_HALF, ASTAR_WIDE_EXPAND, false, cfg, dangerCtx, State.CommittedSide)
-    local bestPath, bestDist, bestOk, bestExp, mode = p1, d1, ok1, exp1, "Wide"
+    -- 3-Tier Beast Planner Cascade:
+    -- Tier 1: Hybrid A* (kinematic (x, z, heading) arcs + Min-Heap + SDF + Velocity Obstacles!)
+    local startLx = tonumber(opts.lx) or goalDirX
+    local startLz = tonumber(opts.lz) or goalDirZ
+    local slm = math.sqrt(startLx * startLx + startLz * startLz)
+    if slm > 0.001 then startLx, startLz = startLx / slm, startLz / slm else startLx, startLz = goalDirX, goalDirZ end
 
-    -- Only run Pass 2 (Gap-Threading A*) if Pass 1 is blocked or sharply detoured
-    if (not ok1) or detour1 > 1.26 then
+    local bestPath, bestDist, bestOk, bestExp, mode = nil, math.huge, false, 0, "HybridA*"
+    local hp, hd, hok, hexp, hdet = runHybridAStar(startPos.X, startPos.Z, startLx, startLz, goalDirX, goalDirZ, targetDist, profile, snap, effMargin, includeCam, cfg, dangerCtx, State.CommittedSide, speedNow)
+    bestPath, bestDist, bestOk, bestExp, mode = hp, hd, hok, hexp, "HybridA*"
+
+    -- Tier 2: Expanded Grid A* (3,400 st = 340m horizon with Min-Heap + SDF + VO) if Hybrid A* couldn't complete
+    if (not hok) or hdet > 1.48 then
+        sdfSyncStamp(snap, cfg, effMargin, includeCam, false, hw)
+        local p1, d1, ok1, exp1, detour1 = runAStar(startPos.X, startPos.Z, goalDirX, goalDirZ, targetDist, profile, snap, effMargin, includeCam, ASTAR_WIDE_STEP, ASTAR_WIDE_HALF, ASTAR_WIDE_EXPAND, false, cfg, dangerCtx, State.CommittedSide, speedNow)
+        bestExp = bestExp + exp1
+        if (ok1 and not hok) or (ok1 and d1 < hd * 0.90) then
+            bestPath, bestDist, bestOk, mode = p1, d1, ok1, "Wide"
+            hdet = detour1
+        end
+    end
+
+    -- Tier 3: Fine 50st Gap-Threading A* + Layout.push exact hull check if still boxed/tight
+    if (not bestOk) or hdet > 1.32 then
         local gDirX, gDirZ = goalDirX, goalDirZ
-        if #gates > 0 and gates[1].dist < 1400 and (gates[1].fwdDot or 0) >= 0.72 then
+        if #gates > 0 and gates[1].dist < 1600 and (gates[1].fwdDot or 0) >= 0.72 then
             local g = gates[1]
             local tx, tz = g.x - startPos.X, g.z - startPos.Z
             local gm = math.sqrt(tx * tx + tz * tz)
             if gm > 10 then gDirX, gDirZ = tx / gm, tz / gm end
         end
-        local p2, d2, ok2, exp2 = runAStar(startPos.X, startPos.Z, gDirX, gDirZ, targetDist, profile, snap, math.min(effMargin, 10), includeCam, ASTAR_FINE_STEP, ASTAR_FINE_HALF, ASTAR_FINE_EXPAND, true, cfg, dangerCtx, State.CommittedSide)
-        if (ok2 and not ok1) or (ok2 and d2 > 80 and d2 < d1 * 0.92) or (not ok1 and #p2 > #p1) then
-            bestPath, bestDist, bestOk, bestExp, mode = p2, d2, ok2, exp1 + exp2, "Gap"
+        sdfSyncStamp(snap, cfg, math.min(effMargin, 10), includeCam, true, hw)
+        local p2, d2, ok2, exp2 = runAStar(startPos.X, startPos.Z, gDirX, gDirZ, targetDist, profile, snap, math.min(effMargin, 10), includeCam, ASTAR_FINE_STEP, ASTAR_FINE_HALF, ASTAR_FINE_EXPAND, true, cfg, dangerCtx, State.CommittedSide, speedNow)
+        bestExp = bestExp + exp2
+        if (ok2 and not bestOk) or (ok2 and d2 > 80 and d2 < bestDist * 0.90) or (not bestOk and #p2 > #bestPath) then
+            bestPath, bestDist, bestOk, mode = p2, d2, ok2, "Gap"
         end
     end
 
@@ -1895,6 +2300,7 @@ function Map3D.PlanRoute(startPos, goalDirX, goalDirZ, profile, snap, extraMargi
     State.RouteDist = targetDist or bestDist
     State.RouteBlocked = not bestOk
     State.RouteNodesVisited = bestExp
+    State.RouteCurvature, State.RouteStraightDist = computePathCurvature(bestPath)
     State.CommittedSide = candSide
     State.RouteCommittedUntil = now + (denseField and ROUTE_COMMIT_DENSE or ROUTE_COMMIT_NORMAL)
     State.RouteHoldReason = cfgChanged and "Cfg" or ((curHealth and curHealth.blocked) and "Blk" or "New")
@@ -1903,6 +2309,23 @@ function Map3D.PlanRoute(startPos, goalDirX, goalDirZ, profile, snap, extraMargi
     local rx, rz = samplePurePursuit(startPos, bestPath, lookDist)
     if rx and rz then return rx, rz, bestPath end
     return goalDirX, goalDirZ, bestPath
+end
+
+function Map3D.GetPlannerStats()
+    return {
+        mode = State.RouteMode,
+        ms = State.RouteComputeMs,
+        nodes = State.RouteNodesVisited,
+        curvDeg = State.RouteCurvature,
+        straightDist = State.RouteStraightDist,
+        switches = State.RouteSwitchCount,
+        sdfEntries = State.SdfCount,
+        sdfHits = State.SdfHits,
+        sdfMisses = State.SdfMisses,
+        playersShown = State.OtherPlayerShown,
+        hasOwnAvatar = State.OwnPlayerClone ~= nil,
+        hasOwnBoat = State.OwnBoatClone ~= nil,
+    }
 end
 
 function Map3D.UpdateNavState(payload)
@@ -1984,6 +2407,7 @@ local function initPools(worldModel)
     mk("isles", POOL_LIMITS.isles, function(i) return makeCyl(worldModel, "Isle_" .. i, Color3.fromRGB(86, 162, 92), 0.26, Enum.Material.Grass) end)
     mk("hazards", POOL_LIMITS.hazards, function(i) return makeCyl(worldModel, "Haz_" .. i, Color3.fromRGB(190, 82, 255), 0.35, Enum.Material.Neon) end)
     mk("beacons", POOL_LIMITS.beacons, function(i) return makeCyl(worldModel, "Beacon_" .. i, Color3.fromRGB(255, 68, 88), 0.36, Enum.Material.Neon) end)
+    mk("playerBeacons", POOL_LIMITS.playerBeacons, function(i) return makeCyl(worldModel, "PlayerPin_" .. i, Color3.fromRGB(64, 255, 198), 0.25, Enum.Material.Neon) end)
     mk("routeSegs", POOL_LIMITS.routeSegs, function(i) return makePart(worldModel, "RouteSeg_" .. i, Color3.fromRGB(72, 255, 132), 0.06, Enum.Material.Neon) end)
     mk("routeChevrons", POOL_LIMITS.routeChevrons, function(i)
         local p = Instance.new("WedgePart")
@@ -2259,12 +2683,13 @@ local function buildUI()
     local layout = Instance.new("UIListLayout", layerRow)
     layout.FillDirection = Enum.FillDirection.Horizontal; layout.Padding = UDim.new(0, 4)
     local lDefs = {
-        { id = "world", lbl = "Mundo 3D" },
+        { id = "world", lbl = "Mundo" },
         { id = "rocks", lbl = "Rocas" },
         { id = "waves", lbl = "Olas" },
         { id = "shore", lbl = "Islas" },
         { id = "gaps", lbl = "Gaps" },
-        { id = "route", lbl = "Ruta A*" },
+        { id = "players", lbl = "Jug" },
+        { id = "route", lbl = "Ruta" },
     }
     for _, def in ipairs(lDefs) do
         local b = Instance.new("TextButton", layerRow)
@@ -2383,7 +2808,7 @@ function Map3D.Render()
     -- When previewing (AutoSail off) or when A* is off, show synced heading & danger route!
     if State.Layers.route and ((not nav) or (not cfg.autoSail) or (not cfg.avoidHazards) or (not cfg.useAStar) or (now - (nav.at or 0)) > 1.2) then
         local pxDir, pzDir = previewHeadingVector(pos, cfg)
-        pcall(Map3D.PlanRoute, pos, pxDir, pzDir, live.profile, snap, cfg.navMargin, { includeCam = cfg.camScan, speed = live.speed, cfg = cfg })
+        pcall(Map3D.PlanRoute, pos, pxDir, pzDir, live.profile, snap, cfg.navMargin, { includeCam = cfg.camScan, speed = live.speed, cfg = cfg, lx = lx, lz = lz })
     end
 
     local pools, dyn, wm = State.Pools, State.Dynamic, State.WorldModel
@@ -2430,22 +2855,145 @@ function Map3D.Render()
         p.CFrame = CFrame.new(0, 1.0, 0) * CFrame.Angles(0, 0, math.rad(90))
     end
 
-    -- 2. REAL CLONED SHIP SKIN + OTHER BOATS + LIVE SEA CREATURES!
+    -- 2. REAL CLONED SHIP SKIN + REAL PLAYER AVATAR/SKIN + OTHER PLAYERS + BOATS + SEA CREATURES!
+    -- Helper keeps Shirt/Pants/BodyColors/Accessories/Face intact (handles char.Archivable = false!)
+    local function cloneAvatarForViewport(srcChar, nameTag)
+        if not srcChar or not srcChar.Parent then return nil end
+        local wasArch = srcChar.Archivable
+        pcall(function() srcChar.Archivable = true end)
+        local okC, cl = pcall(function() return srcChar:Clone() end)
+        pcall(function() srcChar.Archivable = wasArch end)
+        if not okC or not cl then return nil end
+        cl.Name = nameTag
+        local okP, sp = pcall(function() return srcChar:GetPivot() end)
+        local toRemove = {}
+        for _, d in ipairs(cl:GetDescendants()) do
+            if d:IsA("Humanoid") then
+                pcall(function()
+                    d.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+                    d.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+                    d.BreakJointsOnDeath = false
+                    d.RequiresNeck = false
+                    d.EvaluateStateMachine = false
+                end)
+            elseif STRIP_CLASSES[d.ClassName] then
+                toRemove[#toRemove + 1] = d
+            elseif d:IsA("BasePart") then
+                d.Anchored = true
+                d.CanCollide = false
+                d.CanTouch = false
+                d.CanQuery = false
+                d.CastShadow = false
+                if okP and typeof(sp) == "CFrame" then
+                    d.CFrame = sp:ToObjectSpace(d.CFrame)
+                end
+            end
+        end
+        for i = 1, #toRemove do pcall(function() toRemove[i]:Destroy() end) end
+        cl.PrimaryPart = nil
+        cl.WorldPivot = CFrame.new()
+        cl.Parent = wm
+        return cl
+    end
+
     local prof = live.profile
+    local myChar = LocalPlayer and LocalPlayer.Character
+    local onBoat = (live.boat ~= nil and live.boat.Parent ~= nil)
     local boatClone = ensureOwnBoatClone(live.boat, wm)
     if boatClone and live.pose then
         boatClone:PivotTo(CFrame.new(0, live.pose.Position.Y - oy, 0) * live.pose.Rotation)
         dyn.boatFallback.CFrame = HIDE_CF
     else
-        dyn.boatFallback.Size = Vector3.new(prof.width, 16, prof.length)
-        dyn.boatFallback.CFrame = CFrame.lookAt(Vector3.new(0, 10, 0), Vector3.new(lx * 10, 10, lz * 10))
+        dyn.boatFallback.CFrame = HIDE_CF
     end
+
+    -- Own real avatar skin (visible both on foot AND standing/driving on boat deck!)
+    if State.Layers.players and myChar and myChar.Parent then
+        if State.OwnPlayerSrc ~= myChar or not State.OwnPlayerClone or State.OwnPlayerClone.Parent ~= wm then
+            if State.OwnPlayerClone then pcall(function() State.OwnPlayerClone:Destroy() end) end
+            State.OwnPlayerClone = cloneAvatarForViewport(myChar, "OwnAvatarDigitalTwin")
+            State.OwnPlayerSrc = myChar
+        end
+        if State.OwnPlayerClone then
+            local okCP, cpv = pcall(function() return myChar:GetPivot() end)
+            if okCP and typeof(cpv) == "CFrame" then
+                local ay = onBoat and (cpv.Position.Y - oy) or math.max(cpv.Position.Y - oy, 8)
+                State.OwnPlayerClone:PivotTo(CFrame.new(cpv.Position.X - ox, ay, cpv.Position.Z - oz) * cpv.Rotation)
+            end
+        end
+    elseif State.OwnPlayerClone then
+        pcall(function() State.OwnPlayerClone:Destroy() end)
+        State.OwnPlayerClone, State.OwnPlayerSrc = nil, nil
+    end
+
+    -- Other nearby real players (clones their exact avatars + distant cyan beacon!)
+    local otherPlayerBeacons = {}
+    local pShown = 0
+    if State.Layers.players then
+        local pList = {}
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer and plr.Character and plr.Character.Parent then
+                local okP, pv = pcall(function() return plr.Character:GetPivot() end)
+                if okP and typeof(pv) == "CFrame" then
+                    local d = math.sqrt((pv.Position.X - ox)^2 + (pv.Position.Z - oz)^2)
+                    if d <= 3400 then
+                        pList[#pList + 1] = { char = plr.Character, pv = pv, d = d, name = plr.Name }
+                    end
+                end
+            end
+        end
+        table.sort(pList, function(a, b) return a.d < b.d end)
+        local seenChars = {}
+        for i = 1, math.min(OTHER_PLAYER_CAP, #pList) do
+            local item = pList[i]
+            seenChars[item.char] = true
+            local cl = State.OtherPlayerClones[item.char]
+            if not cl or not cl.Parent then
+                cl = cloneAvatarForViewport(item.char, "Player_" .. item.name)
+                if cl then State.OtherPlayerClones[item.char] = cl end
+            end
+            if cl then
+                pShown = pShown + 1
+                local pv = item.pv
+                cl:PivotTo(CFrame.new(pv.Position.X - ox, pv.Position.Y - oy, pv.Position.Z - oz) * pv.Rotation)
+                otherPlayerBeacons[#otherPlayerBeacons + 1] = item
+            end
+        end
+        for src, cl in pairs(State.OtherPlayerClones) do
+            if not seenChars[src] or not src.Parent then
+                pcall(function() cl:Destroy() end)
+                State.OtherPlayerClones[src] = nil
+            end
+        end
+    else
+        for src, cl in pairs(State.OtherPlayerClones) do
+            pcall(function() cl:Destroy() end)
+            State.OtherPlayerClones[src] = nil
+        end
+    end
+    State.OtherPlayerShown = pShown
+
+    local pPinIdx = 0
+    for i = 1, #otherPlayerBeacons do
+        if pPinIdx >= POOL_LIMITS.playerBeacons then break end
+        local it = otherPlayerBeacons[i]
+        if it.d > 140 then
+            pPinIdx = pPinIdx + 1
+            local pv = it.pv.Position
+            local p = pools.playerBeacons[pPinIdx]
+            p.Size = Vector3.new(120, 12, 12)
+            p.CFrame = CFrame.new(pv.X - ox, (pv.Y - oy) + 75, pv.Z - oz) * CFrame.Angles(0, 0, math.rad(90))
+        end
+    end
+    hidePool(pools.playerBeacons, pPinIdx + 1)
 
     local yawCF = CFrame.lookAt(Vector3.new(0, 2.2, 0), Vector3.new(lx * 10, 2.2, lz * 10))
     local margin = cfg.navMargin or (nav and nav.margin) or 24
-    dyn.hullRing.Color = cfg.avoidHazards and Color3.fromRGB(64, 215, 255) or Color3.fromRGB(165, 175, 195)
-    dyn.hullRing.Transparency = cfg.avoidHazards and 0.70 or 0.84
-    dyn.hullRing.Size = Vector3.new(prof.width + margin * 2, 1.5, prof.length + margin)
+    dyn.hullRing.Color = onBoat
+        and (cfg.avoidHazards and Color3.fromRGB(64, 215, 255) or Color3.fromRGB(165, 175, 195))
+        or Color3.fromRGB(64, 255, 198)
+    dyn.hullRing.Transparency = onBoat and (cfg.avoidHazards and 0.70 or 0.84) or 0.62
+    dyn.hullRing.Size = onBoat and Vector3.new(prof.width + margin * 2, 1.5, prof.length + margin) or Vector3.new(26, 1.2, 26)
     dyn.hullRing.CFrame = yawCF
 
     local boatsList = {}
@@ -2512,29 +3060,33 @@ function Map3D.Render()
         if dm > 15 then guidX, guidZ = dx / dm, dz / dm end
     end
     local arrowColor = dangerRouteColor(ox + guidX * 160, oz + guidZ * 160, false, isRev)
-    local arrowLen = math.clamp(math.max(speed * 2.2, 165), 165, 340)
-    dyn.bowArrowShaft.Color = arrowColor
-    dyn.bowArrowHead.Color = arrowColor
-    setBeam(dyn.bowArrowShaft, 0, 34, 0, guidX * arrowLen, 34, guidZ * arrowLen, 12.5)
-    dyn.bowArrowHead.CFrame = CFrame.lookAt(Vector3.new(guidX * (arrowLen + 14), 34, guidZ * (arrowLen + 14)), Vector3.new(guidX * (arrowLen + 60), 34, guidZ * (arrowLen + 60)))
+    local arrowLen = onBoat and math.clamp(math.max(speed * 2.2, 165), 165, 340) or 90
+    local arrowThick = onBoat and 12.5 or 6.0
+    dyn.bowArrowShaft.Color = onBoat and arrowColor or Color3.fromRGB(64, 255, 198)
+    dyn.bowArrowHead.Color = onBoat and arrowColor or Color3.fromRGB(160, 255, 224)
+    dyn.bowArrowHead.Size = onBoat and Vector3.new(34, 8, 38) or Vector3.new(18, 5, 22)
+    setBeam(dyn.bowArrowShaft, 0, onBoat and 34 or 22, 0, guidX * arrowLen, onBoat and 34 or 22, guidZ * arrowLen, arrowThick)
+    dyn.bowArrowHead.CFrame = CFrame.lookAt(Vector3.new(guidX * (arrowLen + (onBoat and 14 or 8)), onBoat and 34 or 22, guidZ * (arrowLen + (onBoat and 14 or 8))), Vector3.new(guidX * (arrowLen + 60), onBoat and 34 or 22, guidZ * (arrowLen + 60)))
 
-    -- Predicted curved hull path over next ~3.5s using REAL live sailing.steer yaw rate!
+    -- Predicted curved hull path over next ~3.5s using REAL live sailing.steer yaw rate (only when on boat!)
     local pSegIdx = 0
-    local simX, simZ, simLx, simLz = 0, 0, lx, lz
-    local simSpd = math.max(speed, 75)
-    local tr = math.max(prof.turnRadius or 110, 48)
-    local dt = 0.28
-    local liveRate = (live.steer and math.abs(live.steer) > 0.005) and live.steer or ((steerCmd * simSpd) / tr)
-    local dAng = math.clamp(liveRate * dt, -0.45, 0.45)
-    for k = 1, POOL_LIMITS.predArcSegs do
-        local ca, sa = math.cos(dAng), math.sin(dAng)
-        local nlx = simLx * ca + (-simLz) * sa
-        local nlz = simLz * ca + simLx * sa
-        local nx = simX + nlx * simSpd * dt
-        local nz = simZ + nlz * simSpd * dt
-        pSegIdx = pSegIdx + 1
-        setBeam(pools.predArcSegs[pSegIdx], simX, 20, simZ, nx, 20, nz, 5.5)
-        simX, simZ, simLx, simLz = nx, nz, nlx, nlz
+    if onBoat then
+        local simX, simZ, simLx, simLz = 0, 0, lx, lz
+        local simSpd = math.max(speed, 75)
+        local tr = math.max(prof.turnRadius or 110, 48)
+        local dt = 0.28
+        local liveRate = (live.steer and math.abs(live.steer) > 0.005) and live.steer or ((steerCmd * simSpd) / tr)
+        local dAng = math.clamp(liveRate * dt, -0.45, 0.45)
+        for k = 1, POOL_LIMITS.predArcSegs do
+            local ca, sa = math.cos(dAng), math.sin(dAng)
+            local nlx = simLx * ca + (-simLz) * sa
+            local nlz = simLz * ca + simLx * sa
+            local nx = simX + nlx * simSpd * dt
+            local nz = simZ + nlz * simSpd * dt
+            pSegIdx = pSegIdx + 1
+            setBeam(pools.predArcSegs[pSegIdx], simX, 20, simZ, nx, 20, nz, 5.5)
+            simX, simZ, simLx, simLz = nx, nz, nlx, nlz
+        end
     end
     hidePool(pools.predArcSegs, pSegIdx + 1)
 
@@ -2857,11 +3409,12 @@ function Map3D.Render()
         local proxTxt = (closestD < 99999) and string.format("%s %s %s", closestLbl, fmtMeters(closestD), closestDir) or "Libre"
         local gapTxt = (#State.GapGates > 0) and fmtMeters(State.GapGates[1].width) or "--"
         local etaTxt = (speed > 3 and State.RouteDist > 0) and string.format("%.0fs", State.RouteDist / speed) or "--"
+        local planStatus = onBoat and ((nav and nav.status) or live.mode or "Libre") or "A pie"
         State.Labels.hud.Text = string.format(
-            "Vel: %s st/s | Cruise +%d%% | Viento +%d%% | Lv%d | %s\nMundo:%d Rocas:%d Reefs:%d | A*%s:%.1fms (%s) | Gap:%s | %s | ETA:%s",
+            "Vel: %s st/s | Cruise +%d%% | Viento +%d%% | Lv%d | %s\nMundo:%d Rocas:%d Reefs:%d Jug:%d | %s:%.1fms (%s) | Gap:%s | %s",
             spdTxt, live.cruisePct, math.floor(live.windBoost * 100 + 0.5), danger, planStatus,
             State.RealWorldShown, State.RealRockShown, (snap and snap.reefs) and #snap.reefs or 0,
-            State.RouteMode, State.RouteComputeMs, fmtMeters(State.RouteDist), gapTxt, proxTxt, etaTxt
+            State.OtherPlayerShown, State.RouteMode, State.RouteComputeMs, fmtMeters(State.RouteDist), gapTxt, proxTxt
         )
     end
 end
@@ -2879,6 +3432,7 @@ function Map3D.Toggle() Map3D.SetOpen(not State.Open); return State.Open end
 function Map3D.IsOpen() return State.Open end
 function Map3D.ClearCache()
     table.clear(State.CamCells); table.clear(State.CamCellList); State.CamCellCount = 0; State.CamDirty = true
+    table.clear(State.SdfCache); State.SdfCount = 0; State.SdfStamp = ""
     table.clear(State.Route); table.clear(State.GapGates); State.RouteAt = 0; State.RouteCommittedUntil = 0; State.CommittedSide = 0; State.CommittedGap = nil; State.LastCfgSig = ""; State.LastWorldScanAt = 0
 end
 function Map3D.Cleanup()
@@ -2889,10 +3443,12 @@ function Map3D.Cleanup()
     if State.Gui then pcall(function() State.Gui:Destroy() end) end
     State.Gui, State.Window, State.Viewport, State.WorldModel, State.Camera = nil, nil, nil, nil, nil
     State.OwnBoatClone, State.OwnBoatSrc, State.WatchedRockFolder = nil, nil, nil
+    State.OwnPlayerClone, State.OwnPlayerSrc = nil, nil
+    table.clear(State.OtherPlayerClones); table.clear(State.SdfCache)
     table.clear(State.RealRockClones); table.clear(State.RealWorldClones)
     table.clear(State.OtherBoatClones); table.clear(State.CreatureClones)
     table.clear(State.Pools); table.clear(State.Dynamic); table.clear(State.WaveTiles)
-    State.RealRockCount, State.RealWorldCount = 0, 0
+    State.RealRockCount, State.RealWorldCount, State.SdfCount, State.OtherPlayerShown = 0, 0, 0, 0
 end
 
 table.insert(State.Connections, RunService.RenderStepped:Connect(function()
