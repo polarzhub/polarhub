@@ -53,6 +53,8 @@ local RENDER_INTERVAL = 0.05           -- 20 Hz smooth animation
 local SCAN_INTERVAL = 0.07
 local REPLAN_BASE_SEC = 0.75           -- calmer replan cadence (was 0.20s thrashing!)
 local REPLAN_DENSE_SEC = 1.45          -- dense rock/reef fields hold path longer
+local BLOCKED_REPLAN_MIN_SEC = 0.45    -- even if blocked, never replan 20x/sec!
+local IDLE_REPLAN_MIN_SEC = 0.95       -- calm preview cadence when parked/on land
 local ROUTE_COMMIT_NORMAL = 1.50       -- minimum route lock window
 local ROUTE_COMMIT_DENSE = 2.40        -- strong corridor lock in dense Lv6 rocks
 local ROUTE_SWITCH_RATIO = 0.76        -- new path must be >=24% better to replace valid route
@@ -1779,9 +1781,20 @@ function Map3D.PlanRoute(startPos, goalDirX, goalDirZ, profile, snap, extraMargi
         local dot = goalDirX * State.LastTargetDirX + goalDirZ * State.LastTargetDirZ
         local goalShiftedHard = (not State.Waypoint) and (dot < 0.72)
         local mustReplan = curHealth.blocked or curHealth.crossTrack > ROUTE_MAX_CROSS_TRACK or goalShiftedHard or (curHealth.remLen < 190)
+        local speedNow = tonumber(opts.speed) or 0
+        local minFloor = (speedNow < 5) and IDLE_REPLAN_MIN_SEC or BLOCKED_REPLAN_MIN_SEC
+        local elapsed = now - State.RouteAt
         local cooldown = denseField and REPLAN_DENSE_SEC or REPLAN_BASE_SEC
+        if elapsed < minFloor then
+            -- Hard anti-spam floor: even if blocked or parked inside land/dock, hold steady!
+            State.Route = (curHealth.trimmed and #curHealth.trimmed >= 2) and curHealth.trimmed or State.Route
+            State.RouteHoldReason = (speedNow < 5) and "Idle" or "Cool"
+            local rx, rz = samplePurePursuit(startPos, State.Route, lookDist)
+            if rx and rz then return rx, rz, State.Route end
+            return goalDirX, goalDirZ, State.Route
+        end
         if not mustReplan then
-            if now < State.RouteCommittedUntil or (now - State.RouteAt) < cooldown then
+            if now < State.RouteCommittedUntil or elapsed < cooldown then
                 State.Route = curHealth.trimmed
                 State.RouteHoldReason = (now < State.RouteCommittedUntil) and "Lock" or "Cool"
                 local rx, rz = samplePurePursuit(startPos, State.Route, lookDist)
@@ -1866,7 +1879,15 @@ function Map3D.PlanRoute(startPos, goalDirX, goalDirZ, profile, snap, extraMargi
         end
     end
 
-    if #State.Route >= 2 and not cfgChanged then
+    local oldLast = (#State.Route >= 2) and State.Route[#State.Route] or nil
+    local newLast = bestPath[#bestPath]
+    local endShift = (oldLast and newLast) and math.sqrt((newLast.x - oldLast.x)^2 + (newLast.z - oldLast.z)^2) or 999
+    local meaningfulSwitch = (#State.Route >= 2) and (not cfgChanged) and (
+        mode ~= State.RouteMode
+        or (candSide ~= 0 and State.CommittedSide ~= 0 and candSide ~= State.CommittedSide)
+        or endShift > 220
+    )
+    if meaningfulSwitch then
         State.RouteSwitchCount = State.RouteSwitchCount + 1
     end
     State.Route = bestPath
