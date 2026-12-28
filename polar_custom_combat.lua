@@ -449,7 +449,7 @@ local function fireFruitTapAsync(combat, remFunc, pos)
     combat._tapInFlight[remFunc] = nil
 end
 
-local function dispatchToolPulse(combat, tool, hitPart, isFruit, opts, now)
+local function dispatchToolPulse(combat, tool, hitPart, isFruit, opts, now, hrp, hum, combo)
     local visualCd = opts.alwaysActivate and 0 or (opts.visualCooldown or DEFAULT_VISUAL_COOLDOWN)
     local allowVisual = (now - (combat._lastActivateAt[tool] or 0)) >= visualCd
 
@@ -459,8 +459,21 @@ local function dispatchToolPulse(combat, tool, hitPart, isFruit, opts, now)
         if mousePos and mousePos:IsA("Vector3Value") then
             mousePos.Value = pos
         end
-        local remEvent = tool:FindFirstChild("RemoteEvent") or tool:FindFirstChildWhichIsA("RemoteEvent")
-        if remEvent then
+        local leftClickRem = tool:FindFirstChild("LeftClickRemote")
+        if leftClickRem and leftClickRem:IsA("RemoteEvent") then
+            local dirVec = (pos - hrp.Position) * Vector3.new(1, 0, 1)
+            local dirUnit
+            if dirVec.Magnitude > 0.01 then
+                dirUnit = dirVec.Unit
+            else
+                local lv = hrp.CFrame.LookVector * Vector3.new(1, 0, 1)
+                dirUnit = (lv.Magnitude > 0.01) and lv.Unit or Vector3.new(0, 0, 1)
+            end
+            local isGrounded = hum.FloorMaterial ~= Enum.Material.Air
+            leftClickRem:FireServer(dirUnit, combo or 1, isGrounded)
+        end
+        local remEvent = tool:FindFirstChild("RemoteEvent")
+        if remEvent and remEvent:IsA("RemoteEvent") then
             remEvent:FireServer(pos)
         end
         local remFunc = tool:FindFirstChild("RemoteFunction") or tool:FindFirstChildWhichIsA("RemoteFunction")
@@ -478,7 +491,8 @@ local function dispatchToolPulse(combat, tool, hitPart, isFruit, opts, now)
         end
         if allowVisual then
             combat._lastActivateAt[tool] = now
-            if not opts.skipFruitCas and GlobalModule and GlobalModule.casFunc then
+            -- GlobalModule.casFunc blocks synchronously (~1.6s) during DevilFruit M1s; only run when explicitly requested
+            if opts.runFruitCas == true and not opts.skipFruitCas and GlobalModule and GlobalModule.casFunc then
                 local u15 = {
                     KeyCode = Enum.KeyCode.G,
                     UserInputState = Enum.UserInputState.Begin,
@@ -552,7 +566,7 @@ function PolarCombat:ExecuteAttack(targetMob, targetHitPart, opts)
     pcall(dispatchServerHits, cd, combo, hitPart, cluster, opts.skipRegisterAttack)
 
     -- 7. Trigger non-blocking Fruit TAP + smooth cosmetic Tool Activation
-    pcall(dispatchToolPulse, self, tool, hitPart, isFruit, opts, now)
+    pcall(dispatchToolPulse, self, tool, hitPart, isFruit, opts, now, hrp, hum, combo)
 
     return true
 end
