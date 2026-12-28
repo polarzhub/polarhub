@@ -378,6 +378,10 @@ local State = {
         HarborExitDirX = nil,
         HarborExitDirZ = nil,
         HarborExitAt = 0,
+        HarborPath = nil,
+        HarborPathIdx = 1,
+        HarborPathAt = 0,
+        HarborPathGoalDist = 0,
         FpBuffer = {},
     },
     SpyStatusText = "Sin consultar",
@@ -1651,6 +1655,10 @@ function Hazards.Nav.Reset()
     nav.HarborExitDirX = nil
     nav.HarborExitDirZ = nil
     nav.HarborExitAt = 0
+    nav.HarborPath = nil
+    nav.HarborPathIdx = 1
+    nav.HarborPathAt = 0
+    nav.HarborPathGoalDist = 0
 end
 
 function Hazards.Nav.GetRaycastParams(boat)
@@ -1913,73 +1921,281 @@ function Hazards.Nav.SweepSegment(origin, delta, boxWidth, boxHeight, rayParams)
     return best
 end
 
--- Real 3D bay/harbor exit finder: respects the boat's current bow exit channel instead of
--- blindly following SeaMap.toShore's circular gradient across the island to another dock!
+-- Real lazy 2D Dijkstra/BFS harbor pathfinder!
+-- Discovers the true centerline water channel around complex coves/piers/peninsulas (like Tiki Outpost)
+-- instead of relying on 1D straight rays or circular SeaMap.toShore gradients.
+function Hazards.Nav.BuildHarborPath(pos, lx, lz, profile, snap, seaLevel, rayParams)
+    local sm = snap.seaMap
+    local cellSize = math.clamp(math.floor(profile.width * 0.85), 65, 90)
+    local maxCells = 24 -- covers +/- ~1800..2160 studs around the boat
+    local maxExpand = 650
+    local wantDanger = (Config.HeadingMode == "Auto Danger Zone")
+    local minGoalTS = 260
+    local ox, oz = pos.X, pos.Z
+    local curTS = snap.toShore or -1000
+    local rayCache = {}
+
+    local function cellKey(ix, iz)
+        return ix * 1000 + iz
+    end
+    local function cellToWorld(ix, iz)
+        return ox + ix * cellSize, oz + iz * cellSize
+    end
+    local function isWaterCell(ix, iz)
+        local k = cellKey(ix, iz)
+        local cached = rayCache[k]
+        if cached ~= nil then return cached end
+        local wx, wz = cellToWorld(ix, iz)
+        local open = true
+        local dDown = workspace:Raycast(Vector3.new(wx, 45, wz), Vector3.new(0, -52, 0), rayParams)
+        if dDown and dDown.Position.Y > (seaLevel + 2.5) then
+            open = false
+        end
+        rayCache[k] = open
+        return open
+    end
+    -- Penalize cells touching walls so the path naturally rides the CENTERLINE of narrow channels!
+    local function wallPenalty(ix, iz)
+        local pen = 0
+        for _, off in ipairs({ {1,0}, {-1,0}, {0,1}, {0,-1} }) do
+            if not isWaterCell(ix + off[1], iz + off[2]) then
+                pen = pen + 3.2
+            end
+        end
+        return pen
+    end
+
+    local dirs = {
+        {1, 0, 1.0}, {-1, 0, 1.0}, {0, 1, 1.0}, {0, -1, 1.0},
+        {1, 1, 1.414}, {1, -1, 1.414}, {-1, 1, 1.414}, {-1, -1, 1.414},
+    }
+
+    -- Min-heap priority queue (small binary heap, zero external deps)
+    local heap = {}
+    local function hPush(node)
+        local i = #heap + 1
+        heap[i] = node
+        while i > 1 do
+            local p = math.floor(i * 0.5)
+            if heap[p].g <= heap[i].g then break end
+            heap[p], heap[i] = heap[i], heap[p]
+            i = p
+        end
+    end
+    local function hPop()
+        local n = #heap
+        if n == 0 then return nil end
+        local top = heap[1]
+        heap[1] = heap[n]
+        heap[n] = nil
+        n = n - 1
+        local i = 1
+        while true do
+            local l, r, s = i * 2, i * 2 + 1, i
+            if l <= n and heap[l].g < heap[s].g then s = l end
+            if r <= n and heap[r].g < heap[s].g then s = r end
+            if s == i then break end
+            heap[s], heap[i] = heap[i], heap[s]
+            i = s
+        end
+        return top
+    end
+
+    local startKey = cellKey(0, 0)
+    local distMap = { [startKey] = 0 }
+    local parentMap = {}
+    local coordMap = { [startKey] = { 0, 0 } }
+    hPush({ k = startKey, ix = 0, iz = 0, g = 0 })
+
+    local bestGoalKey, bestGoalScore = nil, -math.huge
+    local expanded = 0
+
+    while #heap > 0 and expanded < maxExpand do
+        local cur = hPop()
+        local curDist = distMap[cur.k]
+        if cur.g <= curDist + 0.001 then
+            expanded = expanded + 1
+            local wx, wz = cellToWorld(cur.ix, cur.iz)
+            local ts = curTS
+            if sm and type(sm.toShore) == "function" then
+                local okTS, v = pcall(sm.toShore, wx, wz)
+                if okTS and type(v) == "number" and v == v then ts = v end
+            end
+
+            -- Accept open-sea goal cells (well clear of shoreline)
+            if expanded > 3 and ts >= minGoalTS then
+                local openAdj = (wallPenalty(cur.ix, cur.iz) == 0) and 40 or 0
+                local dScore = 0
+                if wantDanger and sm and type(sm.level) == "function" then
+                    local okL, lv = pcall(sm.level, wx + (wx - ox) * 2.5, wz + (wz - oz) * 2.5)
+                    if okL and type(lv) == "number" and lv == lv then dScore = lv * 65 end
+                end
+                -- Mild preference for moving forward off bow on ties
+                local dx, dz = wx - ox, wz - oz
+                local dm = math.sqrt(dx * dx + dz * dz)
+                local fwdBonus = (dm > 1) and ((dx * lx + dz * lz) / dm * 12) or 0
+                local gScore = dScore + openAdj + fwdBonus - cur.g * 1.15
+                if gScore > bestGoalScore then
+                    bestGoalScore = gScore
+                    bestGoalKey = cur.k
+                end
+                -- Stop early once we have a high-confidence Danger Sea or very close clean exit
+                if (wantDanger and dScore >= 18 and openAdj > 0) or (not wantDanger and openAdj > 0 and expanded > 60) then
+                    break
+                end
+            end
+
+            -- Fallback: track furthest open-sea progress even if maxExpand caps inside huge harbor
+            if not bestGoalKey and expanded > 6 and ts > curTS + 150 then
+                local gScore = (ts - curTS) * 0.4 - cur.g * 0.5
+                if gScore > bestGoalScore then
+                    bestGoalScore = gScore
+                    bestGoalKey = cur.k
+                end
+            end
+
+            for _, d in ipairs(dirs) do
+                local nx, nz = cur.ix + d[1], cur.iz + d[2]
+                if math.abs(nx) <= maxCells and math.abs(nz) <= maxCells and isWaterCell(nx, nz) then
+                    -- Prevent diagonal corner-cutting across land
+                    local diagOk = true
+                    if d[1] ~= 0 and d[2] ~= 0 then
+                        diagOk = isWaterCell(cur.ix + d[1], cur.iz) and isWaterCell(cur.ix, cur.iz + d[2])
+                    end
+                    if diagOk then
+                        local nk = cellKey(nx, nz)
+                        local stepCost = d[3] + wallPenalty(nx, nz)
+                        local ng = curDist + stepCost
+                        local old = distMap[nk]
+                        if not old or ng < old then
+                            distMap[nk] = ng
+                            parentMap[nk] = cur.k
+                            coordMap[nk] = { nx, nz }
+                            hPush({ k = nk, ix = nx, iz = nz, g = ng })
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if not bestGoalKey or bestGoalKey == startKey then
+        return nil
+    end
+
+    -- Reconstruct world-space polyline from start to open-sea exit
+    local rev = {}
+    local k = bestGoalKey
+    local guard = 0
+    while k and k ~= startKey and guard < 200 do
+        guard = guard + 1
+        local c = coordMap[k]
+        local wx, wz = cellToWorld(c[1], c[2])
+        table.insert(rev, Vector3.new(wx, seaLevel + 6, wz))
+        k = parentMap[k]
+    end
+    local path = {}
+    for i = #rev, 1, -1 do
+        table.insert(path, rev[i])
+    end
+    if #path == 0 then return nil end
+    return path
+end
+
+-- Real 3D bay/harbor exit finder backed by BuildHarborPath (with ray-fan fallback)
 function Hazards.Nav.PickHarborExit(pos, lx, lz, profile, snap, seaLevel, rayParams)
     local nav = State.Nav
+    local now = os.clock()
+
+    -- 1. Advance along cached HarborPath if valid & recent
+    if nav.HarborPath and #nav.HarborPath > 0 and (now - nav.HarborPathAt) < 20 then
+        local idx = nav.HarborPathIdx or 1
+        while idx < #nav.HarborPath do
+            local wp = nav.HarborPath[idx]
+            local d = math.sqrt((wp.X - pos.X)^2 + (wp.Z - pos.Z)^2)
+            if d < math.max(profile.width * 1.4, 150) then
+                idx = idx + 1
+            else
+                break
+            end
+        end
+        nav.HarborPathIdx = idx
+        -- Look ahead ~220..300st along the polyline for smooth curved steering
+        local targetWP = nav.HarborPath[idx]
+        for j = idx, #nav.HarborPath do
+            local wp = nav.HarborPath[j]
+            local d = math.sqrt((wp.X - pos.X)^2 + (wp.Z - pos.Z)^2)
+            targetWP = wp
+            if d >= 240 then break end
+        end
+        -- Check boat hasn't drifted way off the path (>420st from current WP)
+        local distCur = math.sqrt((nav.HarborPath[idx].X - pos.X)^2 + (nav.HarborPath[idx].Z - pos.Z)^2)
+        if distCur <= 420 then
+            local dx, dz = targetWP.X - pos.X, targetWP.Z - pos.Z
+            local m = math.sqrt(dx * dx + dz * dz)
+            if m > 1 then
+                nav.HarborExitDirX, nav.HarborExitDirZ = dx / m, dz / m
+                return dx / m, dz / m
+            end
+        end
+    end
+
+    -- 2. Compute fresh centerline harbor escape path via lazy 2D Dijkstra
+    local okPath, path = pcall(Hazards.Nav.BuildHarborPath, pos, lx, lz, profile, snap, seaLevel, rayParams)
+    if okPath and path and #path > 0 then
+        nav.HarborPath = path
+        nav.HarborPathIdx = 1
+        nav.HarborPathAt = now
+        local targetWP = path[1]
+        for j = 1, #path do
+            local wp = path[j]
+            local d = math.sqrt((wp.X - pos.X)^2 + (wp.Z - pos.Z)^2)
+            targetWP = wp
+            if d >= 240 then break end
+        end
+        local dx, dz = targetWP.X - pos.X, targetWP.Z - pos.Z
+        local m = math.sqrt(dx * dx + dz * dz)
+        if m > 1 then
+            nav.HarborExitDirX, nav.HarborExitDirZ = dx / m, dz / m
+            nav.HarborExitAt = now
+            return dx / m, dz / m
+        end
+    end
+
+    -- 3. Fallback: 3D multi-direction ray fan
     local sm = snap.seaMap
     local curTS = snap.toShore or -500
     local probeY = seaLevel + 9
     local scanW = math.clamp(profile.width + 8, 22, 108)
     local maxScan = 1600
-    local now = os.clock()
-
-    local function measureDir(dx, dz)
-        local o = Vector3.new(pos.X + dx * 18, probeY, pos.Z + dz * 18)
-        local vec = Vector3.new(dx * maxScan, 0, dz * maxScan)
-        local rHit = workspace:Raycast(o, vec, rayParams)
-        local rayClr = rHit and (rHit.Distance + 18) or (maxScan + 18)
-        local bHit = Hazards.Nav.SweepSegment(o, vec, scanW, math.min(profile.sweepHeight, 26), rayParams)
-        local boxClr = bHit and (bHit.dist + 18) or (maxScan + 18)
-        local endTS = curTS
-        local endDanger = 0
-        if sm and type(sm.toShore) == "function" then
-            local checkD = math.min(math.max(boxClr, rayClr * 0.8), maxScan)
-            local okTS, ts = pcall(sm.toShore, pos.X + dx * checkD, pos.Z + dz * checkD)
-            if okTS and type(ts) == "number" and ts == ts then endTS = ts end
-        end
-        if sm and type(sm.level) == "function" and Config.HeadingMode == "Auto Danger Zone" then
-            local okL, lv = pcall(sm.level, pos.X + dx * 4500, pos.Z + dz * 4500)
-            if okL and type(lv) == "number" and lv == lv then endDanger = math.clamp(lv, 0, 6) end
-        end
-        return boxClr, rayClr, endTS, endDanger
-    end
-
-    -- 1. Keep latched bay exit if still clearly open (prevents flip-flopping between docks!)
-    if nav.HarborExitDirX and nav.HarborExitDirZ and (now - nav.HarborExitAt) < 12 then
-        local bClr, rClr = measureDir(nav.HarborExitDirX, nav.HarborExitDirZ)
-        if bClr >= 550 or rClr >= 1050 then
-            return nav.HarborExitDirX, nav.HarborExitDirZ
-        end
-    end
-
-    -- 2. Scan 12 directions relative to bow: prefer open bow channel & real Danger Sea!
     local bestScore, bestDX, bestDZ = -math.huge, lx, lz
     for ang = -150, 180, 30 do
         local rad = math.rad(ang)
         local ca, sa = math.cos(rad), math.sin(rad)
         local dx = lx * ca + (-lz) * sa
         local dz = lz * ca + lx * sa
-        local bClr, rClr, endTS, endDanger = measureDir(dx, dz)
-        local tsGain = math.clamp(endTS - curTS, -500, 1500)
-        local bowAlign = ca -- +1 straight ahead off bow, -1 straight behind
-        local forwardBayBonus = 0
-        if math.abs(ang) <= 45 and (bClr >= 900 or (rClr >= 1200 and tsGain > 200)) then
-            forwardBayBonus = 1800
-        elseif math.abs(ang) <= 60 and bClr >= 550 and tsGain > 150 then
-            forwardBayBonus = 650
+        local o = Vector3.new(pos.X + dx * 18, probeY, pos.Z + dz * 18)
+        local vec = Vector3.new(dx * maxScan, 0, dz * maxScan)
+        local rHit = workspace:Raycast(o, vec, rayParams)
+        local rayClr = rHit and (rHit.Distance + 18) or (maxScan + 18)
+        local bHit = Hazards.Nav.SweepSegment(o, vec, scanW, math.min(profile.sweepHeight, 26), rayParams)
+        local boxClr = bHit and (bHit.dist + 18) or (maxScan + 18)
+        local endTS, endDanger = curTS, 0
+        if sm and type(sm.toShore) == "function" then
+            local okTS, ts = pcall(sm.toShore, pos.X + dx * math.min(boxClr, maxScan), pos.Z + dz * math.min(boxClr, maxScan))
+            if okTS and type(ts) == "number" and ts == ts then endTS = ts end
         end
-        -- Strongly prefer bay channels that lead out into real Danger Ocean (e.g. West/SW behind Tiki)
-        local dangerBonus = (bClr >= 400 or rClr >= 600) and (endDanger * 950) or 0
-        local score = bClr * 1.15 + rClr * 0.45 + tsGain * 0.45 + bowAlign * 420 + forwardBayBonus + dangerBonus
+        if sm and type(sm.level) == "function" and Config.HeadingMode == "Auto Danger Zone" then
+            local okL, lv = pcall(sm.level, pos.X + dx * 4500, pos.Z + dz * 4500)
+            if okL and type(lv) == "number" and lv == lv then endDanger = math.clamp(lv, 0, 6) end
+        end
+        local score = bClr * 1.1 + rClr * 0.55 + math.clamp(endTS - curTS, -400, 1200) * 0.4 + endDanger * 900
         if score > bestScore then
             bestScore = score
             bestDX, bestDZ = dx, dz
         end
     end
-
-    nav.HarborExitDirX = bestDX
-    nav.HarborExitDirZ = bestDZ
+    nav.HarborExitDirX, nav.HarborExitDirZ = bestDX, bestDZ
     nav.HarborExitAt = now
     return bestDX, bestDZ
 end
@@ -2611,6 +2827,8 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
     elseif snap.toShore and snap.toShore >= 360 then
         nav.HarborExitDirX = nil
         nav.HarborExitDirZ = nil
+        nav.HarborPath = nil
+        nav.HarborPathIdx = 1
     end
 
     local tm = math.sqrt(targetX * targetX + targetZ * targetZ)
@@ -2626,6 +2844,9 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
             nav.ProgressPos = pos
             nav.ProgressAt = now
             if moved < 12 and Config.NavAutoReverse then
+                -- Force recompute of HarborPath so stuck recovery picks an alternate open channel!
+                nav.HarborPath = nil
+                nav.HarborPathIdx = 1
                 local rL = workspace:Raycast(Vector3.new(pos.X, seaLevel + 10, pos.Z), Vector3.new(lz * 220, 0, -lx * 220), rayParams)
                 local rR = workspace:Raycast(Vector3.new(pos.X, seaLevel + 10, pos.Z), Vector3.new(-lz * 220, 0, lx * 220), rayParams)
                 local dL = rL and rL.Distance or 220
