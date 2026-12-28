@@ -102,6 +102,18 @@ end
 local cacheBuster = "?t=" .. tostring(os.time())
 
 local function LoadScriptFile(fileName)
+	-- Remoto primero por defecto para evitar copias viejas en workspace/ del ejecutor.
+	-- Solo usa archivos locales primero si getgenv().PolarUseLocal == true.
+	if not getgenv().PolarUseLocal then
+		local okR, resR = pcall(function()
+			local src = game:HttpGet(baseURL .. fileName .. cacheBuster)
+			local fn, err = loadstring(src)
+			if not fn then error(tostring(err), 0) end
+			return fn()
+		end)
+		if okR then return true, resR end
+		warn("[Polar Hub] Fallo remoto (" .. tostring(fileName) .. "), intentando local: " .. tostring(resR))
+	end
 	if readfile then
 		local localPaths = {fileName, "polarhub_repo/" .. fileName}
 		for _, p in ipairs(localPaths) do
@@ -115,14 +127,13 @@ local function LoadScriptFile(fileName)
 			end
 		end
 	end
-	return pcall(function()
-		return loadstring(game:HttpGet(baseURL .. fileName .. cacheBuster))()
-	end)
+	return false, "No se pudo cargar " .. tostring(fileName)
 end
 
 getgenv().PolarLoadScript = LoadScriptFile
 getgenv().PolarBaseURL = baseURL
 getgenv().PolarCacheBuster = cacheBuster
+getgenv().PolarForceRemote = not (getgenv().PolarUseLocal == true)
 
 -- Cargar Motor de Integridad y Diagnosticos V2.0
 print("[Polar Hub] Cargando motor de integridad y diagnosticos...")
