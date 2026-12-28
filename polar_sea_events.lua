@@ -1196,6 +1196,7 @@ function Boat.GetSailingTelemetry()
             info.cruiseBonusPct = math.floor(20 * info.cruise * info.cruise * (3 - info.cruise * 2) + 0.5)
             info.windBoost = tonumber(sailing.windBoost) or 0
             info.speed = tonumber(sailing.speed) or 0
+            info.steer = tonumber(sailing.steer) or 0
             info.mode = tostring(sailing.mode or "Active")
             local driven = Boat.GetDrivenBoat()
             if driven then
@@ -1733,10 +1734,36 @@ local NAV_SENTINEL_BOOSTER = {
     pitch = 14,
 }
 
+-- Verified from ReplicatedStorage.Modules.Boats.Config & Sim.Steering:
+-- Boats without fixed turnRadius (Beast Hunter, Grand Brigade, Sentinel, etc.) have
+-- INPUT_THRESHOLD = 0.50: any |steer| < 0.50 is DEAD (decays sailing.steer straight to 0)!
 local NAV_STEER_CANDIDATES = {
-    0, -0.10, 0.10, -0.20, 0.20, -0.28, 0.28, -0.42, 0.42,
-    -0.56, 0.56, -0.72, 0.72, -0.88, 0.88, -1.0, 1.0,
+    0, -0.54, 0.54, -0.66, 0.66, -0.78, 0.78, -0.90, 0.90, -1.0, 1.0,
 }
+
+function Hazards.Nav.QuantizeSteerInput(rawSteer, liveYawRate, hasFixedTR)
+    local a = math.abs(rawSteer or 0)
+    if hasFixedTR then
+        if a < 0.06 then return 0 end
+        return math.clamp(rawSteer, -1, 1)
+    end
+    -- Boats with Sim.Steering integrator (INPUT_THRESHOLD = 0.50)
+    if a < 0.055 then
+        -- Counter-steer briefly only if rudder is swinging strongly past straight
+        if liveYawRate and math.abs(liveYawRate) > 0.22 then
+            return (liveYawRate > 0) and -0.54 or 0.54
+        end
+        return 0
+    end
+    -- Coast smoothly if small angle error & rudder already turning nicely in that direction
+    if a < 0.14 and liveYawRate and (liveYawRate * rawSteer) > 0.06 then
+        return 0
+    end
+    local sign = (rawSteer >= 0) and 1 or -1
+    -- Strictly map [0.055 .. 1.0] -> [0.54 .. 1.0] so EVERY turn command clears INPUT_THRESHOLD=0.50!
+    local mag = math.clamp(0.54 + ((a - 0.055) / 0.945) * 0.46, 0.54, 1.0)
+    return sign * mag
+end
 
 -- Local module helpers (zero dependency on `Intel`, which is declared later in this file)
 function Hazards.Nav.GetSeaMap()
@@ -3294,19 +3321,23 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         end
     end
 
-    -- Pass 1: Pure-Pursuit fidelity check FIRST!
+    -- Pass 1: Pure-Pursuit fidelity check FIRST (strictly clearing Sim.Steering INPUT_THRESHOLD=0.50!)
     -- If the direct arc straight along the drawn A*/Direct ribbon is safe, FOLLOW IT 1:1!
     local prefWidth = profile.width + effMargin * 2
     local minSafe = profile.stopDist + profile.length * 0.45
+    local liveYawRate = (tel and tonumber(tel.steer)) or 0
+    local hasFixedTR = (profile.fixedTR ~= nil and profile.fixedTR > 0)
     local best = centerEv
     local followingRibbon = false
     if routeDriven then
         local rx, rz = -lz, lx
         local pSide = targetX * rx + targetZ * rz
         local pFwd = targetX * lx + targetZ * lz
-        local directSteer = (pFwd < -0.15) and ((pSide >= 0) and 1 or -1) or math.clamp(pSide * 2.15, -1, 1)
+        local angErr = math.atan2(pSide, pFwd)
+        local rawSteer = (math.abs(angErr) >= 0.55) and ((angErr >= 0) and 1 or -1) or math.clamp(angErr * 1.65, -1, 1)
+        local directSteer = Hazards.Nav.QuantizeSteerInput(rawSteer, liveYawRate, hasFixedTR)
         local directEv = Hazards.Nav.EvaluateArc(directSteer, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, prefWidth, effMargin, seaLevel, currentLift, 0)
-        if directEv.freeDist >= math.max(minSafe, 260) and directEv.hazCost < 0.85 then
+        if directEv.freeDist >= math.max(minSafe, 240) and directEv.hazCost < 0.95 then
             best = directEv
             followingRibbon = true
         end
@@ -3452,26 +3483,27 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         nav.CommitSide = 0
     end
 
-    -- Human-like smooth steering (rate-limited pure pursuit; crisp override near hazards!)
-    local prevSteer = tonumber(nav.LastSteer) or 0
-    local steerAlpha = (best.freeDist < profile.stopDist * 1.15) and 0.85 or 0.42
-    steer = math.clamp(prevSteer + (steer - prevSteer) * steerAlpha, -1, 1)
+    -- Quantize final steer above Sim.Steering INPUT_THRESHOLD=0.50 (NO lerp into deadzone!)
+    -- Avoid double-quantizing when followingRibbon already quantized directSteer.
+    if not followingRibbon then
+        steer = Hazards.Nav.QuantizeSteerInput(steer, liveYawRate, hasFixedTR)
+    end
 
     -- Dynamic throttle modulation with anti-stall open-cove rule
     -- (prevents crawling at 16 st/s when straight water ahead is clearly open!)
     local throttle = 1.0
     if best.freeDist < profile.lookahead * 0.40 then
         throttle = math.clamp(best.freeDist / math.max(profile.lookahead * 0.40, 1), 0.48, 0.90)
-    elseif math.abs(steer) >= 0.72 then
-        throttle = 0.68
-    elseif math.abs(steer) >= 0.48 then
-        throttle = 0.84
+    elseif math.abs(steer) >= 0.90 and not followingRibbon then
+        throttle = 0.72
+    elseif math.abs(steer) >= 0.75 and not followingRibbon then
+        throttle = 0.86
     end
     if tightMode then
-        throttle = math.min(throttle, 0.72)
+        throttle = math.min(throttle, 0.74)
     end
-    if centerEv.freeDist >= 135 and centerEv.freeRatio >= 0.68 and math.abs(steer) < 0.42 then
-        throttle = math.max(throttle, 0.88)
+    if centerEv.freeDist >= 135 and centerEv.freeRatio >= 0.68 and math.abs(steer) < 0.65 then
+        throttle = math.max(throttle, 0.90)
     end
 
     local suppressBoost = flight.suppressBoost or (math.abs(steer) >= 0.56) or (best.freeDist < profile.stopDist + profile.length * 0.7)
@@ -3486,6 +3518,8 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         status = "Saliendo costa"
     elseif flight.suppressBoost and centerEv.freeRatio < 0.95 then
         status = (steer >= 0) and "Rodeando muro (Der)" or "Rodeando muro (Izq)"
+    elseif followingRibbon and math.abs(steer) >= 0.50 then
+        status = (steer >= 0) and "Siguiendo ruta (Der)" or "Siguiendo ruta (Izq)"
     elseif centerEv.freeRatio < 0.90 or (math.abs(steer) >= 0.35 and (best.hazCost > 0.2 or best.freeRatio < 0.95)) then
         status = (steer >= 0) and "Esquiva Der" or "Esquiva Izq"
     elseif centerEv.hazCost >= 0.22 and math.abs(steer) >= 0.10 then

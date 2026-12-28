@@ -51,7 +51,7 @@ local OTHER_BOAT_CAP = 5
 local SEA_CREATURE_CAP = 6
 local RENDER_INTERVAL = 0.05           -- 20 Hz smooth animation
 local SCAN_INTERVAL = 0.07
-local ASTAR_REPLAN_SEC = 0.32
+local ASTAR_REPLAN_SEC = 0.20
 local WAYPOINT_ARRIVE_DIST = 125
 
 -- Live 13x13 animated wave grid covering 2,600 x 2,600 st
@@ -466,6 +466,7 @@ function Map3D.ReadLiveBoatState()
         pos = pose and pose.Position or Vector3.zero,
         vel = velVec,
         speed = speed,
+        steer = (sailing and tonumber(sailing.steer)) or 0,
         maxSpeed = maxSpeed,
         wind = windVec,
         windBoost = (sailing and tonumber(sailing.windBoost)) or 0,
@@ -2068,13 +2069,14 @@ function Map3D.Render()
     setBeam(dyn.bowArrowShaft, 0, 34, 0, guidX * arrowLen, 34, guidZ * arrowLen, 12.5)
     dyn.bowArrowHead.CFrame = CFrame.lookAt(Vector3.new(guidX * (arrowLen + 14), 34, guidZ * (arrowLen + 14)), Vector3.new(guidX * (arrowLen + 60), 34, guidZ * (arrowLen + 60)))
 
-    -- Predicted curved hull path over next ~3.5s using steer & real turnRadius
+    -- Predicted curved hull path over next ~3.5s using REAL live sailing.steer yaw rate!
     local pSegIdx = 0
     local simX, simZ, simLx, simLz = 0, 0, lx, lz
     local simSpd = math.max(speed, 75)
     local tr = math.max(prof.turnRadius or 110, 48)
     local dt = 0.28
-    local dAng = (steerCmd * simSpd / tr) * dt
+    local liveRate = (live.steer and math.abs(live.steer) > 0.005) and live.steer or ((steerCmd * simSpd) / tr)
+    local dAng = math.clamp(liveRate * dt, -0.45, 0.45)
     for k = 1, POOL_LIMITS.predArcSegs do
         local ca, sa = math.cos(dAng), math.sin(dAng)
         local nlx = simLx * ca + (-simLz) * sa
@@ -2380,8 +2382,9 @@ function Map3D.Render()
         local danger = (nav and nav.dangerLv) or 0
         if snap and snap.seaMap and type(snap.seaMap.level) == "function" then
             local okL, lv = pcall(snap.seaMap.level, ox, oz)
-            if okL and type(lv) == "number" then danger = lv end
+            if okL and type(lv) == "number" then danger = math.clamp(math.floor(lv), 0, 6) end
         end
+        danger = math.clamp(math.floor(tonumber(danger) or 0), 0, 6)
         local spdTxt = (live.maxSpeed > 1) and string.format("%.0f/%.0f", speed, live.maxSpeed) or string.format("%.0f", speed)
         local proxTxt = (closestD < 99999) and string.format("%s %s %s", closestLbl, fmtMeters(closestD), closestDir) or "Libre"
         local gapTxt = (#State.GapGates > 0) and fmtMeters(State.GapGates[1].width) or "--"
