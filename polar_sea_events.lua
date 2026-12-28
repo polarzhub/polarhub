@@ -1675,30 +1675,42 @@ function Hazards.DesiredHeadingVector(pos)
     end
 
     local target = Config.TargetDanger or 5
+    local tx, tz = -oz, ox -- consistent clockwise tangential unit vector
     if target >= 6 then
-        if toRim < 2500 then
-            -- Approaching actual SeaFalls world rim: curve safely inward + tangential
-            return -ox * 0.65 - oz * 0.76, -oz * 0.65 + ox * 0.76
-        elseif lvl < 6 or rawDanger < 588 then
-            -- Push STRAIGHT DEEP into full Danger 6 (don't turn at 500 border!)
+        if toRim < 2800 then
+            -- Smooth blend from deep Lv6 tangent sweep to safe inward-tangent pull (zero sudden snap!)
+            local a = math.clamp((2800 - toRim) / 1400, 0, 1)
+            local s = a * a * (3 - 2 * a)
+            local rx = (0.52 * (1 - s) + (-0.68) * s)
+            local rt = (0.85 * (1 - s) + 0.73 * s)
+            local dx, dz = ox * rx + tx * rt, oz * rx + tz * rt
+            local m = math.sqrt(dx * dx + dz * dz)
+            return dx / m, dz / m
+        elseif rawDanger <= 525 then
+            -- Push STRAIGHT DEEP into full Danger 6!
             return ox, oz
         else
-            -- Deep inside full Danger 6 (588..600): sweep diagonally outward to stay deep in Lv6!
-            return ox * 0.60 - oz * 0.80, oz * 0.60 + ox * 0.80
+            -- Smoothstep blend 525 -> 592 into deep Lv6 sweeping spiral (eliminates 53-deg snap at 588!)
+            local a = math.clamp((rawDanger - 525) / 67, 0, 1)
+            local s = a * a * (3 - 2 * a)
+            local rad = 1.0 - s * 0.48
+            local tan = s * 0.854
+            local dx, dz = ox * rad + tx * tan, oz * rad + tz * tan
+            local m = math.sqrt(dx * dx + dz * dz)
+            return dx / m, dz / m
         end
     end
 
     -- Target ring midpoints (cuts: 0, 80, 160, 240, 300, 400, 500, 600)
-    local ringMin = { [1] = 115, [2] = 195, [3] = 268, [4] = 348, [5] = 445 }
-    local ringMax = { [1] = 148, [2] = 228, [3] = 290, [4] = 385, [5] = 485 }
-    local lo, hi = ringMin[target] or 445, ringMax[target] or 485
-    if lvl < target or rawDanger < lo then
-        return ox, oz
-    elseif lvl > target or rawDanger > hi then
-        return -ox, -oz
-    else
-        return -oz, ox
-    end
+    -- Smooth proportional radial-tangent spiral (eliminates 90-deg jumps at ring boundaries!)
+    local ringMid = { [1] = 120, [2] = 200, [3] = 270, [4] = 350, [5] = 450 }
+    local mid = ringMid[target] or 450
+    local err = math.clamp((mid - rawDanger) / 48, -1, 1)
+    local tan = math.sqrt(math.max(1 - err * err, 0))
+    local dx, dz = ox * err + tx * tan, oz * err + tz * tan
+    local m = math.sqrt(dx * dx + dz * dz)
+    if m > 0.001 then return dx / m, dz / m end
+    return ox, oz
 end
 
 -- ==============================================================================
@@ -1853,6 +1865,8 @@ function Hazards.Nav.Reset()
     nav.LastSteer = 0
     nav.CommitSide = 0
     nav.CommitUntil = 0
+    nav.ClearHoldAt = 0
+    nav.RibbonHoldUntil = 0
     nav.ReverseUntil = 0
     nav.ReverseSteer = 1
     nav.FlightActive = false
@@ -1873,6 +1887,27 @@ function Hazards.Nav.Reset()
     nav.HarborPathIdx = 1
     nav.HarborPathAt = 0
     nav.HarborPathGoalDist = 0
+end
+
+function Hazards.Nav.NotifyConfigChanged(reason)
+    local nav = State.Nav
+    nav.CommitSide = 0
+    nav.CommitUntil = 0
+    nav.RibbonHoldUntil = 0
+    nav.ClearHoldAt = 0
+    if reason == "Layers" or reason == "Margin" or reason == "AvoidHazards" then
+        nav.HarborPath = nil
+        nav.HarborPathIdx = 1
+    end
+    local m3d = getgenv().PolarSeaMap3D
+    if m3d then
+        if type(m3d.InvalidateRoute) == "function" then
+            pcall(m3d.InvalidateRoute, reason or "Config")
+        end
+        if type(m3d.IsOpen) == "function" and m3d.IsOpen() and type(m3d.Render) == "function" then
+            pcall(function() m3d.State.LastRenderAt = 0; m3d.Render() end)
+        end
+    end
 end
 
 function Hazards.Nav.GetRaycastParams(boat)
@@ -2933,12 +2968,16 @@ function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, p
     local freeRatio = math.clamp(freeDist / lookahead, 0, 1)
     -- Critical DWA fix: blocked arcs cannot coast on high target alignment into a wall!
     local alignWeight = (freeRatio >= 0.92) and 2.15 or (2.15 * freeRatio * freeRatio)
-    local smoothPenalty = math.abs(steerCmd - State.Nav.LastSteer) * ((freeRatio >= 0.90 and hazCost < 0.15) and 0.24 or 0.10)
+    local smoothPenalty = math.abs(steerCmd - State.Nav.LastSteer) * ((freeRatio >= 0.88 and hazCost < 0.25) and 0.42 or 0.22)
     local cruiseBonus = (Config.CruiseSmoothSteer and math.abs(steerCmd) <= 0.28 and freeRatio > 0.96 and hazCost < 0.05) and 0.35 or 0
+    -- Strong side-commitment hysteresis prevents -0.78 <-> +0.78 ping-pong in dense rock fields!
     local commitBonus = 0
     if os.clock() < State.Nav.CommitUntil and State.Nav.CommitSide ~= 0 then
-        if (steerCmd * State.Nav.CommitSide) > 0.1 then
-            commitBonus = 0.28
+        local prod = steerCmd * State.Nav.CommitSide
+        if prod > 0.1 then
+            commitBonus = 0.95
+        elseif prod < -0.1 and freeRatio >= 0.45 then
+            commitBonus = -0.68
         end
     end
     local escapeBonus = 0
@@ -3194,7 +3233,7 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         targetZ = targetZ * 0.12 + snap.fallsInZ * 2.4
     -- Real 3D Harbor-Exit mode: follow the boat's own open bay exit until clear into open sea
     -- (prevents Auto Danger Zone / circular SeaMap.toShore from routing sideways to another dock!)
-    elseif Config.NavAvoidIsles and snap.toShore and snap.toShore < 320 then
+    elseif Config.AvoidHazards and Config.NavAvoidIsles and snap.toShore and snap.toShore < 320 then
         local exX, exZ = Hazards.Nav.PickHarborExit(pos, lx, lz, profile, snap, seaLevel, rayParams)
         targetX, targetZ = exX, exZ
         exitingHarbor = true
@@ -3221,7 +3260,42 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         }
     end
 
-    -- Open-sea A* tactical routing (fuses SeaFormations + Layout.reefsIn + Waypoint!)
+    -- Direct mode when AvoidHazards toggle is off (checked BEFORE A* so turning it OFF truly disables detouring!)
+    if not Config.AvoidHazards then
+        if m3d and type(m3d.PlanRoute) == "function" then
+            pcall(m3d.PlanRoute, pos, targetX, targetZ, profile, snap, extraMargin, { includeCam = false, speed = profile.speed })
+        end
+        local rx, rz = -lz, lx
+        local sideDot = targetX * rx + targetZ * rz
+        local fwdDot = targetX * lx + targetZ * lz
+        local angErr = math.atan2(sideDot, fwdDot)
+        local rawSteer = (math.abs(angErr) >= 0.48) and ((angErr >= 0) and 1 or -1) or math.clamp(angErr * 1.85, -1, 1)
+        local liveYawRate = (tel and tonumber(tel.steer)) or 0
+        local hasFixedTR = (profile.fixedTR ~= nil and profile.fixedTR > 0)
+        local steer = Hazards.Nav.QuantizeSteerInput(rawSteer, liveYawRate, hasFixedTR)
+        nav.LastSteer = steer
+        nav.CommitSide = 0
+        nav.CommitUntil = 0
+        nav.StatusText = "Directo"
+        nav.LastFreeDist = profile.lookahead
+        nav.LastGapDist = nil
+        nav.LastThrottle = 1
+        nav.LastMode = "Direct"
+        pushMap3D("Directo")
+        return {
+            throttle = 1,
+            steer = steer,
+            flightBoost = false,
+            suppressBoost = false,
+            flightTargetLift = 0,
+            openStraight = (fwdDot > 0.90),
+            freeDist = profile.lookahead,
+            gap = nil,
+            status = "Directo",
+        }
+    end
+
+    -- Open-sea A* tactical routing (fuses SeaFormations + Layout.reefsIn + Danger + Waypoint!)
     local routeDriven = false
     if Config.Map3DUseAStar and (not exitingHarbor or (m3d and m3d.State and m3d.State.Waypoint)) and snap.fallsZone == "Safe" and m3d and type(m3d.PlanRoute) == "function" then
         local okR, rx, rz = pcall(m3d.PlanRoute, pos, targetX, targetZ, profile, snap, extraMargin, { includeCam = Config.Map3DCamScan, speed = profile.speed })
@@ -3265,34 +3339,6 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         nav.ProgressAt = now
     end
 
-    -- Direct mode when AvoidHazards toggle is off
-    if not Config.AvoidHazards then
-        local rx, rz = -lz, lx
-        local sideDot = targetX * rx + targetZ * rz
-        local fwdDot = targetX * lx + targetZ * lz
-        local steer = math.clamp(sideDot * 2.0, -1, 1)
-        if fwdDot < -0.2 then steer = (sideDot >= 0) and 1 or -1
-        elseif Config.CruiseSmoothSteer and fwdDot > 0.85 then steer = math.clamp(sideDot * 1.4, -0.28, 0.28) end
-        nav.LastSteer = steer
-        nav.StatusText = "Directo"
-        nav.LastFreeDist = profile.lookahead
-        nav.LastGapDist = nil
-        nav.LastThrottle = 1
-        nav.LastMode = "Direct"
-        pushMap3D("Directo")
-        return {
-            throttle = 1,
-            steer = steer,
-            flightBoost = false,
-            suppressBoost = false,
-            flightTargetLift = 0,
-            openStraight = (fwdDot > 0.90),
-            freeDist = profile.lookahead,
-            gap = nil,
-            status = "Directo",
-        }
-    end
-
     -- Sentinel flight-over check along desired heading
     local flight = Hazards.Nav.EvaluateFlightDodge(pos, targetX, targetZ, profile, tel, seaLevel, rayParams, snap)
     if flight.flightBoost and nav.FlightActive then
@@ -3305,6 +3351,7 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         nav.LastThrottle = 1
         nav.LastMode = "Flight"
         nav.StatusText = string.format("Vuelo +%.0fst", nav.FlightTargetLift)
+        pushMap3D(nav.StatusText)
         return {
             throttle = 1,
             steer = steer,
@@ -3357,12 +3404,17 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
         local directSteer = Hazards.Nav.QuantizeSteerInput(rawSteer, liveYawRate, hasFixedTR)
         local shortLook = math.clamp(profile.stopDist + profile.length * 1.35, 320, 480)
         local directEv = Hazards.Nav.EvaluateArc(directSteer, pos, lx, lz, targetX, targetZ, profile, snap, rayParams, profile.width + 16, math.min(effMargin, 10), seaLevel, currentLift, 0, shortLook)
-        if directEv.freeDist >= math.min(shortLook * 0.72, math.max(minSafe * 0.85, 190)) then
+        -- Ribbon hold hysteresis: avoid dropping out of Pure-Pursuit on a single 5-stud dip!
+        local holdThreshold = (now < (nav.RibbonHoldUntil or 0))
+            and math.max(145, minSafe * 0.68)
+            or math.min(shortLook * 0.72, math.max(minSafe * 0.85, 190))
+        if directEv.freeDist >= holdThreshold then
             -- Re-scale freeDist/freeRatio to full lookahead when immediate ribbon turn is clear!
             directEv.freeDist = math.max(directEv.freeDist, profile.lookahead * 0.88)
             directEv.freeRatio = math.max(directEv.freeRatio, 0.92)
             best = directEv
             followingRibbon = true
+            nav.RibbonHoldUntil = now + 0.55
         end
     end
 
@@ -3496,14 +3548,32 @@ function Hazards.Nav.Plan(boat, root, targetX, targetZ, tel)
     end
 
     local steer = math.clamp(best.steer, -1, 1)
+    local denseField = (tightMode or (snap.reefs and #snap.reefs >= 160))
+    local lockDur = denseField and 1.65 or 1.15
     if math.abs(steer) >= 0.38 and best.freeRatio < 0.99 then
         local side = (steer > 0) and 1 or -1
-        if nav.CommitSide ~= side then
+        if nav.CommitSide == 0 then
             nav.CommitSide = side
-            nav.CommitUntil = now + 1.15
+            nav.CommitUntil = now + lockDur
+        elseif nav.CommitSide ~= side then
+            -- Only flip locked side if lock expired OR current path is genuinely cramped!
+            if now >= nav.CommitUntil or best.freeDist < (revEnter + 45) then
+                nav.CommitSide = side
+                nav.CommitUntil = now + lockDur
+            end
+        elseif now >= nav.CommitUntil - 0.35 then
+            nav.CommitUntil = now + lockDur * 0.75
         end
-    elseif best.freeRatio >= 0.98 and math.abs(steer) < 0.25 then
-        nav.CommitSide = 0
+        nav.ClearHoldAt = 0
+    elseif best.freeRatio >= 0.96 and math.abs(steer) < 0.25 then
+        if (nav.ClearHoldAt or 0) == 0 then
+            nav.ClearHoldAt = now
+        elseif (now - nav.ClearHoldAt) >= 0.65 then
+            nav.CommitSide = 0
+            nav.CommitUntil = 0
+        end
+    else
+        nav.ClearHoldAt = 0
     end
 
     -- Quantize final steer above Sim.Steering INPUT_THRESHOLD=0.50 (NO lerp into deadzone!)
@@ -8484,18 +8554,27 @@ local function BuildUI()
         Name = "Rumbo",
         Options = HEADING_MODES,
         Default = Config.HeadingMode,
-        Callback = function(v) Config.HeadingMode = v end,
+        Callback = function(v)
+            Config.HeadingMode = v
+            Hazards.Nav.NotifyConfigChanged("Heading")
+        end,
     })
     SecBoat:AddSlider({
         Name = "Danger Objetivo",
         Min = 1, Max = 6, Default = Config.TargetDanger, Step = 1, Decimals = 0,
-        Callback = function(v) Config.TargetDanger = v end,
+        Callback = function(v)
+            Config.TargetDanger = v
+            Hazards.Nav.NotifyConfigChanged("Danger")
+        end,
     })
     SecBoat:AddDropdown({
         Name = "Modo Boost",
         Options = BOOST_MODES,
         Default = Config.BoostMode,
-        Callback = function(v) Config.BoostMode = v end,
+        Callback = function(v)
+            Config.BoostMode = v
+            Hazards.Nav.NotifyConfigChanged("Boost")
+        end,
     })
     local boatOptMap = {
         ["Auto Boost"] = "AutoBoost",
@@ -8513,12 +8592,16 @@ local function BuildUI()
         Callback = function(sel)
             for lbl, cfgK in pairs(boatOptMap) do Config[cfgK] = sel[lbl] == true end
             if not Config.AutoBoost then Boat.SetBoost(false) end
+            Hazards.Nav.NotifyConfigChanged("AvoidHazards")
         end,
     })
     SecBoat:AddSlider({
         Name = "Max Lift Boost",
         Min = 4, Max = 120, Default = Config.BoostMaxLift, Step = 2, Decimals = 0, Suffix = " st",
-        Callback = function(v) Config.BoostMaxLift = v end,
+        Callback = function(v)
+            Config.BoostMaxLift = v
+            Hazards.Nav.NotifyConfigChanged("Boost")
+        end,
     })
     local navOptMap = {
         ["Rocas y Muros"] = "NavAvoidRocks",
@@ -8541,6 +8624,7 @@ local function BuildUI()
         Callback = function(sel)
             for lbl, cfgK in pairs(navOptMap) do Config[cfgK] = sel[lbl] == true end
             if not Config.NavFlightDodge then State.Nav.FlightActive = false end
+            Hazards.Nav.NotifyConfigChanged("Layers")
         end,
     })
     SecBoat:AddButton({
@@ -8557,7 +8641,10 @@ local function BuildUI()
     SecBoat:AddSlider({
         Name = "Margen Casco",
         Min = 6, Max = 80, Default = Config.NavMargin, Step = 2, Decimals = 0, Suffix = " st",
-        Callback = function(v) Config.NavMargin = v end,
+        Callback = function(v)
+            Config.NavMargin = v
+            Hazards.Nav.NotifyConfigChanged("Margin")
+        end,
     })
 
     -- ================= COL 1: COMBATE MARINO =================
