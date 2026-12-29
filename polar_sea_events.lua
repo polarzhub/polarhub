@@ -158,9 +158,11 @@ local Config = {
     Map3DCamScan = true,
     NavMargin = 24,
     WalkOnWater = false,
+    StableBoatCamera = false,
 
     -- Sea Combat
     AutoHuntEvents = false,
+    AutoCollectGems = false,
     HuntSeaBeast = true,
     HuntTerrorshark = true,
     HuntSharksPiranhas = true,
@@ -390,6 +392,16 @@ local State = {
     LastBoatFuelText = "N/A",
     BoilerLowWarned = false,
     LastBoostReason = "Idle",
+    SeatWatcherConn = nil,
+    SeatReject = nil,
+    SeatCooldownUntil = setmetatable({}, { __mode = "k" }),
+    CameraShakeSuppressed = false,
+    BoatRushSuppressed = false,
+    StableCamSavedFOV = nil,
+    GemWatcherConn = nil,
+    GemDrops = {},
+    GemsPickedSession = 0,
+    LastGemFlushAt = 0,
     Nav = {
         HullCache = setmetatable({}, { __mode = "k" }),
         RayParams = nil,
@@ -863,6 +875,110 @@ function Boat.GetWindlass()
     end)
 end
 
+function Boat.GetCameraShaker()
+    return Util.SafeRequire("CameraShaker", function()
+        return require(ReplicatedStorage.Util.CameraShaker)
+    end)
+end
+
+function Boat.GetBoatRush()
+    return Util.SafeRequire("BoatRush", function()
+        return require(ReplicatedStorage.Controllers.BoatController.Rush)
+    end)
+end
+
+function Boat.IsAboardAnyBoat()
+    if Boat.GetDrivenBoat() ~= nil then
+        return true
+    end
+    local bc = Boat.GetBoatController()
+    if bc and type(bc.getDeckBoat) == "function" then
+        local ok, deckBoat = pcall(bc.getDeckBoat)
+        if ok and deckBoat ~= nil then
+            return true
+        end
+    end
+    return false
+end
+
+function Boat.RestoreStableCamera()
+    if State.CameraShakeSuppressed then
+        State.CameraShakeSuppressed = false
+        local cs = Boat.GetCameraShaker()
+        if cs and type(cs.SetEnabled) == "function" then
+            pcall(cs.SetEnabled, cs, true)
+        end
+    end
+    if State.BoatRushSuppressed then
+        State.BoatRushSuppressed = false
+        local rush = Boat.GetBoatRush()
+        if rush and type(rush.start) == "function" then
+            pcall(rush.start)
+        end
+    end
+    State.StableCamSavedFOV = nil
+end
+
+function Boat.UpdateStableCamera()
+    local want = Config.StableBoatCamera == true and Boat.IsAboardAnyBoat()
+    if not want then
+        if State.CameraShakeSuppressed or State.BoatRushSuppressed then
+            Boat.RestoreStableCamera()
+        end
+        return
+    end
+    if not State.CameraShakeSuppressed then
+        local cs = Boat.GetCameraShaker()
+        if cs and type(cs.SetEnabled) == "function" then
+            local ok = pcall(cs.SetEnabled, cs, false)
+            if ok then
+                State.CameraShakeSuppressed = true
+            end
+        end
+    end
+    if not State.BoatRushSuppressed then
+        local cam = workspace.CurrentCamera
+        local baseFov = (cam and cam.FieldOfView) or 70
+        -- BoatController.Rush widens FOV by up to +6.5 (FOV_SPEED=1.5 + FOV_CRUISE=5)
+        if baseFov > 70.05 and baseFov <= 77.5 then
+            baseFov = 70
+        end
+        State.StableCamSavedFOV = baseFov
+        pcall(function()
+            RunService:UnbindFromRenderStep("BoatRush")
+        end)
+        State.BoatRushSuppressed = true
+        if cam and math.abs(cam.FieldOfView - baseFov) > 0.05 and cam.FieldOfView <= 77.5 then
+            pcall(function() cam.FieldOfView = baseFov end)
+        end
+    end
+end
+
+function Boat.EnsureSeatWatcher()
+    if State.SeatWatcherConn then return end
+    local seatEv = Util.GetRemoteEvent("ServerSeat")
+    if not seatEv then return end
+    local ok, conn = pcall(function()
+        return seatEv.OnClientEvent:Connect(function(kind, part, reason)
+            if kind ~= "Rejected" then return end
+            local now = os.clock()
+            local rStr = tostring(reason or "")
+            State.SeatReject = {
+                seat = part,
+                reason = rStr,
+                at = now,
+            }
+            if typeof(part) == "Instance" and string.find(string.lower(rStr), "cooldown", 1, true) then
+                State.SeatCooldownUntil[part] = math.max(State.SeatCooldownUntil[part] or 0, now + 1.2)
+            end
+        end)
+    end)
+    if ok and conn then
+        State.SeatWatcherConn = conn
+        table.insert(State.Connections, conn)
+    end
+end
+
 function Boat.StripBodyMovers(hrp)
     -- Critical: ServerSeatController.LocalSeat kicks player if ANY force mover is on HRP
     if not hrp then return end
@@ -1012,15 +1128,12 @@ end
 
 function Boat.SitOnHelm(model)
     if not model or not model.Parent then return false end
+    if Boat.GetDrivenBoat() == model then return true end
     local char, hrp, hum = Util.GetCharacter()
     if not char or not hrp or not hum then return false end
 
     local helm = Boat.GetHelm(model)
     if not helm or not helm:IsA("BasePart") then return false end
-
-    -- Always strip movers BEFORE boarding ServerSeat (or legacy VehicleSeat)
-    Util.CancelMovement()
-    Boat.StripBodyMovers(hrp)
 
     local ssu = Boat.GetServerSeatUtil()
     local isServerSeat = false
@@ -1029,42 +1142,123 @@ function Boat.SitOnHelm(model)
         isServerSeat = ok and res == true
     end
 
-    local targetCF = helm.CFrame * CFrame.new(0, 3.2, 0)
-    if ssu and isServerSeat and type(ssu.getSitCFrame) == "function" then
-        local ok, cf = pcall(ssu.getSitCFrame, helm, char)
-        if ok and typeof(cf) == "CFrame" then
-            targetCF = cf
+    if isServerSeat then
+        -- Abort immediately if another player already sits at the helm
+        if ssu and type(ssu.getOccupantUserId) == "function" then
+            local okOcc, occId = pcall(ssu.getOccupantUserId, helm)
+            if okOcc and occId ~= nil and occId ~= LocalPlayer.UserId then
+                return false
+            end
         end
+        -- Respect server-reported cooldown instead of spamming sit requests
+        local cdUntil = State.SeatCooldownUntil[helm] or 0
+        if os.clock() < cdUntil then
+            return false
+        end
+        Boat.EnsureSeatWatcher()
     end
 
-    if (hrp.Position - helm.Position).Magnitude > 14 then
-        Util.SafeMoveTo(targetCF)
-        task.wait(0.2)
+    local function computeLiveSitCF()
+        local cf = helm.CFrame * CFrame.new(0, 3.2, 0)
+        if ssu and isServerSeat and type(ssu.getSitCFrame) == "function" then
+            local ok, scf = pcall(ssu.getSitCFrame, helm, char)
+            if ok and typeof(scf) == "CFrame" then
+                cf = scf
+            end
+        end
+        return cf
+    end
+
+    local function snapToHelm(cf)
+        Util.CancelMovement()
         Boat.StripBodyMovers(hrp)
-    else
         pcall(function()
-            hrp.CFrame = targetCF
+            hrp.CFrame = cf
             hrp.AssemblyLinearVelocity = Vector3.zero
             hrp.AssemblyAngularVelocity = Vector3.zero
         end)
     end
 
-    if isServerSeat then
-        local seatEv = Util.GetRemoteEvent("ServerSeat")
-        if seatEv then
-            pcall(function() seatEv:FireServer("Sit", helm) end)
-            task.wait(0.25)
-            return Boat.GetDrivenBoat() == model
+    -- Always strip movers BEFORE boarding ServerSeat (or legacy VehicleSeat)
+    Util.CancelMovement()
+    Boat.StripBodyMovers(hrp)
+
+    if not isServerSeat then
+        local targetCF = computeLiveSitCF()
+        if (hrp.Position - helm.Position).Magnitude > 14 then
+            Util.SafeMoveTo(targetCF)
+            task.wait(0.2)
+            Boat.StripBodyMovers(hrp)
+        else
+            snapToHelm(targetCF)
         end
-        return false
-    else
         if helm:IsA("VehicleSeat") or helm:IsA("Seat") then
             pcall(function() helm:Sit(hum) end)
             task.wait(0.2)
             return hum.SeatPart == helm
         end
+        return false
     end
-    return false
+
+    local seatEv = Util.GetRemoteEvent("ServerSeat")
+    if not seatEv then return false end
+
+    for attempt = 1, 3 do
+        if not Util.IsAlive() or not model.Parent or not helm.Parent then
+            return false
+        end
+        char, hrp, hum = Util.GetCharacter()
+        if not char or not hrp or not hum then
+            return false
+        end
+
+        local targetCF = computeLiveSitCF()
+        if (hrp.Position - helm.Position).Magnitude > 16 then
+            Util.SafeMoveTo(targetCF)
+            if not Util.IsAlive() or not helm.Parent then return false end
+            -- Re-snap onto live wave-shifted helm CFrame after travel so server doesn't reject TooFar
+            snapToHelm(computeLiveSitCF())
+        else
+            snapToHelm(targetCF)
+        end
+
+        local sentAt = os.clock()
+        pcall(function() seatEv:FireServer("Sit", helm) end)
+
+        -- Poll fast for approval (usually 0.06-0.12s) or immediate server rejection
+        local waitDeadline = sentAt + 0.30
+        local retryImmediate = false
+        while Util.IsAlive() and os.clock() < waitDeadline do
+            if Boat.GetDrivenBoat() == model then
+                return true
+            end
+            local rej = State.SeatReject
+            if rej and rej.at >= sentAt and (rej.seat == nil or rej.seat == helm) then
+                local lr = string.lower(rej.reason or "")
+                if string.find(lr, "toofar", 1, true) then
+                    retryImmediate = true
+                    break
+                elseif string.find(lr, "cooldown", 1, true) then
+                    State.SeatCooldownUntil[helm] = math.max(State.SeatCooldownUntil[helm] or 0, os.clock() + 1.1)
+                    return false
+                elseif string.find(lr, "occupied", 1, true)
+                    or string.find(lr, "disabled", 1, true)
+                    or string.find(lr, "blocked", 1, true) then
+                    return false
+                end
+                break
+            end
+            task.wait(0.035)
+        end
+
+        if Boat.GetDrivenBoat() == model then
+            return true
+        end
+        if not retryImmediate and attempt >= 2 then
+            break
+        end
+    end
+    return Boat.GetDrivenBoat() == model
 end
 
 function Boat.Dismount()
@@ -5337,6 +5531,332 @@ function Islands.StepChefDrops()
 end
 
 -- ==============================================================================
+-- SEA GEMS & SAILING PERKS TRACKER (Verified Modules.Gems & GemController.Ground)
+-- ==============================================================================
+local GemsTracker = {}
+
+function GemsTracker.GetGemsMod()
+    return Util.SafeRequire("GemsMod", function()
+        return require(ReplicatedStorage.Modules.Gems)
+    end)
+end
+
+function GemsTracker.GetPowerUpsMod()
+    return Util.SafeRequire("PowerUpsMod", function()
+        return require(ReplicatedStorage.Modules.DungeonCombat.PowerUps)
+    end)
+end
+
+function GemsTracker.GetSailingPerksUI()
+    return Util.SafeRequire("SailingPerksUI", function()
+        return require(ReplicatedStorage.Controllers.UI.SailingPerks)
+    end)
+end
+
+function GemsTracker.EnsureListener()
+    if State.GemWatcherConn then return end
+    local gemsMod = GemsTracker.GetGemsMod()
+    local remoteName = (gemsMod and gemsMod.REMOTE) or "Gems"
+    local ev = Util.GetRemoteEvent(remoteName)
+    if not ev then return end
+    local lifeSec = (gemsMod and gemsMod.LIMITS and gemsMod.LIMITS.LIFE) or 90
+
+    local ok, conn = pcall(function()
+        return ev.OnClientEvent:Connect(function(msg)
+            if type(msg) ~= "table" then return end
+            local now = os.clock()
+            local kind = msg.type
+
+            if kind == "Drop" and type(msg.burst) == "table" then
+                local b = msg.burst
+                -- Never auto-collect gems the local player intentionally shared/dropped
+                if b.own == true then return end
+                if type(b.id) ~= "number" or typeof(b.at) ~= "Vector3" then return end
+
+                local onModel = (typeof(b.on) == "Instance" and b.on:IsA("Model")) and b.on or nil
+                local boatId = (type(b.boatId) == "number") and b.boatId or nil
+                local readyAt = now + 0.55
+                local untilAt = now + lifeSec
+
+                local function addEntry(gemId)
+                    State.GemDrops[gemId] = {
+                        id = gemId,
+                        on = onModel,
+                        boatId = boatId,
+                        at = b.at,
+                        readyAt = readyAt,
+                        untilAt = untilAt,
+                        retryAt = 0,
+                    }
+                end
+
+                if b.slot ~= nil then
+                    addEntry(b.id)
+                else
+                    local kinds = (type(b.kinds) == "table") and b.kinds or {}
+                    for i = 1, #kinds do
+                        addEntry(b.id + i - 1)
+                    end
+                    if type(b.big) == "string" then
+                        addEntry(b.id + #kinds)
+                    end
+                end
+            elseif kind == "Pickup" then
+                if type(msg.ids) == "table" then
+                    for _, id in ipairs(msg.ids) do
+                        if State.GemDrops[id] then
+                            State.GemDrops[id] = nil
+                            State.GemsPickedSession = (State.GemsPickedSession or 0) + 1
+                        end
+                    end
+                end
+                if type(msg.refused) == "table" then
+                    for _, id in ipairs(msg.refused) do
+                        local entry = State.GemDrops[id]
+                        if entry then
+                            entry.retryAt = now + 1.6
+                        end
+                    end
+                end
+            elseif kind == "Gone" and type(msg.ids) == "table" then
+                for _, id in ipairs(msg.ids) do
+                    State.GemDrops[id] = nil
+                end
+            elseif kind == "Clear" then
+                table.clear(State.GemDrops)
+            end
+        end)
+    end)
+    if ok and conn then
+        State.GemWatcherConn = conn
+        table.insert(State.Connections, conn)
+    end
+end
+
+function GemsTracker.ResolveWorldPos(entry)
+    if not entry or typeof(entry.at) ~= "Vector3" then return nil end
+    if entry.on ~= nil or entry.boatId ~= nil then
+        local bc = Boat.GetBoatController()
+        local bu = Boat.GetBoatUtil()
+        local model = (entry.on and entry.on.Parent) and entry.on or nil
+        if not model and entry.boatId and bc and type(bc.getModelById) == "function" then
+            local ok, m = pcall(bc.getModelById, entry.boatId)
+            if ok and m and m.Parent then model = m end
+        end
+        if not model or not model.Parent then return nil end
+        local pose = nil
+        if bc and type(bc.getPose) == "function" then
+            local ok, p = pcall(bc.getPose, model)
+            if ok and typeof(p) == "CFrame" then pose = p end
+        end
+        if not pose and bu and type(bu.getRoot) == "function" then
+            local ok, r = pcall(bu.getRoot, model)
+            if ok and r and r:IsA("BasePart") then pose = r.CFrame end
+        end
+        if not pose then return nil end
+        return pose * entry.at
+    end
+    return entry.at
+end
+
+function GemsTracker.CountPending()
+    local now = os.clock()
+    local count = 0
+    for id, entry in pairs(State.GemDrops) do
+        if now >= entry.untilAt then
+            State.GemDrops[id] = nil
+        else
+            count = count + 1
+        end
+    end
+    return count
+end
+
+function GemsTracker.FlushNearby(hrpPos, force)
+    if not Config.AutoCollectGems or not hrpPos then return 0 end
+    GemsTracker.EnsureListener()
+    local now = os.clock()
+    if not force and (now - (State.LastGemFlushAt or 0)) < 0.25 then
+        return 0
+    end
+
+    local gemsMod = GemsTracker.GetGemsMod()
+    local reach = math.min(((gemsMod and gemsMod.LIMITS and gemsMod.LIMITS.REACH) or 60) - 5, 55)
+    local maxReq = (gemsMod and gemsMod.LIMITS and gemsMod.LIMITS.REQUEST) or 64
+    local batch = {}
+
+    for id, entry in pairs(State.GemDrops) do
+        if now >= entry.untilAt then
+            State.GemDrops[id] = nil
+        elseif now >= entry.readyAt and now >= entry.retryAt then
+            local wp = GemsTracker.ResolveWorldPos(entry)
+            if wp and (wp - hrpPos).Magnitude <= reach then
+                table.insert(batch, id)
+                entry.retryAt = now + 2.5
+                if #batch >= maxReq then
+                    break
+                end
+            end
+        end
+    end
+
+    if #batch > 0 then
+        State.LastGemFlushAt = now
+        local ev = Util.GetRemoteEvent((gemsMod and gemsMod.REMOTE) or "Gems")
+        if ev then
+            pcall(function() ev:FireServer({ ids = batch }) end)
+        end
+    end
+    return #batch
+end
+
+function GemsTracker.StepSweep(maxDist)
+    if not Config.AutoCollectGems then return false end
+    if State.ActiveCombat or State.ActiveRepair or State.ActiveIslandTask then return false end
+    if Boat.GetDrivenBoat() then return false end
+    local _, hrp = Util.GetCharacter()
+    if not hrp then return false end
+
+    GemsTracker.EnsureListener()
+    if GemsTracker.FlushNearby(hrp.Position, true) > 0 then
+        return false
+    end
+
+    local now = os.clock()
+    local limitDist = maxDist or 420
+    local bestPos, bestDist = nil, limitDist
+    for id, entry in pairs(State.GemDrops) do
+        if now >= entry.untilAt then
+            State.GemDrops[id] = nil
+        elseif now >= entry.retryAt then
+            local wp = GemsTracker.ResolveWorldPos(entry)
+            if wp then
+                local d = (wp - hrp.Position).Magnitude
+                if d > 52 and d < bestDist then
+                    bestDist = d
+                    bestPos = wp
+                end
+            end
+        end
+    end
+
+    if not bestPos then return false end
+    Util.SafeMoveTo(CFrame.new(bestPos + Vector3.new(0, 3, 0)))
+    task.wait(0.15)
+    local _, hrp2 = Util.GetCharacter()
+    if hrp2 then
+        GemsTracker.FlushNearby(hrp2.Position, true)
+    end
+    return true
+end
+
+function GemsTracker.PostCombatCollect()
+    if not Config.AutoCollectGems then return end
+    local _, hrp = Util.GetCharacter()
+    if not hrp then return end
+    GemsTracker.EnsureListener()
+
+    -- Give server up to 0.40s to replicate kill drop burst if none tracked yet
+    if GemsTracker.CountPending() == 0 then
+        local waitEnd = os.clock() + 0.40
+        while Util.IsAlive() and os.clock() < waitEnd and GemsTracker.CountPending() == 0 do
+            task.wait(0.08)
+        end
+    end
+
+    local deadline = os.clock() + 2.2
+    while Util.IsAlive() and os.clock() < deadline do
+        if Config.AutoHuntEvents and #Combat.FindAllTargets(Config.EventRange) > 0 then
+            break
+        end
+        local _, curHrp = Util.GetCharacter()
+        if not curHrp then break end
+        GemsTracker.FlushNearby(curHrp.Position, true)
+        if not GemsTracker.StepSweep(420) then
+            break
+        end
+    end
+end
+
+function GemsTracker.FormatSummary()
+    local gemsMod = GemsTracker.GetGemsMod()
+    local pMod = GemsTracker.GetPowerUpsMod()
+    local spCtrl = GemsTracker.GetSailingPerksUI()
+    local pending = GemsTracker.CountPending()
+    local picked = State.GemsPickedSession or 0
+
+    local totalSmall = 0
+    local topGems = {}
+    local lit = true
+    local bigMap = {}
+
+    if gemsMod then
+        local attr = LocalPlayer:GetAttribute(gemsMod.ATTRIBUTE or "Gems")
+        lit = LocalPlayer:GetAttribute(gemsMod.LIT or "GemsLit") ~= false
+        local okD, sm, bg = pcall(gemsMod.decode, attr)
+        if okD and type(sm) == "table" then
+            totalSmall = (type(gemsMod.total) == "function") and gemsMod.total(sm) or 0
+            local sorted = {}
+            for id, cnt in pairs(sm) do
+                if type(cnt) == "number" and cnt > 0 then
+                    table.insert(sorted, { id = id, cnt = cnt })
+                end
+            end
+            table.sort(sorted, function(a, b)
+                if a.cnt ~= b.cnt then return a.cnt > b.cnt end
+                return a.id < b.id
+            end)
+            for i = 1, math.min(4, #sorted) do
+                local item = sorted[i]
+                local def = type(gemsMod.get) == "function" and gemsMod.get(item.id) or nil
+                local pct = (def and type(gemsMod.percent) == "function") and gemsMod.percent(def, item.cnt) or tostring(item.cnt)
+                local lbl = (def and def.DisplayName) or item.id
+                table.insert(topGems, lbl .. " +" .. pct)
+            end
+        end
+        if okD and type(bg) == "table" then
+            bigMap = bg
+        end
+    end
+
+    local perkList = {}
+    local suspended = false
+    if spCtrl and type(spCtrl.GetView) == "function" then
+        local okV, view = pcall(spCtrl.GetView, spCtrl)
+        if okV and type(view) == "table" then
+            suspended = view.suspended == true
+            if type(view.cards) == "table" then
+                for _, card in ipairs(view.cards) do
+                    if type(card) == "table" and card.Id and (tonumber(card.Stacks) or 0) > 0 then
+                        local def = (pMod and type(pMod.get) == "function") and pMod.get(card.Id) or nil
+                        local name = (def and def.DisplayName) or tostring(card.Id)
+                        table.insert(perkList, name .. " x" .. tostring(card.Stacks))
+                    end
+                end
+            end
+        end
+    end
+    if #perkList == 0 then
+        for id, cnt in pairs(bigMap) do
+            if type(cnt) == "number" and cnt > 0 then
+                local def = (pMod and type(pMod.get) == "function") and pMod.get(id) or nil
+                local name = (def and def.DisplayName) or tostring(id)
+                table.insert(perkList, name .. " x" .. tostring(cnt))
+            end
+        end
+    end
+
+    local line1 = string.format(
+        "Gemas: %d%s | Sueltas: %d | Auto: %d",
+        totalSmall, lit and "" or " (Off)", pending, picked
+    )
+    local line2 = "Bonos: " .. ((#topGems > 0) and table.concat(topGems, ", ") or "Ninguno")
+    local perkTxt = (#perkList > 0) and table.concat(perkList, ", ") or (suspended and "Suspendidos" or "Ninguno")
+    local line3 = "Perks: " .. perkTxt
+    return line1 .. "\n" .. line2 .. "\n" .. line3
+end
+
+-- ==============================================================================
 -- SHIPWRIGHT & CHEF SUPPORT (RepairHammer, RepairSwing Perfect & ChefPlatter)
 -- ==============================================================================
 local Support = {}
@@ -8815,6 +9335,8 @@ local function FullStopAll()
     Config.AutoFish = false
     Config.AutoSellFish = false
     Config.WalkOnWater = false
+    Config.StableBoatCamera = false
+    Config.AutoCollectGems = false
     Config.MirageGearESP = false
     Config.IntelEnabled = false
 
@@ -8833,6 +9355,8 @@ local function FullStopAll()
     Support.RestoreRepairM1UpHook()
     Support.StopRepair(true)
     Boat.RestoreInputHook()
+    Boat.RestoreStableCamera()
+    table.clear(State.GemDrops)
     Hazards.Nav.Reset()
     Util.CancelMovement()
     Islands.UpdateMirageESP()
@@ -8854,6 +9378,8 @@ getgenv()._PolarSeaEventsCleanup = function()
         pcall(function() conn:Disconnect() end)
     end
     table.clear(State.Connections)
+    State.SeatWatcherConn = nil
+    State.GemWatcherConn = nil
 end
 
 -- ==============================================================================
@@ -8876,8 +9402,15 @@ task.spawn(function()
             if not hrp then
                 State.ActiveCombat = false
                 State.ActiveIslandTask = false
+                Boat.UpdateStableCamera()
                 task.wait(0.6)
                 return
+            end
+
+            -- Keep stable sailing camera & passive nearby gem pickup synced (zero movement)
+            Boat.UpdateStableCamera()
+            if Config.AutoCollectGems then
+                GemsTracker.FlushNearby(hrp.Position, false)
             end
 
             -- A. Special island / loot tasks (highest quick-grab priority)
@@ -8913,6 +9446,11 @@ task.spawn(function()
 
             -- C. Auto Reboard / Auto Buy selected boat when exploring sea
             local driven = Boat.GetDrivenBoat()
+            if not driven and not State.ActiveRepair and Config.AutoCollectGems then
+                if GemsTracker.StepSweep(420) then
+                    return
+                end
+            end
             if not driven and not State.ActiveRepair and (Config.AutoReboard or Config.AutoSail) then
                 local ownBoat = Boat.FindOwnBoat()
                 if not ownBoat and Config.AutoSail and not State.BuyingBoat and (os.clock() - (State.LastAutoBuyTick or 0)) >= 8 then
@@ -9025,6 +9563,9 @@ task.spawn(function()
                 State.CombatDodge.Retreating = false
                 State.CombatDodge.TerrorNearbyAt = 0
                 Util.CancelMovement()
+                if Config.AutoCollectGems then
+                    GemsTracker.PostCombatCollect()
+                end
                 if Config.ReturnToBoat or Config.AutoReboard then
                     local ownBoat = Boat.FindOwnBoat()
                     if ownBoat then
@@ -9206,6 +9747,11 @@ task.spawn(function()
                 )
             end
 
+            -- Compact Sailing Gems & Perks card (read-only Update 31 Modules.Gems + SailingPerks)
+            if UI.ParaPerks then
+                Util.SetPara(UI.ParaPerks, "Gemas y Perks", GemsTracker.FormatSummary())
+            end
+
             -- Compact Shipwright Repair Status
             Support.GetShipwrightProfile()
             Support.GetPlankCount()
@@ -9279,6 +9825,7 @@ local function BuildUI()
     UI.ParaDanger = SecRadar:AddParagraph({ Title = "Mar y Peligro", Text = "Escaneando..." })
     UI.ParaIslands = SecRadar:AddParagraph({ Title = "Niebla y Spawns", Text = "Escaneando..." })
     UI.ParaBoat = SecRadar:AddParagraph({ Title = "Barco y Luna", Text = "Escaneando..." })
+    UI.ParaPerks = SecRadar:AddParagraph({ Title = "Gemas y Perks", Text = "Gemas: 0 | Perks: Ninguno" })
     UI.ParaIntelAlerts = SecRadar:AddParagraph({ Title = "Alertas", Text = "Sin alertas." })
 
     SecRadar:AddToggle({
@@ -9546,17 +10093,19 @@ local function BuildUI()
         ["Esquivar Peligros"] = "AvoidHazards",
         ["Cruise +20%"] = "CruiseSmoothSteer",
         ["Caminar en Agua"] = "WalkOnWater",
+        ["Camara Estable"] = "StableBoatCamera",
     }
     local boatOptDef = {}
     for lbl, cfgK in pairs(boatOptMap) do boatOptDef[lbl] = Config[cfgK] == true end
     SecBoat:AddDropdown({
         Name = "Opciones Barco",
         Multi = true,
-        Options = { "Auto Boost", "Esquivar Peligros", "Cruise +20%", "Caminar en Agua" },
+        Options = { "Auto Boost", "Esquivar Peligros", "Cruise +20%", "Caminar en Agua", "Camara Estable" },
         Default = boatOptDef,
         Callback = function(sel)
             for lbl, cfgK in pairs(boatOptMap) do Config[cfgK] = sel[lbl] == true end
             if not Config.AutoBoost then Boat.SetBoost(false) end
+            Boat.UpdateStableCamera()
             Hazards.Nav.NotifyConfigChanged("AvoidHazards")
         end,
     })
@@ -9681,6 +10230,16 @@ local function BuildUI()
         Default = Config.AutoDodgeTerrorsharkFull,
         Callback = function(v)
             Config.AutoDodgeTerrorsharkFull = v == true
+        end,
+    })
+    SecFarm:AddToggle({
+        Name = "Auto Recoger Gemas",
+        Default = Config.AutoCollectGems,
+        Callback = function(v)
+            Config.AutoCollectGems = v == true
+            if Config.AutoCollectGems then
+                GemsTracker.EnsureListener()
+            end
         end,
     })
     SecFarm:AddDropdown({
@@ -9955,6 +10514,7 @@ SeaEvents.Combat = Combat
 SeaEvents.Cannons = Cannons
 SeaEvents.Islands = Islands
 SeaEvents.Support = Support
+SeaEvents.Gems = GemsTracker
 SeaEvents.Fishing = Fishing
 SeaEvents.Intel = Intel
 SeaEvents.StopAll = FullStopAll
@@ -9993,6 +10553,12 @@ if loadedLevi then
 end
 
 pcall(BuildUI)
+task.defer(function()
+    if Util.IsAlive() then
+        pcall(Boat.EnsureSeatWatcher)
+        pcall(GemsTracker.EnsureListener)
+    end
+end)
 if Config.IntelEnabled then
     task.defer(function()
         if Util.IsAlive() and Config.IntelEnabled then
