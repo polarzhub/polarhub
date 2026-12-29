@@ -17,18 +17,25 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 1,
-    Current = "1.5.1",
-    Tag = "v1.5.1",
+    Patch = 2,
+    Current = "1.5.2",
+    Tag = "v1.5.2",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 151,
+    BuildNumber = 152,
     ReleaseDate = "2026-12-29",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.2",
+            date = "2026-12-29",
+            highlights = {
+                "Sea Events: espera continua de companeros al bajar del barco (sin combate) y frenado rapido",
+            },
+        },
         {
             version = "1.5.1",
             date = "2026-12-29",

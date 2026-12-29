@@ -141,6 +141,8 @@ local Config = {
     CrewAllowTakeover = false,
     CrewWaitForMissing = true,
     CrewWaitTimeoutSec = 25,
+    CrewConfirmSec = 1.5,
+    CrewBrakeOnWait = true,
     CrewDetectRadius = 90,
     CrewManualIgnore = {},
     AutoReboard = false,
@@ -423,10 +425,14 @@ local State = {
     Crew = {
         TrackedBoat = nil,
         DriverHistory = {},
+        KnownCrew = {},
         PendingSnapshot = nil,
         WaitingSince = nil,
         MissingNames = {},
         AboardList = {},
+        AboardUpdatedAt = 0,
+        AboardBoat = nil,
+        Braking = false,
         DriverName = nil,
         DriverHeldSec = 0,
         YieldingToDriver = false,
@@ -1659,29 +1665,42 @@ function Crew.IsPlayerOnBoat(player, boat, boatPivot, boatSize)
         return true, (hum.SeatPart:IsA("VehicleSeat") and "Helm" or "Seat"), true
     end
 
-    -- 2. Official Update 31 hull bounds check (deck walkers!)
+    -- 2. Official Update 31 3D local bounds check (checks X, Y, and Z against exact hull+mast box)
     if not boatPivot then
         local okP, p = pcall(boat.GetPivot, boat)
         if okP and typeof(p) == "CFrame" then boatPivot = p end
     end
-    if boatPivot and bu then
-        if type(bu.isOverHull) == "function" then
-            local okH, over = pcall(bu.isOverHull, boat, boatPivot, hrp.Position)
-            if okH and over == true then
-                return true, "Deck", false
-            end
-        end
-        if type(bu.isInLocalBounds) == "function" then
+    local isSwimming = false
+    pcall(function()
+        isSwimming = (hum:GetState() == Enum.HumanoidStateType.Swimming)
+    end)
+
+    local hasOfficialBounds = false
+    if boatPivot and bu and type(bu.getLocalBounds) == "function" then
+        local okLB, lb, lbSz = pcall(bu.getLocalBounds, boat)
+        if okLB and typeof(lb) == "CFrame" and typeof(lbSz) == "Vector3" then
+            hasOfficialBounds = true
             local localPos = boatPivot:PointToObjectSpace(hrp.Position)
-            local okB, inB = pcall(bu.isInLocalBounds, localPos, boat, 12)
-            if okB and inB == true then
+            local v = lb:PointToObjectSpace(localPos)
+            local hx, hy, hz = lbSz.X * 0.5, lbSz.Y * 0.5, lbSz.Z * 0.5
+            local marginXZ = isSwimming and 0 or 4
+            local marginY = isSwimming and 0 or 5
+            if math.abs(v.X) <= (hx + marginXZ) and math.abs(v.Y) <= (hy + marginY) and math.abs(v.Z) <= (hz + marginXZ) then
+                -- If swimming right beside the hull, require actually being inside the hull footprint
+                if isSwimming then
+                    if math.abs(v.X) <= math.max(hx - 1.5, 2) and math.abs(v.Z) <= math.max(hz - 1.5, 2) then
+                        return true, "Deck", false
+                    end
+                    return false, nil, false
+                end
                 return true, "Deck", false
             end
+            return false, nil, false
         end
     end
 
-    -- 3. Fallback oriented bounding box check using BoatModelSize / GetBoundingBox
-    if boatPivot then
+    -- 3. Fallback oriented bounding box check (ONLY for legacy boats without official getLocalBounds)
+    if boatPivot and not hasOfficialBounds then
         local sz = boatSize or boat:GetAttribute("BoatModelSize")
         if typeof(sz) ~= "Vector3" then
             local okE, ext = pcall(boat.GetExtentsSize, boat)
@@ -1689,9 +1708,10 @@ function Crew.IsPlayerOnBoat(player, boat, boatPivot, boatSize)
         end
         if typeof(sz) == "Vector3" then
             local lp = boatPivot:PointToObjectSpace(hrp.Position)
-            local halfX = math.max(sz.X * 0.5, 16) + 12
-            local halfZ = math.max(sz.Z * 0.5, 22) + 14
-            local halfY = math.max(sz.Y * 0.5, 18) + 28
+            local padXZ = isSwimming and 0 or 5
+            local halfX = math.max(sz.X * 0.5, 10) + padXZ
+            local halfZ = math.max(sz.Z * 0.5, 14) + padXZ
+            local halfY = math.max(sz.Y * 0.5, 14) + (isSwimming and 4 or 20)
             if math.abs(lp.X) <= halfX and math.abs(lp.Z) <= halfZ and math.abs(lp.Y) <= halfY then
                 return true, "Deck", false
             end
@@ -1837,9 +1857,99 @@ function Crew.ShouldYieldToDriver(boat)
     return false, nil, 0, nil
 end
 
+function Crew.SyncKnownCrew(boat, aboardList)
+    if not boat or not boat.Parent then return nil end
+    local now = os.clock()
+    local allKnown = State.Crew.KnownCrew
+    for b in pairs(allKnown) do
+        if not b or not b.Parent then allKnown[b] = nil end
+    end
+    local known = allKnown[boat]
+    if not known then
+        known = {}
+        allKnown[boat] = known
+    end
+
+    local aboard = aboardList or Crew.GetAboardPlayers(boat)
+    local aboardSet = {}
+    local confirmSec = math.max(0.2, tonumber(Config.CrewConfirmSec) or 1.5)
+    local boatMoving = false
+    if Config.AutoSail and Boat.GetDrivenBoat() == boat then
+        local tel = Boat.GetSailingTelemetry()
+        local spd = math.abs(tonumber(tel.signedSpeed) or tonumber(tel.speed) or 0)
+        if spd > 15 then
+            boatMoving = true
+        end
+    end
+    local deckConfirmSec = boatMoving and math.min(confirmSec, 0.4) or confirmSec
+
+    for _, m in ipairs(aboard) do
+        aboardSet[m.userId] = m
+        local rec = known[m.userId]
+        if not rec then
+            rec = {
+                userId = m.userId,
+                name = m.name,
+                firstSeenAt = now,
+                lastOnBoatAt = now,
+                confirmed = false,
+                wasSeated = m.seated == true,
+                wasDriver = m.isDriver == true,
+                leftAt = nil,
+            }
+            known[m.userId] = rec
+        else
+            rec.name = m.name
+            rec.lastOnBoatAt = now
+            rec.leftAt = nil
+            if m.seated then rec.wasSeated = true end
+            if m.isDriver then rec.wasDriver = true end
+        end
+
+        if not rec.confirmed then
+            if m.seated or m.isDriver or rec.wasSeated or rec.wasDriver or (now - (rec.firstSeenAt or now)) >= deckConfirmSec then
+                rec.confirmed = true
+            end
+        end
+    end
+
+    local inCombatOrTask = (State.ActiveCombat == true) or (State.ActiveIslandTask == true)
+    local waitingActiveContext = (Config.AutoSail == true) or (State.Crew.PendingSnapshot ~= nil and State.Crew.PendingSnapshot.boat == boat)
+
+    for uid, rec in pairs(known) do
+        if not aboardSet[uid] then
+            local pl = Players:GetPlayerByUserId(uid)
+            if not pl or Crew.IsPlayerIgnored(pl) then
+                known[uid] = nil
+            elseif not rec.confirmed then
+                if (now - (rec.lastOnBoatAt or 0)) > 1.5 then
+                    known[uid] = nil
+                end
+            else
+                if inCombatOrTask then
+                    -- Never tick down wait timer while we are fighting or doing an island task
+                    rec.leftAt = nil
+                else
+                    if not rec.leftAt then
+                        rec.leftAt = now
+                    end
+                    -- When docked/idle (AutoSail OFF and no combat snapshot), forget walkers after 6s
+                    if not waitingActiveContext and (now - rec.leftAt) > 6.0 then
+                        known[uid] = nil
+                    end
+                end
+            end
+        end
+    end
+
+    return known
+end
+
 function Crew.CapturePreCombatSnapshot(boat)
     if not Config.CrewEnabled or not boat or not boat.Parent then return end
+    local now = os.clock()
     local aboard = Crew.GetAboardPlayers(boat)
+    local known = Crew.SyncKnownCrew(boat, aboard) or {}
     local snap = {}
     local seen = {}
     for _, m in ipairs(aboard) do
@@ -1849,16 +1959,45 @@ function Crew.CapturePreCombatSnapshot(boat)
             name = m.name,
             wasDriver = m.isDriver,
         }
+        if known[m.userId] then
+            known[m.userId].confirmed = true
+            known[m.userId].leftAt = nil
+        end
+    end
+    -- Include already-confirmed crewmates who may have jumped off 1-5s before us to attack the Sea Event
+    for uid, rec in pairs(known) do
+        if rec.confirmed and not seen[uid] then
+            local pl = Players:GetPlayerByUserId(uid)
+            if pl and not Crew.IsPlayerIgnored(pl) then
+                seen[uid] = true
+                snap[uid] = {
+                    userId = uid,
+                    name = rec.name or pl.Name,
+                    wasDriver = rec.wasDriver == true,
+                }
+                rec.leftAt = nil
+            end
+        end
     end
     -- Also capture anyone who held the helm just before dismounting (even if they stepped off 1s before us)
-    local rec = State.Crew.DriverHistory[boat]
-    if rec and rec.lastDriverUid and rec.lastDriverUid ~= LocalPlayer.UserId and not seen[rec.lastDriverUid] then
-        local pl = Players:GetPlayerByUserId(rec.lastDriverUid)
-        if pl and not Crew.IsPlayerIgnored(pl) and (os.clock() - (rec.lastSeenAt or 0)) <= 12 then
-            snap[rec.lastDriverUid] = {
-                userId = rec.lastDriverUid,
-                name = rec.lastDriverName or pl.Name,
+    local drvRec = State.Crew.DriverHistory[boat]
+    if drvRec and drvRec.lastDriverUid and drvRec.lastDriverUid ~= LocalPlayer.UserId and not seen[drvRec.lastDriverUid] then
+        local pl = Players:GetPlayerByUserId(drvRec.lastDriverUid)
+        if pl and not Crew.IsPlayerIgnored(pl) and (now - (drvRec.lastSeenAt or 0)) <= 12 then
+            snap[drvRec.lastDriverUid] = {
+                userId = drvRec.lastDriverUid,
+                name = drvRec.lastDriverName or pl.Name,
                 wasDriver = true,
+            }
+            known[drvRec.lastDriverUid] = {
+                userId = drvRec.lastDriverUid,
+                name = drvRec.lastDriverName or pl.Name,
+                firstSeenAt = now,
+                lastOnBoatAt = drvRec.lastSeenAt or now,
+                confirmed = true,
+                wasSeated = true,
+                wasDriver = true,
+                leftAt = nil,
             }
         end
     end
@@ -1866,7 +2005,7 @@ function Crew.CapturePreCombatSnapshot(boat)
         State.Crew.PendingSnapshot = {
             boat = boat,
             members = snap,
-            at = os.clock(),
+            at = now,
         }
         State.Crew.WaitingSince = nil
     end
@@ -1876,75 +2015,163 @@ function Crew.EvaluateMissingCrew(boat)
     if not Config.CrewEnabled or not Config.CrewWaitForMissing then
         State.Crew.MissingNames = {}
         State.Crew.WaitingSince = nil
-        return false, {}, 0
-    end
-    local snap = State.Crew.PendingSnapshot
-    if not snap or (boat and snap.boat ~= boat) then
-        State.Crew.MissingNames = {}
-        State.Crew.WaitingSince = nil
+        State.Crew.Braking = false
         return false, {}, 0
     end
     if not boat or not boat.Parent then
         State.Crew.PendingSnapshot = nil
         State.Crew.MissingNames = {}
         State.Crew.WaitingSince = nil
+        State.Crew.Braking = false
         return false, {}, 0
     end
-
-    local okP, piv = pcall(boat.GetPivot, boat)
-    local boatPivot = (okP and typeof(piv) == "CFrame") and piv or nil
-    local boatSize = boat:GetAttribute("BoatModelSize")
-    local missing = {}
-    local activeCount = 0
-
-    for uid, info in pairs(snap.members) do
-        local pl = Players:GetPlayerByUserId(uid)
-        if not pl or Crew.IsPlayerIgnored(pl) then
-            snap.members[uid] = nil
-        else
-            local hum = pl.Character and pl.Character:FindFirstChildOfClass("Humanoid")
-            if hum and hum.Health > 0 then
-                activeCount = activeCount + 1
-                local isOn = Crew.IsPlayerOnBoat(pl, boat, boatPivot, boatSize)
-                if not isOn then
-                    table.insert(missing, info.name)
-                end
-            else
-                -- Respawning/dead companion: keep waiting briefly within timeout
-                activeCount = activeCount + 1
-                table.insert(missing, info.name .. " (dead)")
-            end
-        end
-    end
-
-    if activeCount == 0 or #missing == 0 then
-        local wasWaiting = State.Crew.WaitingSince ~= nil
-        State.Crew.PendingSnapshot = nil
-        State.Crew.MissingNames = {}
+    if State.ActiveCombat or State.ActiveIslandTask then
         State.Crew.WaitingSince = nil
-        if wasWaiting and (os.clock() - (State.Crew.LastCompleteNotifyAt or 0)) > 4 then
-            State.Crew.LastCompleteNotifyAt = os.clock()
-            Util.Notify("Tripulacion", "Todos abordo! Reanudando navegacion.", 3)
-        end
+        State.Crew.Braking = false
         return false, {}, 0
     end
 
     local now = os.clock()
-    if not State.Crew.WaitingSince then
-        State.Crew.WaitingSince = now
+    local aboard
+    if State.Crew.AboardBoat == boat and (now - (State.Crew.AboardUpdatedAt or 0)) < 0.08 then
+        aboard = State.Crew.AboardList
+    else
+        aboard = Crew.GetAboardPlayers(boat)
+        State.Crew.AboardList = aboard
+        State.Crew.AboardBoat = boat
+        State.Crew.AboardUpdatedAt = now
     end
-    local maxWait = tonumber(Config.CrewWaitTimeoutSec) or 25
-    local rem = math.max(0, maxWait - (now - State.Crew.WaitingSince))
-    if rem <= 0 then
-        State.Crew.PendingSnapshot = nil
+
+    local known = Crew.SyncKnownCrew(boat, aboard) or {}
+    local snap = State.Crew.PendingSnapshot
+    if snap and snap.boat ~= boat then
+        if not snap.boat or not snap.boat.Parent then
+            State.Crew.PendingSnapshot = nil
+        end
+        snap = nil
+    end
+
+    -- Only enforce active missing-crew waiting while AutoSail is ON or after a combat dismount snapshot
+    if not Config.AutoSail and not snap then
         State.Crew.MissingNames = {}
         State.Crew.WaitingSince = nil
-        Util.Notify("Tripulacion", "Tiempo agotado esperando companeros; continuando.", 3)
+        State.Crew.Braking = false
         return false, {}, 0
     end
 
+    local aboardMap = {}
+    for _, m in ipairs(aboard) do
+        aboardMap[m.userId] = true
+    end
+
+    local maxWait = math.max(3, tonumber(Config.CrewWaitTimeoutSec) or 25)
+    local trackCandidates = {}
+
+    for uid, rec in pairs(known) do
+        if rec.confirmed then
+            trackCandidates[uid] = {
+                name = rec.name,
+                leftAt = rec.leftAt,
+                fromKnown = true,
+            }
+        end
+    end
+    if snap and type(snap.members) == "table" then
+        for uid, info in pairs(snap.members) do
+            if not trackCandidates[uid] then
+                trackCandidates[uid] = {
+                    name = info.name,
+                    leftAt = info.leftAt,
+                    fromSnap = true,
+                }
+            else
+                trackCandidates[uid].fromSnap = true
+            end
+        end
+    end
+
+    local missing = {}
+    local timedOutNames = {}
+    local departedCount = 0
+    local aboardTrackedCount = 0
+    local maxRem = 0
+
+    for uid, info in pairs(trackCandidates) do
+        local pl = Players:GetPlayerByUserId(uid)
+        if not pl or Crew.IsPlayerIgnored(pl) then
+            known[uid] = nil
+            if snap and snap.members then snap.members[uid] = nil end
+            departedCount = departedCount + 1
+        elseif not aboardMap[uid] then
+            local leftAt = info.leftAt
+            if not leftAt then
+                leftAt = now
+                if known[uid] then known[uid].leftAt = now end
+                if snap and snap.members and snap.members[uid] then snap.members[uid].leftAt = now end
+            end
+            local rem = math.max(0, maxWait - (now - leftAt))
+            if rem <= 0 then
+                known[uid] = nil
+                if snap and snap.members then snap.members[uid] = nil end
+                table.insert(timedOutNames, info.name or pl.Name)
+            else
+                if rem > maxRem then maxRem = rem end
+                local hum = pl.Character and pl.Character:FindFirstChildOfClass("Humanoid")
+                local pName = info.name or ((pl.DisplayName ~= "" and pl.DisplayName) or pl.Name)
+                if hum and hum.Health > 0 then
+                    table.insert(missing, pName)
+                else
+                    table.insert(missing, pName .. " (dead)")
+                end
+            end
+        else
+            aboardTrackedCount = aboardTrackedCount + 1
+            if snap and snap.members and snap.members[uid] then
+                snap.members[uid].leftAt = nil
+            end
+        end
+    end
+
+    if #timedOutNames > 0 then
+        Util.Notify("Tripulacion", "Tiempo agotado esperando a " .. table.concat(timedOutNames, ", ") .. "; continuando.", 3)
+    end
+
+    if #missing == 0 then
+        local wasWaiting = State.Crew.WaitingSince ~= nil
+        if snap and snap.boat == boat then
+            State.Crew.PendingSnapshot = nil
+        end
+        State.Crew.MissingNames = {}
+        State.Crew.WaitingSince = nil
+        State.Crew.Braking = false
+        if wasWaiting and #timedOutNames == 0 and (now - (State.Crew.LastCompleteNotifyAt or 0)) > 4 then
+            State.Crew.LastCompleteNotifyAt = now
+            if aboardTrackedCount > 0 then
+                Util.Notify("Tripulacion", "Todos abordo! Reanudando navegacion.", 3)
+            elseif departedCount > 0 then
+                Util.Notify("Tripulacion", "Companero salio del servidor; reanudando navegacion.", 3)
+            end
+        end
+        return false, {}, 0
+    end
+
+    -- Only notify on fresh wait transition while actively sailing or after combat
+    local wasWaiting = State.Crew.WaitingSince ~= nil
+    if not wasWaiting then
+        State.Crew.WaitingSince = now
+        if (Config.AutoSail or snap ~= nil) and (now - (State.Crew.LastWaitNotifyAt or 0)) > 6 then
+            State.Crew.LastWaitNotifyAt = now
+            Util.Notify(
+                "Tripulacion",
+                string.format("Companero fuera del barco: %s. %s (%ds)", table.concat(missing, ", "), Config.CrewBrakeOnWait and "Frenando y esperando" or "Esperando", math.ceil(maxRem)),
+                4
+            )
+        end
+    end
+
+    table.sort(missing)
     State.Crew.MissingNames = missing
-    return true, missing, rem
+    return true, missing, maxRem
 end
 
 function Crew.ForceReleaseDriverLock(boat)
@@ -1967,6 +2194,21 @@ function Crew.ClearMissingWait()
     State.Crew.PendingSnapshot = nil
     State.Crew.MissingNames = {}
     State.Crew.WaitingSince = nil
+    State.Crew.Braking = false
+    -- Drop currently-missing entries from KnownCrew so waiting does not re-trigger on next tick
+    local aboardSet = {}
+    for _, m in ipairs(State.Crew.AboardList or {}) do
+        aboardSet[m.userId] = true
+    end
+    for b, known in pairs(State.Crew.KnownCrew) do
+        if type(known) == "table" then
+            for uid, rec in pairs(known) do
+                if rec.leftAt ~= nil or (b == State.Crew.TrackedBoat and not aboardSet[uid]) then
+                    known[uid] = nil
+                end
+            end
+        end
+    end
 end
 
 function Crew.Update(boat)
@@ -1974,16 +2216,23 @@ function Crew.Update(boat)
     State.Crew.TrackedBoat = boat
     if not boat or not boat.Parent then
         State.Crew.AboardList = {}
+        State.Crew.AboardBoat = nil
         State.Crew.DriverName = nil
         State.Crew.DriverHeldSec = 0
         State.Crew.YieldingToDriver = false
         State.Crew.YieldReason = nil
         State.Crew.MissingNames = {}
+        State.Crew.Braking = false
         State.Crew.Status = "Sin barco"
         return
     end
 
-    State.Crew.AboardList = Crew.GetAboardPlayers(boat)
+    local now = os.clock()
+    local aboard = Crew.GetAboardPlayers(boat)
+    State.Crew.AboardList = aboard
+    State.Crew.AboardBoat = boat
+    State.Crew.AboardUpdatedAt = now
+    Crew.SyncKnownCrew(boat, aboard)
     Crew.UpdateDriverState(boat)
     local yield, yName, ySec, yReason = Crew.ShouldYieldToDriver(boat)
     local waiting, missing, rem = Crew.EvaluateMissingCrew(boat)
@@ -1991,7 +2240,8 @@ function Crew.Update(boat)
     local mySeated = Boat.GetAnySeatedBoat() == boat
     local amDriver = Boat.GetDrivenBoat() == boat
     if waiting then
-        State.Crew.Status = string.format("Esperando a %s (%ds)", table.concat(missing, ", "), math.ceil(rem))
+        local prefix = State.Crew.Braking and "Frenando | Esperando a" or "Esperando a"
+        State.Crew.Status = string.format("%s %s (%ds)", prefix, table.concat(missing, ", "), math.ceil(rem))
     elseif yield then
         if yReason == "driving_now" then
             State.Crew.Status = string.format("Conduce %s (%.0fs)%s", tostring(yName), ySec, mySeated and " [Pasajero]" or "")
@@ -1999,14 +2249,14 @@ function Crew.Update(boat)
             State.Crew.Status = string.format("Cedido a %s (%.0fs)", tostring(yName), ySec)
         end
     elseif amDriver then
-        State.Crew.Status = (#State.Crew.AboardList > 0)
-            and string.format("Conduces tu (+%d)", #State.Crew.AboardList)
+        State.Crew.Status = (#aboard > 0)
+            and string.format("Conduces tu (+%d)", #aboard)
             or "Conduces tu (Solo)"
     elseif mySeated then
         State.Crew.Status = "Abordo (Pasajero)"
     else
-        State.Crew.Status = (#State.Crew.AboardList > 0)
-            and string.format("Tripulacion: %d", #State.Crew.AboardList)
+        State.Crew.Status = (#aboard > 0)
+            and string.format("Tripulacion: %d", #aboard)
             or "Solo"
     end
 end
@@ -2023,6 +2273,13 @@ function Crew.FormatStatusCard()
         local tag = m.isDriver and " (Cond)" or (m.seated and (" (" .. m.seatRole .. ")") or "")
         table.insert(names, m.name .. tag)
     end
+    local knownCount = 0
+    local known = State.Crew.KnownCrew[boat]
+    if type(known) == "table" then
+        for _, rec in pairs(known) do
+            if rec.confirmed then knownCount = knownCount + 1 end
+        end
+    end
     local crewLine = (#names > 0) and table.concat(names, ", ") or "Ninguno"
     local modeLine = Config.BoatTargetMode == "Seleccionado"
         and ("Seleccionado: " .. disp)
@@ -2031,11 +2288,12 @@ function Crew.FormatStatusCard()
         and (Config.CrewAllowTakeover and "Tomar: ON" or string.format("Lock: %ds/%ds", tonumber(Config.CrewDriverLockSec) or 4, tonumber(Config.CrewDriverReleaseSec) or 3))
         or "Respetar: OFF"
     return string.format(
-        "%s | Dueño: %s\nEstado: %s\nAbordo: %s | %s",
+        "%s | Dueno: %s\nEstado: %s\nAbordo: %s (Confirm: %d) | %s",
         modeLine,
         tostring(owner.ownerName or "Libre"),
         tostring(State.Crew.Status),
         crewLine,
+        knownCount,
         lockInfo
     )
 end
@@ -2528,6 +2786,7 @@ function Boat.GetSailingTelemetry()
         cruiseBonusPct = 0,
         windBoost = 0,
         speed = 0,
+        signedSpeed = 0,
         maxSpeed = 0,
         mode = "N/A",
         hasBooster = false,
@@ -2554,6 +2813,7 @@ function Boat.GetSailingTelemetry()
             info.cruiseBonusPct = math.floor(20 * info.cruise * info.cruise * (3 - info.cruise * 2) + 0.5)
             info.windBoost = tonumber(sailing.windBoost) or 0
             info.speed = tonumber(sailing.speed) or 0
+            info.signedSpeed = info.speed
             info.steer = tonumber(sailing.steer) or 0
             info.mode = tostring(sailing.mode or "Active")
             local driven = Boat.GetDrivenBoat()
@@ -2586,6 +2846,7 @@ function Boat.GetSailingTelemetry()
                 info.cruiseBonusPct = math.floor(20 * info.cruise * info.cruise * (3 - info.cruise * 2) + 0.5)
                 info.windBoost = tonumber(aboard.windBoost) or 0
                 info.speed = tonumber(aboard.speed) or 0
+                info.signedSpeed = info.speed
                 info.mode = tostring(aboard.mode or "Active")
             end
         end
@@ -10413,12 +10674,13 @@ task.spawn(function()
                 yieldingToCompanion = true
             end
 
-            -- D. Auto Sail (Smart DWA Arc Navigation + Hull Sweep + Gap + Sentinel Flight + Crew Wait)
+            -- D. Auto Sail (Smart DWA Arc Navigation + Hull Sweep + Gap + Sentinel Flight + Crew Wait & Active Brake)
             local waitingCrew = false
             if Config.CrewEnabled and driven then
                 waitingCrew = Crew.EvaluateMissingCrew(driven)
             end
             if Config.AutoSail and driven and not State.ActiveRepair and not yieldingToCompanion and not waitingCrew then
+                State.Crew.Braking = false
                 Boat.InstallInputHook()
                 local root = Boat.GetHelm(driven) or driven.PrimaryPart
                 if root then
@@ -10442,7 +10704,36 @@ task.spawn(function()
                     -- Smart Boost (Sentinel climb-over + Anti-Glide + wall suppression)
                     Boat.UpdateAutoBoost(Config.AutoBoost, plan)
                 end
+            elseif Config.AutoSail and driven and waitingCrew and not State.ActiveRepair and not yieldingToCompanion then
+                -- Companion fell/jumped off while sailing: actively reverse-brake to stop near them (~3x faster than neutral coasting)
+                Boat.InstallInputHook()
+                Boat.SetBoost(false)
+                local root = Boat.GetHelm(driven) or driven.PrimaryPart
+                local tel = Boat.GetSailingTelemetry()
+                local fwdSpeed = tonumber(tel.signedSpeed)
+                if (not fwdSpeed or fwdSpeed == 0) and root then
+                    local okV, vel = pcall(function() return root.AssemblyLinearVelocity end)
+                    if okV and typeof(vel) == "Vector3" then
+                        fwdSpeed = vel:Dot(root.CFrame.LookVector)
+                    end
+                end
+                fwdSpeed = fwdSpeed or 0
+                local brakeThrottle = (Config.CrewBrakeOnWait and fwdSpeed > 6) and -1 or 0
+                State.Crew.Braking = (brakeThrottle < 0)
+                State.SailThrottle = brakeThrottle
+                State.SailSteer = 0
+                State.Nav.StatusText = State.Crew.Braking and "Frenando (Tripulacion)" or "Esperando Tripulacion"
+
+                local bu = Boat.GetBoatUtil()
+                local isServerBoat = bu and type(bu.isServerBoat) == "function" and bu.isServerBoat(driven)
+                if not isServerBoat and root and root:IsA("VehicleSeat") then
+                    pcall(function()
+                        root.ThrottleFloat = brakeThrottle
+                        root.SteerFloat = 0
+                    end)
+                end
             else
+                State.Crew.Braking = false
                 State.SailThrottle = 0
                 State.SailSteer = 0
                 Boat.SetBoost(false)
@@ -11236,6 +11527,13 @@ local function BuildUI()
         Callback = function(v)
             Config.CrewWaitForMissing = (v == true)
             if not v then Crew.ClearMissingWait() end
+        end,
+    })
+    SecCrew:AddToggle({
+        Name = "Frenado Rapido al Esperar",
+        Default = Config.CrewBrakeOnWait,
+        Callback = function(v)
+            Config.CrewBrakeOnWait = (v == true)
         end,
     })
     SecCrew:AddSlider({
