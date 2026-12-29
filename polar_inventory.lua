@@ -220,7 +220,10 @@ local function resolveMetaFromId(itemId)
     local idType = data.Type or data.IdType or "Unknown"
     local meta = { id = itemId, name = tostring(storageKey), type = tostring(idType) }
     _idMeta[itemId] = meta
-    _byLower[string.lower(meta.name)] = itemId
+    local lowerKey = string.lower(meta.name)
+    if not _byLower[lowerKey] then
+        _byLower[lowerKey] = itemId
+    end
     return meta
 end
 
@@ -529,29 +532,45 @@ function Inventory.GetItemInfo(nameOrId)
     local rec = Inventory.ResolveItem(nameOrId)
     if not rec then return nil end
     local keys = getKEYS()
-    local firstUid = nil
+    local selectedUid = nil
+    local uidList = {}
+    local anyEquipped = false
+    local anyFav = false
+    local bestMastery = nil
     if rec.uids then
         for k in pairs(rec.uids) do
-            if k ~= "__BASE__" then firstUid = k break end
+            local realUid = (k ~= "__BASE__") and k or nil
+            if realUid then table.insert(uidList, realUid) end
+            if selectedUid == nil and realUid then selectedUid = realUid end
+            if keys then
+                if safeReadKey(rec.id, keys.IS_EQUIPPED, realUid) == true then
+                    anyEquipped = true
+                    if realUid then selectedUid = realUid end
+                end
+                if safeReadKey(rec.id, keys.IS_FAVORITED, realUid) == true then
+                    anyFav = true
+                end
+                if bestMastery == nil then
+                    bestMastery = safeReadKey(rec.id, keys.MASTERY, realUid)
+                end
+            end
         end
     end
     local qty = Inventory.GetCount(rec.id)
-    local mastery = keys and safeReadKey(rec.id, keys.MASTERY, firstUid) or nil
-    local isOwned = keys and safeReadKey(rec.id, keys.IS_OWNED, firstUid) or (qty > 0)
-    local isEquipped = keys and safeReadKey(rec.id, keys.IS_EQUIPPED, firstUid) or false
-    local isFav = keys and safeReadKey(rec.id, keys.IS_FAVORITED, firstUid) or false
-    local combatData = keys and safeReadKey(rec.id, keys.COMBAT_DATA, firstUid) or nil
+    local isOwned = keys and safeReadKey(rec.id, keys.IS_OWNED, selectedUid) or (qty > 0)
+    local combatData = keys and safeReadKey(rec.id, keys.COMBAT_DATA, selectedUid) or nil
     local tool, where = Inventory.IsInHands(rec.name)
     return {
         id = rec.id,
         name = rec.name,
         type = rec.type,
         qty = qty,
-        uid = firstUid,
-        mastery = tonumber(mastery) or (tool and (tool:GetAttribute("Mastery") or (tool:FindFirstChild("Level") and tool.Level.Value))) or nil,
+        uid = selectedUid,
+        uids = uidList,
+        mastery = tonumber(bestMastery) or (tool and (tool:GetAttribute("Mastery") or (tool:FindFirstChild("Level") and tool.Level.Value))) or nil,
         isOwned = isOwned == true or qty > 0,
-        isEquipped = isEquipped == true or where == "Character",
-        isFavorited = isFav == true,
+        isEquipped = anyEquipped or where == "Character",
+        isFavorited = anyFav,
         combatData = combatData,
         inHands = tool ~= nil,
         handsWhere = where,
@@ -584,19 +603,35 @@ function Inventory.GetAll(filterType)
     for _, rec in pairs(_byId) do
         if rec.totalQty > 0 then
             if not wantLower or string.lower(rec.type) == wantLower then
-                local firstUid = nil
+                local selectedUid = nil
+                local anyEquipped = false
+                local anyFav = false
+                local bestMastery = nil
                 for k in pairs(rec.uids) do
-                    if k ~= "__BASE__" then firstUid = k break end
+                    local realUid = (k ~= "__BASE__") and k or nil
+                    if selectedUid == nil and realUid then selectedUid = realUid end
+                    if keys then
+                        if safeReadKey(rec.id, keys.IS_EQUIPPED, realUid) == true then
+                            anyEquipped = true
+                            if realUid then selectedUid = realUid end
+                        end
+                        if safeReadKey(rec.id, keys.IS_FAVORITED, realUid) == true then
+                            anyFav = true
+                        end
+                        if bestMastery == nil then
+                            bestMastery = safeReadKey(rec.id, keys.MASTERY, realUid)
+                        end
+                    end
                 end
                 table.insert(out, {
                     id = rec.id,
                     name = rec.name,
                     type = rec.type,
                     qty = rec.totalQty,
-                    uid = firstUid,
-                    mastery = keys and tonumber(safeReadKey(rec.id, keys.MASTERY, firstUid)) or nil,
-                    isEquipped = keys and (safeReadKey(rec.id, keys.IS_EQUIPPED, firstUid) == true) or false,
-                    isFavorited = keys and (safeReadKey(rec.id, keys.IS_FAVORITED, firstUid) == true) or false,
+                    uid = selectedUid,
+                    mastery = tonumber(bestMastery),
+                    isEquipped = anyEquipped,
+                    isFavorited = anyFav,
                 })
             end
         end
@@ -641,12 +676,11 @@ function Inventory.GetEquippedItems()
     if keys and keys.IS_EQUIPPED then
         for _, rec in pairs(_byId) do
             if rec.totalQty > 0 then
-                local firstUid = nil
                 for k in pairs(rec.uids) do
-                    if k ~= "__BASE__" then firstUid = k break end
-                end
-                if safeReadKey(rec.id, keys.IS_EQUIPPED, firstUid) == true then
-                    table.insert(list, { id = rec.id, name = rec.name, type = rec.type, uid = firstUid })
+                    local realUid = (k ~= "__BASE__") and k or nil
+                    if safeReadKey(rec.id, keys.IS_EQUIPPED, realUid) == true then
+                        table.insert(list, { id = rec.id, name = rec.name, type = rec.type, uid = realUid })
+                    end
                 end
             end
         end

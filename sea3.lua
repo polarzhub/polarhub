@@ -682,11 +682,17 @@ end)
 local DoughKingRunning = false
 
 local function GetCocoaCount()
+    if Polar and Polar.Inventory and type(Polar.Inventory.GetCount) == "function" then
+        local ok, cnt = pcall(Polar.Inventory.GetCount, "Cocoa")
+        if ok and type(cnt) == "number" then
+            return cnt
+        end
+    end
     if not CommF then return 0 end
     local ok, inv = pcall(function() return CommF:InvokeServer("getInventory") end)
     if ok and type(inv) == "table" then
         for _, item in ipairs(inv) do
-            if type(item) == "table" and item.Name == "Cocoa" then
+            if type(item) == "table" and (item.Name == "Cocoa" or item.Name == "Conjured Cocoa") then
                 return tonumber(item.Count) or tonumber(item.Amount) or 0
             end
         end
