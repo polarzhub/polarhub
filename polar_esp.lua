@@ -1,0 +1,2427 @@
+--[[
+    ==============================================================================
+    POLAR HUB | GLOBAL ESP ENGINE (BLOX FRUITS UPDATE 31)
+    ==============================================================================
+    Motor ESP global ultra-fluido basado en Drawing API con pooling (0 asignaciones
+    por frame en RenderStepped), proyeccion nativa (worldtoscreen / Camera),
+    Highlights 3D priorizados en gethui() (sin tocar workspace y bajo tope de 31),
+    cloneref en servicios y API extensible Polar.ESP para otros modulos.
+
+    Investigado y verificado directamente sobre Blox Fruits Update 31 via Madium:
+      - Jugadores: Marine (azul) vs Pirata (rojo), >= 20M Bounty/Honor intenso,
+        Aliados por tag "Ally<Name>" (AlliesRoster) en verde suave no molesto.
+      - Mobs: unicamente de las 3 islas mas cercanas (excluyendo NPCs y Bosses).
+      - NPCs: unicamente de las 6 islas mas cercanas (fusiona Workspace.NPCs +
+        ReplicatedStorage.NPCs por streaming).
+      - Islas: _WorldOrigin.Locations + Map filtrando dimensiones/pruebas.
+      - Bosses Spawn: IsBoss vivos + _WorldOrigin Respawn Markers con timer.
+      - Raid Bosses: RaidBoss vivos (sin segmentos duplicados) + SeaBeasts +
+        marcadores/nombres de jefes invocados y de evento.
+      - Barcos: Workspace.Boats + BoatInfo DisplayName + resolucion real de dueno
+        (OwnerId, BoatOwnerPrompt/PromptOwnerId, Owner, ServerSeatOccupant).
+      - Frutas (Piso / Spawn): Tools/Modelos con OriginalName/Fruit + RadarNotify.
+      - Frutas Instinct v2: AppleSpawner / BananaSpawner / PineappleSpawner (Handle).
+      - Extras: Cofres (_ChestTagged/ChestModels + ChestTypes), Flores V2,
+        Mirage Gear / Mirage / Prehistoric Egg / Kitsune / Frozen, Bayas.
+    ==============================================================================
+]]
+
+local cloneref = (type(cloneref) == "function") and cloneref or function(x) return x end
+local function Svc(name)
+    return cloneref(game:GetService(name))
+end
+
+local CollectionService = Svc("CollectionService")
+local Players = Svc("Players")
+local ReplicatedStorage = Svc("ReplicatedStorage")
+local RunService = Svc("RunService")
+local Teams = Svc("Teams")
+local Workspace = Svc("Workspace")
+
+local LocalPlayer = Players.LocalPlayer
+while not LocalPlayer do
+    task.wait(0.1)
+    LocalPlayer = Players.LocalPlayer
+end
+
+local ENV = (type(getgenv) == "function" and getgenv()) or _G
+local Polar = ENV.Polar or {}
+ENV.Polar = Polar
+
+-- Limpieza segura ante recarga / hot-reload
+if type(ENV._PolarGlobalESPCleanup) == "function" then
+    pcall(ENV._PolarGlobalESPCleanup)
+end
+
+local SESSION_ID = (ENV._PolarGlobalESPSession or 0) + 1
+ENV._PolarGlobalESPSession = SESSION_ID
+
+local function IsAlive()
+    return ENV._PolarGlobalESPSession == SESSION_ID
+end
+
+-- ==============================================================================
+-- 1. CAPACIDADES NATIVAS (MADIUM + FALLBACKS UNIVERSALES)
+-- ==============================================================================
+local HAS_DRAWING = false
+pcall(function()
+    if Drawing and type(Drawing.new) == "function" then
+        local probe = Drawing.new("Text")
+        if probe then
+            probe:Remove()
+            HAS_DRAWING = true
+        end
+    end
+end)
+
+local HAS_WORLDTOSCREEN = (type(worldtoscreen) == "function")
+local TEXT_FONT = (type(Drawing) == "table" and Drawing.Fonts and Drawing.Fonts.Plex) or 2
+
+local function GetHUI()
+    if type(gethui) == "function" then
+        local ok, root = pcall(gethui)
+        if ok and typeof(root) == "Instance" then return root end
+    end
+    return Svc("CoreGui")
+end
+
+local function GetDPIScale()
+    if type(getdpiscale) == "function" then
+        local ok, s = pcall(getdpiscale)
+        if ok and type(s) == "number" and s > 0 and s <= 4 then return s end
+    end
+    return 1
+end
+
+local function ProjectWorldPoint(cam, pos)
+    if HAS_WORLDTOSCREEN then
+        local ok, vpos, on = pcall(worldtoscreen, pos)
+        if ok and vpos then
+            return vpos.X, vpos.Y, vpos.Z, (on == true and vpos.Z > 0)
+        end
+    end
+    local vp, on = cam:WorldToViewportPoint(pos)
+    return vp.X, vp.Y, vp.Z, (on == true and vp.Z > 0)
+end
+
+-- ==============================================================================
+-- 2. CONSTANTES, TABLAS Y COLORES VERIFICADOS
+-- ==============================================================================
+local MAX_HIGHLIGHTS = 20
+local MAX_TRACERS = 16
+local BOUNTY_HIGH_THRESHOLD = 20000000
+
+local COLORS = {
+    AllySoftGreen    = Color3.fromRGB(115, 195, 135), -- Verde suave no molesto para aliados
+    MarineNormal     = Color3.fromRGB(92, 168, 240),  -- Azul marino claro/medio
+    Marine20M        = Color3.fromRGB(20, 115, 255),  -- Azul electrico intenso (>= 20M)
+    PirateNormal     = Color3.fromRGB(218, 86, 86),   -- Rojo coral/carmesi suave
+    Pirate20M        = Color3.fromRGB(255, 24, 46),   -- Rojo escarlata intenso (>= 20M)
+    PlayerNeutral    = Color3.fromRGB(220, 212, 150),
+
+    Mob              = Color3.fromRGB(255, 178, 92),
+    NPC              = Color3.fromRGB(125, 232, 185),
+    NPCRare          = Color3.fromRGB(255, 225, 95),
+    Island           = Color3.fromRGB(125, 208, 255),
+    IslandSpecial    = Color3.fromRGB(110, 245, 255),
+    Boss             = Color3.fromRGB(255, 138, 52),
+    BossTimer        = Color3.fromRGB(215, 165, 105),
+    RaidBoss         = Color3.fromRGB(255, 58, 125),
+    RaidBossTimer    = Color3.fromRGB(215, 115, 165),
+    BoatOwn          = Color3.fromRGB(95, 245, 175),
+    BoatPlayer       = Color3.fromRGB(110, 198, 255),
+    BoatNPC          = Color3.fromRGB(255, 120, 95),
+    FruitWorld       = Color3.fromRGB(255, 95, 235),
+    FruitRadar       = Color3.fromRGB(255, 155, 245),
+    InstinctApple    = Color3.fromRGB(255, 78, 88),
+    InstinctBanana   = Color3.fromRGB(255, 230, 80),
+    InstinctPine     = Color3.fromRGB(255, 190, 62),
+
+    ChestSilver      = Color3.fromRGB(180, 186, 196),
+    ChestGold        = Color3.fromRGB(255, 192, 48),
+    ChestDiamond     = Color3.fromRGB(58, 245, 205),
+    ChestMirage      = Color3.fromRGB(152, 92, 255),
+    ChestFrag        = Color3.fromRGB(235, 85, 255),
+    ChestXmas        = Color3.fromRGB(255, 70, 70),
+
+    FlowerRed        = Color3.fromRGB(255, 82, 95),
+    FlowerBlue       = Color3.fromRGB(82, 168, 255),
+    FlowerYellow     = Color3.fromRGB(255, 226, 75),
+    MirageGear       = Color3.fromRGB(80, 220, 255),
+    DragonEgg        = Color3.fromRGB(255, 120, 60),
+    Berry            = Color3.fromRGB(220, 125, 255),
+}
+
+local RAID_BOSS_SET = {
+    ["rip_indra true form"] = true,
+    ["rip_indra"] = true,
+    ["dough king"] = true,
+    ["cake prince"] = true,
+    ["darkbeard"] = true,
+    ["soul reaper"] = true,
+    ["order"] = true,
+    ["cursed captain"] = true,
+    ["greybeard"] = true,
+    ["tyrant of the skies"] = true,
+    ["core"] = true,
+    ["leviathan"] = true,
+    ["terrorshark"] = true,
+    ["kinggravelhead"] = true,
+    ["krampus"] = true,
+    ["dapper jack"] = true,
+}
+
+local BOAT_DISPLAY_FALLBACK = {
+    Dinghy = "Dinghy",
+    HarborDinghy = "Dinghy",
+    PirateSloop = "Sloop",
+    MarineSloop = "Sloop",
+    PirateBrigade = "Brigade",
+    MarineBrigade = "Brigade",
+    PirateGrandBrigade = "Grand Brigade",
+    MarineGrandBrigade = "Grand Brigade",
+    Miracle = "Miracle",
+    ["The Sentinel"] = "The Sentinel",
+    Guardian = "Guardian",
+    Lantern = "Lantern",
+    Sleigh = "Sleigh",
+    ["Beast Hunter"] = "Beast Hunter",
+    Brig = "Galleon",
+    Steamship = "Steam Galleon",
+}
+
+local RARE_NPC_NAMES = {
+    ["legendary sword dealer"] = true,
+    ["master of auras"] = true,
+    ["barista cousin"] = true,
+    ["barista"] = true,
+    ["advanced fruit dealer"] = true,
+    ["manager"] = true,
+    ["mysterious force"] = true,
+    ["mysterious scientist"] = true,
+    ["beast hunter"] = true,
+    ["shark hunter"] = true,
+}
+
+local INSTINCT_V2_SPAWNERS = {
+    { spawner = "AppleSpawner",     tool = "Apple",     label = "Manzana (Instinct V2)", color = COLORS.InstinctApple,  dimColor = Color3.fromRGB(165, 82, 88),  fallback = Vector3.new(-12818.3, 841.3, -10791.6) },
+    { spawner = "BananaSpawner",    tool = "Banana",    label = "Banana (Instinct V2)",  color = COLORS.InstinctBanana, dimColor = Color3.fromRGB(165, 152, 82), fallback = Vector3.new(4175.2, 562.7, -6109.3) },
+    { spawner = "PineappleSpawner", tool = "Pineapple", label = "Pina (Instinct V2)",    color = COLORS.InstinctPine,   dimColor = Color3.fromRGB(165, 128, 72), fallback = Vector3.new(-855.5, 67.4, 6034.3) },
+}
+
+-- Sub-landmarks contenidos dentro de una isla principal (evita consumir 3 slots de islas con 1 sola isla)
+local SUB_LANDMARK_PARENT = {
+    ["mansion"] = "Floating Turtle",
+    ["l'eglise de prophetie"] = "Floating Turtle",
+    ["dragon dojo"] = "Hydra Island",
+    ["secret temple"] = "Hydra Island",
+    ["friendly arena"] = "Hydra Island",
+    ["beautiful pirate domain"] = "Hydra Island",
+    ["sealed cavern"] = "Submerged Island",
+}
+
+-- ==============================================================================
+-- 3. CONFIGURACION Y ESTADO GLOBAL
+-- ==============================================================================
+local Config = {
+    Enabled = false,
+    Players = true,
+    Mobs = true,                 -- Solo 3 islas mas cercanas
+    NPCs = true,                 -- Solo 6 islas mas cercanas
+    Islands = true,
+    Fruits = true,               -- Frutas en el piso / spawneadas
+    InstinctFruits = true,       -- Piña, Manzana, Banana (Instinct V2)
+    Bosses = true,               -- Bosses normales vivos + respawn timers
+    RaidBosses = true,           -- Raid bosses / Sea bosses / invocados por tiempo
+    Boats = true,                -- Barcos + dueño + nombre
+    Chests = false,              -- Extra: Cofres (Silver/Gold/Diamond/Mirage/Frag/Xmas)
+    Specials = true,             -- Extra: Flores V2, Mirage Gear, Egg, Kitsune, NPCs raros
+    Berries = false,             -- Extra: Arbustos de Bayas
+
+    -- Opciones de comportamiento y visuales
+    ShowBoxes2D = true,
+    ShowHealthBars = true,
+    ShowHighlights = true,
+    ShowTracers = false,
+    ShowBossTimers = true,
+    ShowInactiveInstinct = true,
+    TreatMarineTeamAsAlly = false,
+    MaxDistance = 20000,         -- 1000..30000
+    TextSize = 13,               -- 11..18
+}
+
+local State = {
+    Running = true,
+    Targets = {},                -- Lista construida por CollectAllTargets() para RenderStepped
+    DynamicTargets = {},         -- Lookup [key] -> target con .inst / .hrp para lectura suave cada frame
+    DrawingSlots = {},           -- Pool Drawing por indice
+    TracerLines = {},            -- Pool Line por indice
+    HighlightMap = {},           -- [Instance] = Highlight en gethui()
+    HighlightFolder = nil,
+    FallbackBillboards = {},     -- [Instance] = BillboardGui en gethui() si no existe Drawing
+
+    CachedIslands = {},
+    LastIslandScan = 0,
+    Nearest3Islands = {},
+    Nearest6Islands = {},
+
+    CachedRSNPCs = {},
+    LastRSNPCScan = 0,
+    UserIdNameCache = {},
+    UserIdPending = {},
+
+    RadarFruitPos = nil,
+    RadarFruitAt = 0,
+    RadarConn = nil,
+
+    CustomLayers = {},           -- [id] = { id, enabled, provider, opts }
+    CustomTargets = {},          -- [key] = targetTable
+
+    Stats = {
+        total = 0,
+        players = 0,
+        mobs = 0,
+        npcs = 0,
+        islands = 0,
+        fruits = 0,
+        instinct = 0,
+        bosses = 0,
+        raidBosses = 0,
+        boats = 0,
+        chests = 0,
+        specials = 0,
+        berries = 0,
+    },
+
+    Connections = {},
+    UISections = {},
+}
+
+local UI = {}
+
+-- ==============================================================================
+-- 4. HELPERS GENERALES (NOMBRE FRUTAS, BARCOS, ISLAS, BOUNTY, ALIADOS)
+-- ==============================================================================
+local BoatInfoList = nil
+local FruitNameFn = nil
+
+pcall(function()
+    local mods = ReplicatedStorage:FindFirstChild("Modules")
+    local bi = mods and mods:FindFirstChild("BoatInfo")
+    if bi and bi:IsA("ModuleScript") then
+        local ok, res = pcall(require, bi)
+        if ok and type(res) == "table" and type(res.List) == "table" then
+            BoatInfoList = res.List
+        end
+    end
+    local asset = mods and mods:FindFirstChild("Asset")
+    local gfn = asset and asset:FindFirstChild("GetFruitName")
+    if gfn and gfn:IsA("ModuleScript") then
+        local ok, res = pcall(require, gfn)
+        if ok and type(res) == "function" then
+            FruitNameFn = res
+        end
+    end
+end)
+
+local function FormatCleanFruitName(raw)
+    if type(raw) ~= "string" or raw == "" then return "" end
+    if FruitNameFn then
+        local ok, res = pcall(FruitNameFn, raw, true)
+        if ok and type(res) == "string" and res ~= "" then
+            return res
+        end
+    end
+    return raw
+end
+
+local function StripAccentsSimple(s)
+    s = tostring(s or "")
+    s = string.gsub(s, "É", "e")
+    s = string.gsub(s, "È", "e")
+    s = string.gsub(s, "é", "e")
+    s = string.gsub(s, "è", "e")
+    s = string.gsub(s, "Á", "a")
+    s = string.gsub(s, "á", "a")
+    s = string.gsub(s, "Í", "i")
+    s = string.gsub(s, "í", "i")
+    s = string.gsub(s, "Ó", "o")
+    s = string.gsub(s, "ó", "o")
+    s = string.gsub(s, "Ú", "u")
+    s = string.gsub(s, "ú", "u")
+    s = string.gsub(s, "Ñ", "n")
+    s = string.gsub(s, "ñ", "n")
+    return string.lower(s)
+end
+
+local function FormatNumberCompact(n)
+    n = tonumber(n) or 0
+    if n >= 1000000 then
+        local m = n / 1000000
+        if m >= 10 then
+            return string.format("%.1fM", m)
+        end
+        return string.format("%.2fM", m)
+    elseif n >= 1000 then
+        return string.format("%dK", math.floor(n / 1000))
+    end
+    return tostring(math.floor(n))
+end
+
+local function FormatDistanceMeters(studs)
+    return string.format("%dm", math.max(0, math.floor((tonumber(studs) or 0) + 0.5)))
+end
+
+local function GetLocalRoot()
+    local char = LocalPlayer.Character
+    if not char or not char.Parent then return nil end
+    local hrp = char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart
+    if hrp and hrp:IsA("BasePart") then
+        return hrp
+    end
+    return nil
+end
+
+local function GetEntityPosAndPart(inst)
+    if not inst or not inst.Parent then return nil, nil end
+    if inst:IsA("BasePart") then
+        return inst.Position, inst
+    end
+    if inst:IsA("Model") then
+        local hrp = inst:FindFirstChild("HumanoidRootPart") or inst.PrimaryPart or inst:FindFirstChild("Handle") or inst:FindFirstChild("Core")
+        if hrp and hrp:IsA("BasePart") then
+            return hrp.Position, hrp
+        end
+        local bp = inst:FindFirstChildWhichIsA("BasePart", true)
+        if bp then
+            return bp.Position, bp
+        end
+        local okP, piv = pcall(inst.GetPivot, inst)
+        if okP and typeof(piv) == "CFrame" then
+            return piv.Position, nil
+        end
+    end
+    return nil, nil
+end
+
+local function ResolveUserIdName(uid)
+    uid = tonumber(uid)
+    if not uid or uid <= 0 then return nil end
+    local online = Players:GetPlayerByUserId(uid)
+    if online then
+        return online.DisplayName ~= "" and online.DisplayName or online.Name
+    end
+    local cached = State.UserIdNameCache[uid]
+    if cached ~= nil then
+        return cached or nil
+    end
+    if not State.UserIdPending[uid] then
+        State.UserIdPending[uid] = true
+        task.spawn(function()
+            local ok, res = pcall(Players.GetNameFromUserIdAsync, Players, uid)
+            State.UserIdNameCache[uid] = (ok and type(res) == "string" and res ~= "") and res or false
+            State.UserIdPending[uid] = nil
+        end)
+    end
+    return "ID:" .. tostring(uid)
+end
+
+-- ==============================================================================
+-- 5. DETECCION DE ISLAS CANONICAS (PARA ESP ISLAS, TOP 3 MOBS Y TOP 6 NPCS)
+-- ==============================================================================
+local function IsIgnoredLocationName(name)
+    local low = StripAccentsSimple(name)
+    if low == "" or low == "sea" then return true end
+    if string.find(low, "observatory", 1, true) then return true end
+    if string.sub(low, 1, 9) == "trial of " then return true end
+    if string.find(low, "dimension", 1, true) then return true end
+    if string.find(low, "temple of time", 1, true) then return true end
+    if string.find(low, "ancient clock", 1, true) then return true end
+    if string.find(low, "festive snow", 1, true) then return true end
+    if string.find(low, "sharkman arena", 1, true) then return true end
+    return false
+end
+
+local function GetCanonicalIslandName(name)
+    local low = StripAccentsSimple(name)
+    return SUB_LANDMARK_PARENT[low] or name
+end
+
+local function RefreshIslandsCache(force)
+    local now = os.clock()
+    if not force and #State.CachedIslands > 0 and (now - State.LastIslandScan) < 2.5 then
+        return State.CachedIslands
+    end
+    State.LastIslandScan = now
+
+    local list = {}
+    local seenByCluster = {}
+
+    local function tryAdd(rawName, pos, isSpecial)
+        if type(rawName) ~= "string" or not pos then return end
+        if IsIgnoredLocationName(rawName) then return end
+        if pos.Y > 6000 or pos.Y < -4500 then return end
+        if math.abs(pos.X) < 60 and math.abs(pos.Z) < 60 and pos.Y < -200 then return end
+
+        local canon = GetCanonicalIslandName(rawName)
+        local key = StripAccentsSimple(canon)
+        local mergeRadius = (key == "sea of treats") and 1200 or (key == "hydra island" and 3400 or 2600)
+        local listForKey = seenByCluster[key]
+        if listForKey then
+            for _, existing in ipairs(listForKey) do
+                if (existing.pos - pos).Magnitude < mergeRadius then
+                    if rawName == canon and existing.rawName ~= canon then
+                        existing.name = canon
+                        existing.rawName = rawName
+                        existing.pos = pos
+                    end
+                    return
+                end
+            end
+        else
+            listForKey = {}
+            seenByCluster[key] = listForKey
+        end
+
+        local item = {
+            name = canon,
+            rawName = rawName,
+            pos = pos,
+            isSpecial = isSpecial == true,
+        }
+        list[#list + 1] = item
+        listForKey[#listForKey + 1] = item
+    end
+
+    local wo = Workspace:FindFirstChild("_WorldOrigin")
+    local locs = wo and wo:FindFirstChild("Locations")
+    if locs then
+        for _, child in ipairs(locs:GetChildren()) do
+            local p = GetEntityPosAndPart(child)
+            if p then
+                tryAdd(child.Name, p, false)
+            end
+        end
+    end
+
+    local map = Workspace:FindFirstChild("Map")
+    if map then
+        local specials = {
+            { child = "MysticIsland",      label = "Mirage Island" },
+            { child = "PrehistoricIsland", label = "Prehistoric Island" },
+            { child = "KitsuneIsland",     label = "Kitsune Island" },
+            { child = "FrozenDimension",   label = "Frozen Dimension" },
+        }
+        for _, sp in ipairs(specials) do
+            local m = map:FindFirstChild(sp.child)
+            if m then
+                local p = GetEntityPosAndPart(m)
+                if p then tryAdd(sp.label, p, true) end
+            end
+        end
+    end
+
+    State.CachedIslands = list
+    return list
+end
+
+local function ComputeNearestIslands(refPos)
+    local islands = RefreshIslandsCache(false)
+    if not refPos or #islands == 0 then
+        table.clear(State.Nearest3Islands)
+        table.clear(State.Nearest6Islands)
+        return
+    end
+
+    local sorted = {}
+    for i, isl in ipairs(islands) do
+        sorted[i] = {
+            island = isl,
+            dist = (isl.pos - refPos).Magnitude,
+        }
+    end
+    table.sort(sorted, function(a, b) return a.dist < b.dist end)
+
+    local n3, n6 = {}, {}
+    for i = 1, math.min(6, #sorted) do
+        local isl = sorted[i].island
+        n6[isl] = true
+        if i <= 3 then
+            n3[isl] = true
+        end
+    end
+    State.Nearest3Islands = n3
+    State.Nearest6Islands = n6
+end
+
+local function FindClosestIsland(pos, maxDist)
+    if not pos then return nil, math.huge end
+    local best, bestD = nil, maxDist or math.huge
+    for _, isl in ipairs(State.CachedIslands) do
+        local flat = Vector2.new(pos.X - isl.pos.X, pos.Z - isl.pos.Z).Magnitude
+        local dy = math.abs(pos.Y - isl.pos.Y)
+        local metric = flat + dy * 0.45
+        if metric < bestD then
+            bestD = metric
+            best = isl
+        end
+    end
+    return best, bestD
+end
+
+-- ==============================================================================
+-- 6. REGLAS ESPECIFICAS POR CATEGORIA (JUGADORES, BARCOS, BOSSES, FRUTAS)
+-- ==============================================================================
+local function IsPlayerAllied(plr)
+    if not plr or plr == LocalPlayer then return false end
+    local ok1, has1 = pcall(CollectionService.HasTag, CollectionService, plr, "Ally" .. LocalPlayer.Name)
+    if ok1 and has1 == true then return true end
+    local ok2, has2 = pcall(CollectionService.HasTag, CollectionService, LocalPlayer, "Ally" .. plr.Name)
+    if ok2 and has2 == true then return true end
+    if Config.TreatMarineTeamAsAlly then
+        local marines = Teams:FindFirstChild("Marines")
+        if marines and plr.Team == marines and LocalPlayer.Team == marines then
+            return true
+        end
+    end
+    return false
+end
+
+local function GetPlayerBounty(plr)
+    local ls = plr:FindFirstChild("leaderstats")
+    if ls then
+        local bh = ls:FindFirstChild("Bounty/Honor") or ls:FindFirstChild("Bounty") or ls:FindFirstChild("Honor")
+        if bh and (bh:IsA("IntValue") or bh:IsA("NumberValue")) then
+            return tonumber(bh.Value) or 0
+        end
+    end
+    local initB = plr:GetAttribute("InitBounty")
+    local initH = plr:GetAttribute("InitHonor")
+    local marines = Teams:FindFirstChild("Marines")
+    if marines and plr.Team == marines then
+        return tonumber(initH) or tonumber(initB) or 0
+    end
+    return tonumber(initB) or tonumber(initH) or 0
+end
+
+local function GetPlayerVisualInfo(plr)
+    local isAlly = IsPlayerAllied(plr)
+    local bounty = GetPlayerBounty(plr)
+    local is20M = bounty >= BOUNTY_HIGH_THRESHOLD
+
+    local teamName = plr.Team and plr.Team.Name or ""
+    local isMarine = (teamName == "Marines")
+    local isPirate = (teamName == "Pirates")
+    if not isMarine and not isPirate then
+        local tc = tostring(plr.TeamColor)
+        if string.find(tc, "Blue", 1, true) then
+            isMarine = true
+        elseif string.find(tc, "Red", 1, true) or string.find(tc, "Persimmon", 1, true) then
+            isPirate = true
+        end
+    end
+
+    local color
+    local roleTag
+    if isAlly then
+        color = COLORS.AllySoftGreen
+        roleTag = isMarine and "Aliado Marine" or "Aliado"
+    elseif isMarine then
+        color = is20M and COLORS.Marine20M or COLORS.MarineNormal
+        roleTag = is20M and "Marine 20M+" or "Marine"
+    elseif isPirate then
+        color = is20M and COLORS.Pirate20M or COLORS.PirateNormal
+        roleTag = is20M and "Pirata 20M+" or "Pirata"
+    else
+        color = COLORS.PlayerNeutral
+        roleTag = "Neutral"
+    end
+
+    local data = plr:FindFirstChild("Data")
+    local dfVal = data and data:FindFirstChild("DevilFruit")
+    local fruitStr = (dfVal and dfVal:IsA("StringValue") and dfVal.Value ~= "")
+        and FormatCleanFruitName(dfVal.Value) or nil
+    local lvlVal = data and data:FindFirstChild("Level")
+    local lvlNum = lvlVal and (lvlVal:IsA("IntValue") or lvlVal:IsA("NumberValue")) and lvlVal.Value or nil
+
+    return {
+        color = color,
+        roleTag = roleTag,
+        bounty = bounty,
+        bountyText = FormatNumberCompact(bounty),
+        isAlly = isAlly,
+        is20M = is20M,
+        isMarine = isMarine,
+        isPirate = isPirate,
+        fruit = fruitStr,
+        level = lvlNum,
+    }
+end
+
+local function IsNpcBoatModel(boat)
+    if boat:GetAttribute("NpcShip") == true then return true end
+    if boat:GetAttribute("ServerSim") == true then return false end
+    if boat:GetAttribute("OwnerId") ~= nil or boat:GetAttribute("OwnerUserId") ~= nil then return false end
+    if boat:FindFirstChild("Owner") or boat:FindFirstChild("VehicleSeat") then return false end
+    local n = boat.Name
+    return string.find(n, "PirateBrigade", 1, true) ~= nil
+        or string.find(n, "PirateGrandBrigade", 1, true) ~= nil
+        or string.find(n, "MarineBrigade", 1, true) ~= nil
+        or string.find(n, "MarineGrandBrigade", 1, true) ~= nil
+end
+
+local function ResolveBoatInfo(boat)
+    local displayName = boat.Name
+    if BoatInfoList and BoatInfoList[boat.Name] and BoatInfoList[boat.Name].DisplayName then
+        displayName = BoatInfoList[boat.Name].DisplayName
+    elseif BOAT_DISPLAY_FALLBACK[boat.Name] then
+        displayName = BOAT_DISPLAY_FALLBACK[boat.Name]
+    end
+
+    local ownerName = nil
+    local ownerUserId = nil
+    local isOwn = false
+
+    local attrUid = boat:GetAttribute("OwnerId") or boat:GetAttribute("OwnerUserId") or boat:GetAttribute("Owner")
+    if type(attrUid) == "number" then
+        ownerUserId = attrUid
+    elseif type(attrUid) == "string" and attrUid ~= "" then
+        ownerName = attrUid
+    end
+
+    local ownerObj = boat:FindFirstChild("Owner")
+    if not ownerUserId and not ownerName and ownerObj then
+        if ownerObj:IsA("ObjectValue") and ownerObj.Value then
+            local val = ownerObj.Value
+            if val:IsA("Player") then
+                ownerUserId = val.UserId
+                ownerName = val.DisplayName ~= "" and val.DisplayName or val.Name
+            else
+                ownerName = val.Name
+            end
+        elseif ownerObj:IsA("StringValue") and ownerObj.Value ~= "" then
+            ownerName = ownerObj.Value
+        elseif (ownerObj:IsA("IntValue") or ownerObj:IsA("NumberValue")) and ownerObj.Value > 0 then
+            ownerUserId = ownerObj.Value
+        end
+    end
+
+    -- Buscar ProximityPrompt de Update 31 con PromptOwnerId / BoatOwnerPrompt
+    if not ownerUserId then
+        for _, desc in ipairs(boat:GetDescendants()) do
+            if desc:IsA("ProximityPrompt") then
+                local pUid = desc:GetAttribute("PromptOwnerId")
+                if type(pUid) == "number" and pUid > 0 then
+                    ownerUserId = pUid
+                    break
+                end
+            elseif desc:IsA("BasePart") and desc.Name == "VehicleSeat" then
+                local occId = desc:GetAttribute("ServerSeatOccupant")
+                if type(occId) == "number" and occId > 0 then
+                    ownerUserId = occId
+                end
+            end
+        end
+    end
+
+    -- Ultimo fallback: asiento ocupado por un jugador
+    if not ownerUserId and not ownerName then
+        local vs = boat:FindFirstChild("VehicleSeat", true)
+        if vs then
+            local occId = vs:GetAttribute("ServerSeatOccupant")
+            if type(occId) == "number" and occId > 0 then
+                ownerUserId = occId
+            elseif vs:IsA("VehicleSeat") and vs.Occupant and vs.Occupant.Parent then
+                ownerName = vs.Occupant.Parent.Name
+            end
+        end
+    end
+
+    if ownerUserId then
+        isOwn = (ownerUserId == LocalPlayer.UserId)
+        if not ownerName then
+            ownerName = ResolveUserIdName(ownerUserId)
+        end
+    elseif ownerName and (ownerName == LocalPlayer.Name or ownerName == LocalPlayer.DisplayName) then
+        isOwn = true
+    end
+
+    local isNpc = (not ownerUserId and not ownerName) and IsNpcBoatModel(boat)
+    if isNpc and not ownerName then
+        ownerName = "NPC"
+    elseif not ownerName then
+        ownerName = "Sin Dueno"
+    end
+
+    local hpRatio = nil
+    local hum = boat:FindFirstChild("Humanoid")
+    if hum then
+        local hp, maxHp = 0, 0
+        if hum:IsA("Humanoid") then
+            hp, maxHp = hum.Health, hum.MaxHealth
+        elseif hum:IsA("IntConstrainedValue") then
+            hp, maxHp = hum.Value, hum.MaxValue
+        elseif hum:IsA("IntValue") or hum:IsA("NumberValue") then
+            hp = hum.Value
+            maxHp = tonumber(boat:GetAttribute("MaxHealth")) or tonumber(boat:GetAttribute("OriginalMaxHealth")) or hp
+        end
+        if maxHp and maxHp > 0 then
+            hpRatio = math.clamp(hp / maxHp, 0, 1)
+        end
+    end
+
+    return {
+        displayName = displayName,
+        ownerName = ownerName,
+        isOwn = isOwn,
+        isNpc = isNpc,
+        hpRatio = hpRatio,
+        color = isOwn and COLORS.BoatOwn or (isNpc and COLORS.BoatNPC or COLORS.BoatPlayer),
+    }
+end
+
+local function IsRaidBossModel(mob)
+    if not mob then return false end
+    if mob:GetAttribute("RaidBoss") == true then return true end
+    if mob.Parent == Workspace:FindFirstChild("SeaBeasts") then return true end
+    local low = string.lower(mob.Name)
+    if RAID_BOSS_SET[low] then return true end
+    if string.find(low, "rip_indra", 1, true)
+        or string.find(low, "leviathan", 1, true)
+        or string.find(low, "terrorshark", 1, true)
+        or string.find(low, "tyrant", 1, true)
+        or string.find(low, "krampus", 1, true)
+    then
+        return true
+    end
+    return false
+end
+
+local function IsNormalBossModel(mob)
+    if not mob or IsRaidBossModel(mob) then return false end
+    if mob:GetAttribute("IsBoss") == true then return true end
+    if Polar and Polar.BossSystem and type(Polar.BossSystem.FindBossData) == "function" then
+        local ok, bd = pcall(Polar.BossSystem.FindBossData, mob.Name)
+        if ok and bd then return true end
+    end
+    return false
+end
+
+local function IsWorldFruitObject(obj)
+    if not obj or not obj.Parent then return false, nil end
+    local name = obj.Name
+    if name == "Apple" or name == "Banana" or name == "Pineapple" then
+        return false, nil
+    end
+    if obj:IsA("Tool") then
+        local orig = obj:GetAttribute("OriginalName")
+        if type(orig) == "string" and orig ~= "" then
+            return true, FormatCleanFruitName(orig)
+        end
+        if string.find(name, "Fruit", 1, true) or obj:FindFirstChild("EatRemote") or obj:FindFirstChild("Fruit") then
+            return true, FormatCleanFruitName(name)
+        end
+    elseif obj:IsA("Model") then
+        local orig = obj:GetAttribute("OriginalName")
+        if type(orig) == "string" and orig ~= "" then
+            return true, FormatCleanFruitName(orig)
+        end
+        if name == "Fruit " or string.find(name, "Fruit", 1, true) then
+            if obj:FindFirstChild("Handle") or obj:FindFirstChild("Fruit") or obj:FindFirstChildWhichIsA("BasePart") then
+                local clean = string.gsub(name, "^Fruit%s*$", "Blox Fruit")
+                return true, FormatCleanFruitName(clean)
+            end
+        end
+    end
+    return false, nil
+end
+
+local function IsBerryBushReady(bush)
+    if not bush or not bush.Parent then return false end
+    for k, v in pairs(bush:GetAttributes()) do
+        if type(k) == "string" and string.sub(k, 1, 1) == "_" and v ~= nil and v ~= false then
+            return true
+        end
+    end
+    for _, d in ipairs(bush:GetDescendants()) do
+        if (d:IsA("BasePart") or d:IsA("MeshPart")) and d.Transparency < 0.9 and string.find(string.lower(d.Name), "berry", 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+-- ==============================================================================
+-- 7. RECOLECTOR UNIFICADO DE OBJETIVOS (THROTTLED, SOLO CAPAS ACTIVAS)
+-- ==============================================================================
+local function CollectAllTargets()
+    local targets = {}
+    local dynLookup = {}
+    local stats = State.Stats
+    stats.players, stats.mobs, stats.npcs, stats.islands = 0, 0, 0, 0
+    stats.fruits, stats.instinct, stats.bosses, stats.raidBosses = 0, 0, 0, 0
+    stats.boats, stats.chests, stats.specials, stats.berries = 0, 0, 0, 0
+
+    local hrp = GetLocalRoot()
+    local cam = Workspace.CurrentCamera
+    local refPos = (hrp and hrp.Position) or (cam and cam.CFrame.Position)
+    local maxDist = Config.MaxDistance or 20000
+
+    local function distOf(pos)
+        return refPos and (pos - refPos).Magnitude or 0
+    end
+
+    local function addTarget(t)
+        targets[#targets + 1] = t
+        if t.dynamic and t.key then
+            dynLookup[t.key] = t
+        end
+    end
+
+    -- Precomputar islas si hace falta para Islas / Mobs (3) / NPCs (6)
+    if Config.Islands or Config.Mobs or Config.NPCs then
+        RefreshIslandsCache(false)
+        ComputeNearestIslands(refPos)
+    end
+
+    -- 1. JUGADORES
+    if Config.Players then
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer and plr.Character and plr.Character.Parent then
+                local char = plr.Character
+                local hum = char:FindFirstChildOfClass("Humanoid")
+                local pos, part = GetEntityPosAndPart(char)
+                if pos and part and hum and hum.Health > 0 then
+                    local d = distOf(pos)
+                    if d <= maxDist then
+                        local info = GetPlayerVisualInfo(plr)
+                        local hpRatio = (hum.MaxHealth > 0) and math.clamp(hum.Health / hum.MaxHealth, 0, 1) or 1
+                        local sub = string.format("%s | %s | HP %d%%",
+                            info.roleTag,
+                            info.bountyText,
+                            math.floor(hpRatio * 100 + 0.5)
+                        )
+                        if info.fruit then
+                            sub = sub .. " | " .. info.fruit
+                        end
+                        stats.players = stats.players + 1
+                        addTarget({
+                            key = "plr:" .. tostring(plr.UserId),
+                            category = "Players",
+                            inst = char,
+                            part = part,
+                            hum = hum,
+                            pos = pos,
+                            dist = d,
+                            prio = info.is20M and 1 or 2,
+                            dynamic = true,
+                            showBox = Config.ShowBoxes2D,
+                            showHP = Config.ShowHealthBars,
+                            hpRatio = hpRatio,
+                            tracer = Config.ShowTracers,
+                            color = info.color,
+                            label = string.format("%s (%s)", plr.DisplayName ~= "" and plr.DisplayName or plr.Name, FormatDistanceMeters(d)),
+                            subLabel = sub,
+                        })
+                    end
+                end
+            end
+        end
+    end
+
+    -- 2. BOSSES SPAWN + RAID BOSSES (Enemies + Characters + SeaBeasts + Respawn Markers)
+    local seenBossModels = {}
+    if Config.Bosses or Config.RaidBosses or Config.Mobs then
+        local enemies = Workspace:FindFirstChild("Enemies")
+        if enemies then
+            for _, mob in ipairs(enemies:GetChildren()) do
+                if mob:IsA("Model") then
+                    local hum = mob:FindFirstChildOfClass("Humanoid")
+                    local pos, part = GetEntityPosAndPart(mob)
+                    if pos and part and hum and hum.Health > 0 then
+                        local d = distOf(pos)
+                        if d <= maxDist then
+                            local isRaid = IsRaidBossModel(mob)
+                            local isBoss = (not isRaid) and IsNormalBossModel(mob)
+                            if isRaid then
+                                seenBossModels[mob] = true
+                                if Config.RaidBosses and not mob:FindFirstChild("SegmentOf") then
+                                    local hpRatio = (hum.MaxHealth > 0) and math.clamp(hum.Health / hum.MaxHealth, 0, 1) or 1
+                                    stats.raidBosses = stats.raidBosses + 1
+                                    addTarget({
+                                        key = "raid:" .. mob:GetFullName(),
+                                        category = "RaidBosses",
+                                        inst = mob,
+                                        part = part,
+                                        hum = hum,
+                                        pos = pos,
+                                        dist = d,
+                                        prio = 1,
+                                        dynamic = true,
+                                        showBox = Config.ShowBoxes2D,
+                                        showHP = Config.ShowHealthBars,
+                                        hpRatio = hpRatio,
+                                        tracer = Config.ShowTracers,
+                                        color = COLORS.RaidBoss,
+                                        label = string.format("[RAID BOSS] %s (%s)", mob.Name, FormatDistanceMeters(d)),
+                                        subLabel = string.format("HP %d%%", math.floor(hpRatio * 100 + 0.5)),
+                                    })
+                                end
+                            elseif isBoss then
+                                seenBossModels[mob] = true
+                                if Config.Bosses then
+                                    local hpRatio = (hum.MaxHealth > 0) and math.clamp(hum.Health / hum.MaxHealth, 0, 1) or 1
+                                    stats.bosses = stats.bosses + 1
+                                    addTarget({
+                                        key = "boss:" .. mob:GetFullName(),
+                                        category = "Bosses",
+                                        inst = mob,
+                                        part = part,
+                                        hum = hum,
+                                        pos = pos,
+                                        dist = d,
+                                        prio = 1,
+                                        dynamic = true,
+                                        showBox = Config.ShowBoxes2D,
+                                        showHP = Config.ShowHealthBars,
+                                        hpRatio = hpRatio,
+                                        tracer = Config.ShowTracers,
+                                        color = COLORS.Boss,
+                                        label = string.format("[BOSS] %s (%s)", mob.Name, FormatDistanceMeters(d)),
+                                        subLabel = string.format("HP %d%%", math.floor(hpRatio * 100 + 0.5)),
+                                    })
+                                end
+                            elseif Config.Mobs then
+                                local okTag, isGiftMob = pcall(CollectionService.HasTag, CollectionService, mob, "ChristmasGiftMob")
+                                if not (okTag and isGiftMob) then
+                                    local isl, islDist = FindClosestIsland(pos, 2600)
+                                    if isl and State.Nearest3Islands[isl] and islDist <= 2600 then
+                                        local hpRatio = (hum.MaxHealth > 0) and math.clamp(hum.Health / hum.MaxHealth, 0, 1) or 1
+                                        local disp = (hum.DisplayName ~= "" and hum.DisplayName) or mob.Name
+                                        stats.mobs = stats.mobs + 1
+                                        addTarget({
+                                            key = "mob:" .. tostring(mob),
+                                            category = "Mobs",
+                                            inst = mob,
+                                            part = part,
+                                            hum = hum,
+                                            pos = pos,
+                                            dist = d,
+                                            prio = 4,
+                                            dynamic = true,
+                                            showBox = false,
+                                            showHP = Config.ShowHealthBars,
+                                            hpRatio = hpRatio,
+                                            tracer = false,
+                                            color = COLORS.Mob,
+                                            label = string.format("%s (%s)", disp, FormatDistanceMeters(d)),
+                                            subLabel = string.format("%s | HP %d%%", isl.name, math.floor(hpRatio * 100 + 0.5)),
+                                        })
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- Bosses o SeaBeasts adicionales en Workspace.Characters / Workspace.SeaBeasts
+    if Config.Bosses or Config.RaidBosses then
+        local extraContainers = { Workspace:FindFirstChild("Characters"), Workspace:FindFirstChild("SeaBeasts") }
+        for _, folder in ipairs(extraContainers) do
+            if folder then
+                for _, mob in ipairs(folder:GetChildren()) do
+                    if mob:IsA("Model") and not seenBossModels[mob] and not Players:GetPlayerFromCharacter(mob) then
+                        local hum = mob:FindFirstChildOfClass("Humanoid") or mob:FindFirstChild("Humanoid")
+                        local alive = false
+                        local hpRatio = 1
+                        if hum and hum:IsA("Humanoid") and hum.Health > 0 then
+                            alive = true
+                            hpRatio = hum.MaxHealth > 0 and math.clamp(hum.Health / hum.MaxHealth, 0, 1) or 1
+                        elseif folder.Name == "SeaBeasts" then
+                            alive = true
+                        end
+                        if alive then
+                            local pos, part = GetEntityPosAndPart(mob)
+                            if pos and part then
+                                local d = distOf(pos)
+                                if d <= maxDist then
+                                    local isRaid = IsRaidBossModel(mob) or (folder.Name == "SeaBeasts")
+                                    if isRaid and Config.RaidBosses and not mob:FindFirstChild("SegmentOf") then
+                                        stats.raidBosses = stats.raidBosses + 1
+                                        addTarget({
+                                            key = "raid2:" .. mob:GetFullName(),
+                                            category = "RaidBosses",
+                                            inst = mob,
+                                            part = part,
+                                            hum = hum,
+                                            pos = pos,
+                                            dist = d,
+                                            prio = 1,
+                                            dynamic = true,
+                                            showBox = Config.ShowBoxes2D,
+                                            showHP = Config.ShowHealthBars,
+                                            hpRatio = hpRatio,
+                                            tracer = Config.ShowTracers,
+                                            color = COLORS.RaidBoss,
+                                            label = string.format("[RAID BOSS] %s (%s)", mob.Name, FormatDistanceMeters(d)),
+                                            subLabel = string.format("HP %d%%", math.floor(hpRatio * 100 + 0.5)),
+                                        })
+                                    elseif (not isRaid) and Config.Bosses and IsNormalBossModel(mob) then
+                                        stats.bosses = stats.bosses + 1
+                                        addTarget({
+                                            key = "boss2:" .. mob:GetFullName(),
+                                            category = "Bosses",
+                                            inst = mob,
+                                            part = part,
+                                            hum = hum,
+                                            pos = pos,
+                                            dist = d,
+                                            prio = 1,
+                                            dynamic = true,
+                                            showBox = Config.ShowBoxes2D,
+                                            showHP = Config.ShowHealthBars,
+                                            hpRatio = hpRatio,
+                                            tracer = Config.ShowTracers,
+                                            color = COLORS.Boss,
+                                            label = string.format("[BOSS] %s (%s)", mob.Name, FormatDistanceMeters(d)),
+                                            subLabel = string.format("HP %d%%", math.floor(hpRatio * 100 + 0.5)),
+                                        })
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- Boss & Raid Boss Respawn Markers oficiales (_WorldOrigin.* Respawn Marker)
+    if (Config.Bosses or Config.RaidBosses) and Config.ShowBossTimers then
+        local markers = (Polar and Polar.BossSystem and type(Polar.BossSystem.GetAllActiveMarkers) == "function")
+            and Polar.BossSystem.GetAllActiveMarkers() or nil
+        if not markers then
+            markers = {}
+            local origin = Workspace:FindFirstChild("_WorldOrigin")
+            if origin then
+                for _, c in ipairs(origin:GetChildren()) do
+                    if string.find(c.Name, "Respawn Marker", 1, true) then
+                        local gui = c:FindFirstChild("RespawnTimer")
+                        local tLbl = gui and (gui:FindFirstChild("Timer", true) or gui:FindFirstChildWhichIsA("TextLabel", true))
+                        local nLbl = gui and gui:FindFirstChild("Name", true)
+                        local nm = nLbl and string.gsub(nLbl.Text, "<[^>]->", "") or string.gsub(c.Name, " Respawn Marker", "")
+                        local tm = tLbl and string.gsub(tLbl.Text, "<[^>]->", "") or "[00:00]"
+                        markers[#markers + 1] = { name = nm, timer = tm, part = c }
+                    end
+                end
+            end
+        end
+
+        for _, mk in ipairs(markers) do
+            if mk.part and mk.part:IsA("BasePart") then
+                local d = distOf(mk.part.Position)
+                if d <= maxDist then
+                    local isRaidMk = RAID_BOSS_SET[string.lower(mk.name)] == true
+                    if (isRaidMk and Config.RaidBosses) or (not isRaidMk and Config.Bosses) then
+                        if isRaidMk then stats.raidBosses = stats.raidBosses + 1 else stats.bosses = stats.bosses + 1 end
+                        addTarget({
+                            key = "mk:" .. mk.name,
+                            category = isRaidMk and "RaidBosses" or "Bosses",
+                            inst = nil,
+                            pos = mk.part.Position,
+                            dist = d,
+                            prio = 3,
+                            dynamic = false,
+                            tracer = false,
+                            color = isRaidMk and COLORS.RaidBossTimer or COLORS.BossTimer,
+                            label = string.format("[%s RESPAWN] %s (%s)", isRaidMk and "RAID" or "BOSS", mk.name, FormatDistanceMeters(d)),
+                            subLabel = tostring(mk.timer),
+                        })
+                    end
+                end
+            end
+        end
+    end
+
+    -- 3. NPCS (SOLO las 6 islas mas cercanas; fusiona Workspace.NPCs + ReplicatedStorage.NPCs)
+    if Config.NPCs or Config.Specials then
+        local seenNPC = {}
+        local function considerNPC(npcModel)
+            if not npcModel:IsA("Model") then return end
+            local pos, part = GetEntityPosAndPart(npcModel)
+            if not pos then return end
+            -- Ignorar plantillas ocultas en (0, -1000, 0) / (0, -10001, 0), pero mantener Submerged Island (~10500,-2000,9900)
+            if math.abs(pos.X) < 60 and math.abs(pos.Z) < 60 and pos.Y < -200 then return end
+
+            local dedupeKey = npcModel.Name .. "@" .. string.format("%d,%d,%d", math.floor(pos.X / 25), math.floor(pos.Y / 25), math.floor(pos.Z / 25))
+            if seenNPC[dedupeKey] then return end
+            seenNPC[dedupeKey] = true
+
+            local d = distOf(pos)
+            local isRare = RARE_NPC_NAMES[string.lower(npcModel.Name)] == true
+
+            if Config.Specials and isRare and npcModel.Parent == Workspace:FindFirstChild("NPCs") and d <= maxDist then
+                stats.specials = stats.specials + 1
+                addTarget({
+                    key = "npc_rare:" .. dedupeKey,
+                    category = "Specials",
+                    inst = npcModel,
+                    part = part,
+                    pos = pos,
+                    dist = d,
+                    prio = 2,
+                    dynamic = false,
+                    tracer = false,
+                    color = COLORS.NPCRare,
+                    label = string.format("[RARO] %s (%s)", npcModel.Name, FormatDistanceMeters(d)),
+                })
+                return
+            end
+
+            if Config.NPCs and d <= maxDist then
+                local isl, islDist = FindClosestIsland(pos, 2600)
+                if isl and State.Nearest6Islands[isl] and islDist <= 2600 then
+                    stats.npcs = stats.npcs + 1
+                    addTarget({
+                        key = "npc:" .. dedupeKey,
+                        category = "NPCs",
+                        inst = nil,
+                        pos = pos,
+                        dist = d,
+                        prio = 5,
+                        dynamic = false,
+                        tracer = false,
+                        color = isRare and COLORS.NPCRare or COLORS.NPC,
+                        label = string.format("%s (%s)", npcModel.Name, FormatDistanceMeters(d)),
+                        subLabel = isl.name,
+                    })
+                end
+            end
+        end
+
+        local wsNpcs = Workspace:FindFirstChild("NPCs")
+        if wsNpcs then
+            for _, n in ipairs(wsNpcs:GetChildren()) do considerNPC(n) end
+        end
+        local rsNpcs = ReplicatedStorage:FindFirstChild("NPCs")
+        if rsNpcs then
+            for _, n in ipairs(rsNpcs:GetChildren()) do considerNPC(n) end
+        end
+    end
+
+    -- 4. ISLAS
+    if Config.Islands then
+        for _, isl in ipairs(State.CachedIslands) do
+            local d = distOf(isl.pos)
+            if d <= math.max(maxDist, 30000) then
+                stats.islands = stats.islands + 1
+                addTarget({
+                    key = "isl:" .. isl.rawName .. tostring(math.floor(isl.pos.X)),
+                    category = "Islands",
+                    inst = nil,
+                    pos = isl.pos + Vector3.new(0, 60, 0),
+                    dist = d,
+                    prio = 5,
+                    dynamic = false,
+                    tracer = false,
+                    color = isl.isSpecial and COLORS.IslandSpecial or COLORS.Island,
+                    label = string.format("[%s] %s (%s)", isl.isSpecial and "EVENTO" or "ISLA", isl.name, FormatDistanceMeters(d)),
+                })
+            end
+        end
+    end
+
+    -- 5. BARCOS (Nombre del Barco + Dueno + HP%)
+    if Config.Boats then
+        local seenBoats = {}
+        local function processBoat(boat)
+            if seenBoats[boat] or not boat:IsA("Model") or not boat.Parent then return end
+            seenBoats[boat] = true
+            local pos, part = GetEntityPosAndPart(boat)
+            if not pos then return end
+            local d = distOf(pos)
+            if d > maxDist then return end
+
+            local bInfo = ResolveBoatInfo(boat)
+            local hpTxt = bInfo.hpRatio and string.format(" | HP %d%%", math.floor(bInfo.hpRatio * 100 + 0.5)) or ""
+            stats.boats = stats.boats + 1
+            addTarget({
+                key = "boat:" .. tostring(boat),
+                category = "Boats",
+                inst = boat,
+                part = part,
+                pos = pos,
+                dist = d,
+                prio = bInfo.isOwn and 2 or 3,
+                dynamic = true,
+                showBox = Config.ShowBoxes2D,
+                showHP = (bInfo.hpRatio ~= nil) and Config.ShowHealthBars,
+                hpRatio = bInfo.hpRatio or 1,
+                tracer = bInfo.isOwn and Config.ShowTracers or false,
+                color = bInfo.color,
+                label = string.format("%s (%s)", bInfo.displayName, FormatDistanceMeters(d)),
+                subLabel = string.format("Dueno: %s%s", bInfo.ownerName, hpTxt),
+            })
+        end
+
+        local boatsFolder = Workspace:FindFirstChild("Boats")
+        if boatsFolder then
+            for _, b in ipairs(boatsFolder:GetChildren()) do processBoat(b) end
+        end
+        for _, b in ipairs(CollectionService:GetTagged("Ship")) do
+            if b:IsDescendantOf(Workspace) then processBoat(b) end
+        end
+    end
+
+    -- 6. FRUTAS EN EL PISO / SPAWNEADAS
+    if Config.Fruits then
+        local foundPhysical = false
+        for _, c in ipairs(Workspace:GetChildren()) do
+            local okF, fruitName = IsWorldFruitObject(c)
+            if okF then
+                local pos, part = GetEntityPosAndPart(c)
+                if pos then
+                    foundPhysical = true
+                    local d = distOf(pos)
+                    stats.fruits = stats.fruits + 1
+                    addTarget({
+                        key = "fruit:" .. tostring(c),
+                        category = "Fruits",
+                        inst = c,
+                        part = part,
+                        pos = pos,
+                        dist = d,
+                        prio = 1,
+                        dynamic = true,
+                        showBox = Config.ShowBoxes2D,
+                        tracer = Config.ShowTracers,
+                        color = COLORS.FruitWorld,
+                        label = string.format("[FRUTA] %s (%s)", fruitName, FormatDistanceMeters(d)),
+                    })
+                end
+            end
+        end
+
+        local wo = Workspace:FindFirstChild("_WorldOrigin")
+        local fspawns = wo and wo:FindFirstChild("FruitSpawns")
+        if fspawns then
+            for _, c in ipairs(fspawns:GetChildren()) do
+                local okF, fruitName = IsWorldFruitObject(c)
+                if okF then
+                    local pos, part = GetEntityPosAndPart(c)
+                    if pos then
+                        foundPhysical = true
+                        local d = distOf(pos)
+                        stats.fruits = stats.fruits + 1
+                        addTarget({
+                            key = "fspawn:" .. tostring(c),
+                            category = "Fruits",
+                            inst = c,
+                            part = part,
+                            pos = pos,
+                            dist = d,
+                            prio = 1,
+                            dynamic = false,
+                            tracer = Config.ShowTracers,
+                            color = COLORS.FruitWorld,
+                            label = string.format("[FRUTA SPAWN] %s (%s)", fruitName, FormatDistanceMeters(d)),
+                        })
+                    end
+                end
+            end
+        end
+
+        -- Senal remota de RadarNotify cuando hay una fruta lejos sin streamear
+        if State.RadarFruitPos then
+            local d = distOf(State.RadarFruitPos)
+            if d < 55 and not foundPhysical then
+                State.RadarFruitPos = nil
+            else
+                stats.fruits = stats.fruits + 1
+                addTarget({
+                    key = "fruit_radar",
+                    category = "Fruits",
+                    inst = nil,
+                    pos = State.RadarFruitPos,
+                    dist = d,
+                    prio = 1,
+                    dynamic = false,
+                    tracer = Config.ShowTracers,
+                    color = COLORS.FruitRadar,
+                    label = string.format("[FRUTA RADAR] Fruta Spawneada (%s)", FormatDistanceMeters(d)),
+                })
+            end
+        end
+    end
+
+    -- 7. FRUTAS INSTINCT V2 (Pina, Manzana, Banana)
+    if Config.InstinctFruits then
+        local isThirdSea = (game.PlaceId == 7449423635 or game.PlaceId == 100117331123089 or game.PlaceId == 100117331123088 or (Workspace:FindFirstChild("Map") and Workspace.Map:FindFirstChild("TikiOutpost") ~= nil))
+        for _, def in ipairs(INSTINCT_V2_SPAWNERS) do
+            local sp = Workspace:FindFirstChild(def.spawner)
+            local tool = sp and (sp:FindFirstChild(def.tool) or sp:FindFirstChildWhichIsA("Tool")) or nil
+            local handle = (tool and tool:FindFirstChild("Handle")) or (sp and sp:FindFirstChild("Handle", true)) or nil
+            local active = false
+            local pos = nil
+            local targetInst = nil
+
+            if handle and handle:IsA("BasePart") then
+                active = (handle.Transparency < 0.9)
+                    and (handle:FindFirstChildWhichIsA("TouchTransmitter") ~= nil or handle.CanTouch == true)
+                if handle.Position.Magnitude > 5 then
+                    pos = handle.Position
+                    targetInst = handle
+                end
+            end
+
+            if not pos and Config.ShowInactiveInstinct and (sp ~= nil or isThirdSea) then
+                pos = def.fallback
+            end
+
+            if pos and (active or Config.ShowInactiveInstinct) then
+                local d = distOf(pos)
+                stats.instinct = stats.instinct + 1
+                addTarget({
+                    key = "instinct:" .. def.spawner,
+                    category = "InstinctFruits",
+                    inst = active and targetInst or nil,
+                    part = active and targetInst or nil,
+                    pos = pos,
+                    dist = d,
+                    prio = active and 1 or 4,
+                    dynamic = false,
+                    tracer = active and Config.ShowTracers or false,
+                    color = active and def.color or def.dimColor,
+                    label = string.format("[%s] %s (%s)", active and "ACTIVA" or "COOLDOWN", def.label, FormatDistanceMeters(d)),
+                })
+            end
+        end
+    end
+
+    -- 8. EXTRA: COFRES (_ChestTagged + ChestModels)
+    if Config.Chests then
+        local seenChest = {}
+        local function processChest(ch)
+            if seenChest[ch] or not ch.Parent or ch:GetAttribute("IsDisabled") == true then return end
+            seenChest[ch] = true
+            local pos, part = GetEntityPosAndPart(ch)
+            if not pos then return end
+            local d = distOf(pos)
+            if d > math.min(maxDist, 6000) then return end
+
+            local n = ch.Name
+            local col = COLORS.ChestSilver
+            if string.find(n, "Gold", 1, true) then col = COLORS.ChestGold
+            elseif string.find(n, "Diamond", 1, true) then col = COLORS.ChestDiamond
+            elseif string.find(n, "Mirage", 1, true) then col = COLORS.ChestMirage
+            elseif string.find(n, "Fragment", 1, true) then col = COLORS.ChestFrag
+            elseif string.find(n, "Xmas", 1, true) then col = COLORS.ChestXmas
+            end
+
+            stats.chests = stats.chests + 1
+            addTarget({
+                key = "chest:" .. tostring(ch),
+                category = "Chests",
+                inst = ch,
+                part = part,
+                pos = pos,
+                dist = d,
+                prio = 3,
+                dynamic = false,
+                tracer = false,
+                color = col,
+                label = string.format("%s (%s)", n, FormatDistanceMeters(d)),
+            })
+        end
+
+        local cf = Workspace:FindFirstChild("ChestModels")
+        if cf then
+            for _, ch in ipairs(cf:GetChildren()) do processChest(ch) end
+        end
+        for _, ch in ipairs(CollectionService:GetTagged("_ChestTagged")) do
+            if ch:IsDescendantOf(Workspace) then processChest(ch) end
+        end
+    end
+
+    -- 9. EXTRA: FLORES V2, MIRAGE GEAR, PREHISTORIC EGG/RELIC, KITSUNE, SEA SPECIALS
+    if Config.Specials then
+        for _, fDef in ipairs({
+            { name = "Flower1", label = "Flor Roja (V2)",     color = COLORS.FlowerRed },
+            { name = "Flower2", label = "Flor Azul (V2)",     color = COLORS.FlowerBlue },
+            { name = "Flower3", label = "Flor Amarilla (V2)", color = COLORS.FlowerYellow },
+        }) do
+            local fl = Workspace:FindFirstChild(fDef.name)
+            if fl then
+                local pos, part = GetEntityPosAndPart(fl)
+                if pos and part and part.Transparency < 0.9 then
+                    local d = distOf(pos)
+                    stats.specials = stats.specials + 1
+                    addTarget({
+                        key = "fl:" .. fDef.name,
+                        category = "Specials",
+                        inst = part,
+                        part = part,
+                        pos = pos,
+                        dist = d,
+                        prio = 1,
+                        dynamic = false,
+                        tracer = Config.ShowTracers,
+                        color = fDef.color,
+                        label = string.format("%s (%s)", fDef.label, FormatDistanceMeters(d)),
+                    })
+                end
+            end
+        end
+
+        -- Mirage Gear
+        local map = Workspace:FindFirstChild("Map")
+        local mystic = map and map:FindFirstChild("MysticIsland")
+        if mystic then
+            for _, desc in ipairs(mystic:GetDescendants()) do
+                if desc:IsA("BasePart") and desc.Transparency < 0.9 then
+                    local low = string.lower(desc.Name)
+                    if string.find(low, "gear", 1, true)
+                        or (desc:IsA("MeshPart") and desc.Material == Enum.Material.Neon and desc.Size.Magnitude < 20 and desc.Color.B > 0.65 and desc.Color.R < 0.55)
+                    then
+                        local d = distOf(desc.Position)
+                        stats.specials = stats.specials + 1
+                        addTarget({
+                            key = "gear:" .. tostring(desc),
+                            category = "Specials",
+                            inst = desc,
+                            part = desc,
+                            pos = desc.Position,
+                            dist = d,
+                            prio = 1,
+                            dynamic = false,
+                            tracer = Config.ShowTracers,
+                            color = COLORS.MirageGear,
+                            label = string.format("[MIRAGE] Blue Gear (%s)", FormatDistanceMeters(d)),
+                        })
+                        break
+                    end
+                end
+            end
+        end
+
+        -- Prehistoric Dragon Eggs & Relic
+        for _, egg in ipairs(CollectionService:GetTagged("PrehistoricIslandDragonEgg")) do
+            if egg:IsDescendantOf(Workspace) then
+                local pos, part = GetEntityPosAndPart(egg)
+                if pos then
+                    local d = distOf(pos)
+                    stats.specials = stats.specials + 1
+                    addTarget({
+                        key = "egg:" .. tostring(egg),
+                        category = "Specials",
+                        inst = egg,
+                        part = part,
+                        pos = pos,
+                        dist = d,
+                        prio = 1,
+                        dynamic = true,
+                        tracer = Config.ShowTracers,
+                        color = COLORS.DragonEgg,
+                        label = string.format("[PREHISTORIC] Dragon Egg (%s)", FormatDistanceMeters(d)),
+                    })
+                end
+            end
+        end
+
+        -- FruitNotifier Eggs (child con Name == "" y _PrimaryPart)
+        for _, child in ipairs(Workspace:GetChildren()) do
+            if child.Name == "" then
+                local pp = child:FindFirstChild("_PrimaryPart")
+                if pp and pp:IsA("BasePart") then
+                    local d = distOf(pp.Position)
+                    stats.specials = stats.specials + 1
+                    addTarget({
+                        key = "wsegg:" .. tostring(child),
+                        category = "Specials",
+                        inst = child,
+                        part = pp,
+                        pos = pp.Position,
+                        dist = d,
+                        prio = 2,
+                        dynamic = false,
+                        tracer = false,
+                        color = COLORS.DragonEgg,
+                        label = string.format("[EVENTO] Egg (%s)", FormatDistanceMeters(d)),
+                    })
+                end
+            end
+        end
+    end
+
+    -- 10. EXTRA: BAYAS (BerryBush / BerryBushStreamed)
+    if Config.Berries then
+        local seenBush = {}
+        local function scanBushTag(tag)
+            for _, bush in ipairs(CollectionService:GetTagged(tag)) do
+                if not seenBush[bush] and bush:IsDescendantOf(Workspace) and IsBerryBushReady(bush) then
+                    seenBush[bush] = true
+                    local pos, part = GetEntityPosAndPart(bush)
+                    if pos then
+                        local d = distOf(pos)
+                        if d <= math.min(maxDist, 5000) then
+                            stats.berries = stats.berries + 1
+                            addTarget({
+                                key = "berry:" .. tostring(bush),
+                                category = "Berries",
+                                inst = bush,
+                                part = part,
+                                pos = pos,
+                                dist = d,
+                                prio = 4,
+                                dynamic = false,
+                                tracer = false,
+                                color = COLORS.Berry,
+                                label = string.format("Bayas (%s)", FormatDistanceMeters(d)),
+                            })
+                        end
+                    end
+                end
+            end
+        end
+        scanBushTag("BerryBush")
+        scanBushTag("BerryBushStreamed")
+    end
+
+    -- 11. CAPAS GLOBALES REGISTRADAS POR OTROS MODULOS (Polar.ESP:RegisterLayer / SetTarget)
+    for _, layer in pairs(State.CustomLayers) do
+        if layer.enabled and type(layer.provider) == "function" then
+            local ok, list = pcall(layer.provider, refPos, maxDist)
+            if ok and type(list) == "table" then
+                for _, item in ipairs(list) do
+                    if type(item) == "table" and item.pos then
+                        item.dist = item.dist or distOf(item.pos)
+                        addTarget(item)
+                    end
+                end
+            end
+        end
+    end
+    for _, item in pairs(State.CustomTargets) do
+        if type(item) == "table" and item.pos then
+            item.dist = item.dist or distOf(item.pos)
+            addTarget(item)
+        end
+    end
+
+    stats.total = #targets
+    State.Targets = targets
+    State.DynamicTargets = dynLookup
+    return targets
+end
+
+-- ==============================================================================
+-- 8. RENDERIZADO FLUIDO CON POOLING (DRAWING + HIGHLIGHTS EN GETHUI)
+-- ==============================================================================
+local function EnsureHighlightFolder()
+    if State.HighlightFolder and State.HighlightFolder.Parent then
+        return State.HighlightFolder
+    end
+    local root = GetHUI()
+    local existing = root:FindFirstChild("PolarGlobalESP_Highlights")
+    if existing then
+        State.HighlightFolder = existing
+        return existing
+    end
+    local f = Instance.new("Folder")
+    f.Name = "PolarGlobalESP_Highlights"
+    f.Parent = root
+    State.HighlightFolder = f
+    return f
+end
+
+local function ClearHighlights()
+    for _, hl in pairs(State.HighlightMap) do
+        if hl then pcall(hl.Destroy, hl) end
+    end
+    table.clear(State.HighlightMap)
+    if State.HighlightFolder then
+        pcall(State.HighlightFolder.Destroy, State.HighlightFolder)
+        State.HighlightFolder = nil
+    end
+    for _, bb in pairs(State.FallbackBillboards) do
+        if bb then pcall(bb.Destroy, bb) end
+    end
+    table.clear(State.FallbackBillboards)
+end
+
+local function HideDrawingPools()
+    for _, slot in ipairs(State.DrawingSlots) do
+        if slot.dot.Visible then slot.dot.Visible = false end
+        if slot.name.Visible then slot.name.Visible = false end
+        if slot.sub.Visible then slot.sub.Visible = false end
+        if slot.box.Visible then slot.box.Visible = false end
+        if slot.hpBg.Visible then slot.hpBg.Visible = false end
+        if slot.hpFill.Visible then slot.hpFill.Visible = false end
+    end
+    for _, line in ipairs(State.TracerLines) do
+        if line.Visible then line.Visible = false end
+    end
+end
+
+local function ClearAllVisuals()
+    for _, slot in ipairs(State.DrawingSlots) do
+        pcall(function() slot.dot:Remove() end)
+        pcall(function() slot.name:Remove() end)
+        pcall(function() slot.sub:Remove() end)
+        pcall(function() slot.box:Remove() end)
+        pcall(function() slot.hpBg:Remove() end)
+        pcall(function() slot.hpFill:Remove() end)
+    end
+    table.clear(State.DrawingSlots)
+
+    for _, line in ipairs(State.TracerLines) do
+        pcall(function() line:Remove() end)
+    end
+    table.clear(State.TracerLines)
+
+    ClearHighlights()
+    table.clear(State.Targets)
+    table.clear(State.DynamicTargets)
+    for k in pairs(State.Stats) do
+        State.Stats[k] = 0
+    end
+end
+
+local function EnsureSlot(idx)
+    local slot = State.DrawingSlots[idx]
+    if slot then return slot end
+
+    local dot = Drawing.new("Circle")
+    dot.NumSides = 12
+    dot.Filled = true
+    dot.Thickness = 1
+    dot.Transparency = 1
+    dot.Visible = false
+
+    local box = Drawing.new("Square")
+    box.Filled = false
+    box.Thickness = 1.5
+    box.Transparency = 0.9
+    box.Visible = false
+
+    local hpBg = Drawing.new("Square")
+    hpBg.Filled = true
+    hpBg.Color = Color3.fromRGB(16, 16, 20)
+    hpBg.Transparency = 0.85
+    hpBg.Visible = false
+
+    local hpFill = Drawing.new("Square")
+    hpFill.Filled = true
+    hpFill.Color = Color3.fromRGB(80, 235, 115)
+    hpFill.Transparency = 0.95
+    hpFill.Visible = false
+
+    local nameTxt = Drawing.new("Text")
+    nameTxt.Center = true
+    nameTxt.Outline = true
+    nameTxt.OutlineColor = Color3.new(0, 0, 0)
+    nameTxt.Font = TEXT_FONT
+    nameTxt.Transparency = 1
+    nameTxt.Visible = false
+
+    local subTxt = Drawing.new("Text")
+    subTxt.Center = true
+    subTxt.Outline = true
+    subTxt.OutlineColor = Color3.new(0, 0, 0)
+    subTxt.Font = TEXT_FONT
+    subTxt.Transparency = 0.95
+    subTxt.Visible = false
+
+    slot = {
+        dot = dot,
+        box = box,
+        hpBg = hpBg,
+        hpFill = hpFill,
+        name = nameTxt,
+        sub = subTxt,
+    }
+    State.DrawingSlots[idx] = slot
+    return slot
+end
+
+local function EnsureTracer(idx)
+    local line = State.TracerLines[idx]
+    if line then return line end
+    line = Drawing.new("Line")
+    line.Thickness = 1.5
+    line.Transparency = 0.8
+    line.Visible = false
+    State.TracerLines[idx] = line
+    return line
+end
+
+local function SyncHighlights(targets)
+    if not Config.Enabled or not Config.ShowHighlights then
+        if next(State.HighlightMap) ~= nil then
+            ClearHighlights()
+        end
+        return
+    end
+
+    local cands = {}
+    for _, t in ipairs(targets) do
+        if t.inst and t.inst.Parent then
+            cands[#cands + 1] = t
+        end
+    end
+    table.sort(cands, function(a, b)
+        local pa = (a.prio or 3) * 10000 + (a.dist or 99999)
+        local pb = (b.prio or 3) * 10000 + (b.dist or 99999)
+        return pa < pb
+    end)
+
+    local keep = {}
+    for i = 1, math.min(#cands, MAX_HIGHLIGHTS) do
+        local c = cands[i]
+        keep[c.inst] = c.color
+    end
+
+    for inst, hl in pairs(State.HighlightMap) do
+        if not keep[inst] or not inst.Parent or not hl.Parent then
+            if hl then pcall(hl.Destroy, hl) end
+            State.HighlightMap[inst] = nil
+        end
+    end
+
+    local folder = EnsureHighlightFolder()
+    for inst, col in pairs(keep) do
+        local hl = State.HighlightMap[inst]
+        if hl and hl.Parent then
+            if hl.FillColor ~= col then hl.FillColor = col end
+            if hl.OutlineColor ~= col then hl.OutlineColor = col end
+        else
+            local okH, newHl = pcall(function()
+                local h = Instance.new("Highlight")
+                h.Name = "PolarGlobalESP"
+                h.FillColor = col
+                h.OutlineColor = col
+                h.FillTransparency = 0.62
+                h.OutlineTransparency = 0.05
+                h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                h.Adornee = inst
+                h.Parent = folder
+                return h
+            end)
+            if okH and newHl then
+                State.HighlightMap[inst] = newHl
+            end
+        end
+    end
+end
+
+local function SyncFallbackBillboards(targets)
+    if HAS_DRAWING then return end
+    local folder = EnsureHighlightFolder()
+    local keep = {}
+    for _, t in ipairs(targets) do
+        if t.inst and t.inst.Parent then
+            local part = t.part or (t.inst:IsA("BasePart") and t.inst or t.inst:FindFirstChildWhichIsA("BasePart", true))
+            if part then
+                keep[t.inst] = true
+                local bb = State.FallbackBillboards[t.inst]
+                local fullText = t.subLabel and (t.label .. "\n" .. t.subLabel) or t.label
+                if not bb or not bb.Parent then
+                    bb = Instance.new("BillboardGui")
+                    bb.Name = "PolarESPFallbackBB"
+                    bb.Size = UDim2.new(0, 180, 0, 42)
+                    bb.StudsOffset = Vector3.new(0, 4.5, 0)
+                    bb.MaxDistance = math.huge
+                    bb.AlwaysOnTop = true
+                    bb.Adornee = part
+                    bb.Parent = folder
+
+                    local lbl = Instance.new("TextLabel")
+                    lbl.Name = "Txt"
+                    lbl.Size = UDim2.new(1, 0, 1, 0)
+                    lbl.BackgroundTransparency = 1
+                    lbl.Font = Enum.Font.GothamBold
+                    lbl.TextSize = Config.TextSize or 13
+                    lbl.TextColor3 = t.color
+                    lbl.TextStrokeTransparency = 0.2
+                    lbl.Text = fullText
+                    lbl.Parent = bb
+                    State.FallbackBillboards[t.inst] = bb
+                else
+                    bb.Adornee = part
+                    local lbl = bb:FindFirstChild("Txt")
+                    if lbl then
+                        lbl.Text = fullText
+                        lbl.TextColor3 = t.color
+                    end
+                end
+            end
+        end
+    end
+    for inst, bb in pairs(State.FallbackBillboards) do
+        if not keep[inst] or not inst.Parent then
+            if bb then pcall(bb.Destroy, bb) end
+            State.FallbackBillboards[inst] = nil
+        end
+    end
+end
+
+local function RenderESPFrame()
+    if not IsAlive() or not State.Running or not Config.Enabled then
+        if #State.DrawingSlots > 0 or #State.TracerLines > 0 then
+            HideDrawingPools()
+        end
+        return
+    end
+    if not HAS_DRAWING then return end
+
+    local cam = Workspace.CurrentCamera
+    if not cam then
+        HideDrawingPools()
+        return
+    end
+
+    local targets = State.Targets
+    local count = #targets
+    local vs = cam.ViewportSize
+    local dpi = GetDPIScale()
+    local baseTxtSize = math.floor((Config.TextSize or 13) * dpi + 0.5)
+    local subTxtSize = math.max(10, baseTxtSize - 2)
+    local tracerIdx = 0
+    local wantTracers = (Config.ShowTracers == true)
+    local hrp = GetLocalRoot()
+    local refPos = hrp and hrp.Position or cam.CFrame.Position
+
+    for i = 1, count do
+        local t = targets[i]
+        local slot = EnsureSlot(i)
+        local worldPos = t.pos
+        local alive = true
+
+        if t.dynamic and t.inst then
+            if not t.inst.Parent then
+                alive = false
+            else
+                if t.part and t.part.Parent then
+                    worldPos = t.part.Position
+                else
+                    local p = GetEntityPosAndPart(t.inst)
+                    if p then worldPos = p else alive = false end
+                end
+                if alive and t.hum and t.hum:IsA("Humanoid") then
+                    if t.hum.Health <= 0 then
+                        alive = false
+                    elseif t.hum.MaxHealth > 0 then
+                        t.hpRatio = math.clamp(t.hum.Health / t.hum.MaxHealth, 0, 1)
+                    end
+                end
+            end
+        end
+
+        if not alive or not worldPos then
+            slot.dot.Visible = false
+            slot.name.Visible = false
+            slot.sub.Visible = false
+            slot.box.Visible = false
+            slot.hpBg.Visible = false
+            slot.hpFill.Visible = false
+        else
+            local vx, vy, vz, onScreen = ProjectWorldPoint(cam, worldPos)
+            local inBounds = onScreen
+                and vx >= -80 and vx <= (vs.X + 80)
+                and vy >= -60 and vy <= (vs.Y + 60)
+
+            if inBounds then
+                local dist = (worldPos - refPos).Magnitude
+                local isClose = dist < 450
+
+                slot.dot.Position = Vector2.new(vx, vy)
+                slot.dot.Radius = isClose and 4 or 2.8
+                slot.dot.Color = t.color
+                slot.dot.Visible = not t.showBox
+
+                if t.showBox and vz > 2 then
+                    local h = math.clamp(2200 / math.max(vz, 6), 14, 150) * dpi
+                    local w = h * 0.62
+                    local bx = vx - w * 0.5
+                    local by = vy - h * 0.5
+                    slot.box.Position = Vector2.new(bx, by)
+                    slot.box.Size = Vector2.new(w, h)
+                    slot.box.Color = t.color
+                    slot.box.Visible = true
+
+                    if t.showHP and t.hpRatio then
+                        local hpW = 4
+                        local hpH = math.max(2, h * t.hpRatio)
+                        slot.hpBg.Position = Vector2.new(bx - 6, by)
+                        slot.hpBg.Size = Vector2.new(hpW, h)
+                        slot.hpBg.Visible = true
+
+                        slot.hpFill.Position = Vector2.new(bx - 6, by + (h - hpH))
+                        slot.hpFill.Size = Vector2.new(hpW, hpH)
+                        slot.hpFill.Color = Color3.fromRGB(255, 65, 65):Lerp(Color3.fromRGB(70, 240, 115), t.hpRatio)
+                        slot.hpFill.Visible = true
+                    else
+                        slot.hpBg.Visible = false
+                        slot.hpFill.Visible = false
+                    end
+
+                    slot.name.Position = Vector2.new(vx, by - baseTxtSize - 3)
+                    slot.sub.Position = Vector2.new(vx, by + h + 2)
+                else
+                    slot.box.Visible = false
+                    slot.hpBg.Visible = false
+                    slot.hpFill.Visible = false
+                    slot.name.Position = Vector2.new(vx, vy - baseTxtSize - 6)
+                    slot.sub.Position = Vector2.new(vx, vy + 6)
+                end
+
+                slot.name.Size = baseTxtSize
+                slot.name.Color = t.color
+                slot.name.Text = t.label
+                slot.name.Visible = true
+
+                if t.subLabel and t.subLabel ~= "" then
+                    slot.sub.Size = subTxtSize
+                    slot.sub.Color = Color3.fromRGB(235, 240, 250)
+                    slot.sub.Text = t.subLabel
+                    slot.sub.Visible = true
+                else
+                    slot.sub.Visible = false
+                end
+            else
+                slot.dot.Visible = false
+                slot.name.Visible = false
+                slot.sub.Visible = false
+                slot.box.Visible = false
+                slot.hpBg.Visible = false
+                slot.hpFill.Visible = false
+            end
+
+            if wantTracers and t.tracer and tracerIdx < MAX_TRACERS then
+                tracerIdx = tracerIdx + 1
+                local line = EnsureTracer(tracerIdx)
+                local tx, ty = vx, vy
+                if not onScreen then
+                    tx = vs.X - tx
+                    ty = vs.Y - ty
+                end
+                tx = math.clamp(tx, 10, math.max(10, vs.X - 10))
+                ty = math.clamp(ty, 10, math.max(10, vs.Y - 10))
+                line.From = Vector2.new(vs.X * 0.5, vs.Y - 30)
+                line.To = Vector2.new(tx, ty)
+                line.Color = t.color
+                line.Visible = true
+            end
+        end
+    end
+
+    for i = count + 1, #State.DrawingSlots do
+        local s = State.DrawingSlots[i]
+        if s.dot.Visible then s.dot.Visible = false end
+        if s.name.Visible then s.name.Visible = false end
+        if s.sub.Visible then s.sub.Visible = false end
+        if s.box.Visible then s.box.Visible = false end
+        if s.hpBg.Visible then s.hpBg.Visible = false end
+        if s.hpFill.Visible then s.hpFill.Visible = false end
+    end
+    for i = tracerIdx + 1, #State.TracerLines do
+        local line = State.TracerLines[i]
+        if line.Visible then line.Visible = false end
+    end
+end
+
+-- ==============================================================================
+-- 9. API PUBLICA GLOBAL (Polar.ESP)
+-- ==============================================================================
+local GlobalESP = {}
+GlobalESP.Config = Config
+GlobalESP.State = State
+GlobalESP.Colors = COLORS
+
+function GlobalESP.Refresh()
+    if not Config.Enabled then
+        ClearAllVisuals()
+        return {}
+    end
+    local targets = CollectAllTargets()
+    SyncHighlights(targets)
+    SyncFallbackBillboards(targets)
+    return targets
+end
+
+function GlobalESP:SetEnabled(enabled)
+    Config.Enabled = (enabled == true)
+    ENV.ESPEnabled = Config.Enabled
+    if not Config.Enabled then
+        ClearAllVisuals()
+    else
+        GlobalESP.Refresh()
+    end
+end
+
+function GlobalESP:SetLayerEnabled(layerKey, enabled)
+    if Config[layerKey] ~= nil then
+        Config[layerKey] = (enabled == true)
+    elseif State.CustomLayers[layerKey] then
+        State.CustomLayers[layerKey].enabled = (enabled == true)
+    end
+    if Config.Enabled then
+        GlobalESP.Refresh()
+    end
+end
+
+-- Registra una capa dinamica externa en el ESP Global
+-- providerFn(refPos, maxDist) -> { { key, inst, pos, label, subLabel, color, hpRatio, box, tracer, prio } }
+function GlobalESP:RegisterLayer(id, providerFn, opts)
+    if type(id) ~= "string" or type(providerFn) ~= "function" then return false end
+    opts = opts or {}
+    State.CustomLayers[id] = {
+        id = id,
+        enabled = opts.enabled ~= false,
+        provider = providerFn,
+        opts = opts,
+    }
+    if Config.Enabled then GlobalESP.Refresh() end
+    return true
+end
+
+function GlobalESP:UnregisterLayer(id)
+    State.CustomLayers[id] = nil
+    if Config.Enabled then GlobalESP.Refresh() end
+end
+
+function GlobalESP:SetTarget(key, targetData)
+    if type(key) ~= "string" or type(targetData) ~= "table" then return end
+    targetData.key = key
+    State.CustomTargets[key] = targetData
+end
+
+function GlobalESP:RemoveTarget(key)
+    State.CustomTargets[key] = nil
+end
+
+function GlobalESP:ClearCustomTargets(prefix)
+    if not prefix then
+        table.clear(State.CustomTargets)
+    else
+        for k in pairs(State.CustomTargets) do
+            if string.sub(k, 1, #prefix) == prefix then
+                State.CustomTargets[k] = nil
+            end
+        end
+    end
+end
+
+function GlobalESP:GetNearestIslands(count)
+    ComputeNearestIslands((GetLocalRoot() or { Position = Vector3.zero }).Position)
+    local hrp = GetLocalRoot()
+    local refPos = hrp and hrp.Position
+    local arr = {}
+    for _, isl in ipairs(State.CachedIslands) do
+        arr[#arr + 1] = {
+            name = isl.name,
+            pos = isl.pos,
+            dist = refPos and (isl.pos - refPos).Magnitude or 0,
+        }
+    end
+    table.sort(arr, function(a, b) return a.dist < b.dist end)
+    local out = {}
+    for i = 1, math.min(count or 6, #arr) do
+        out[i] = arr[i]
+    end
+    return out
+end
+
+function GlobalESP:GetStats()
+    return State.Stats
+end
+
+function GlobalESP.GetPlayerVisualInfo(plr)
+    return GetPlayerVisualInfo(plr)
+end
+
+function GlobalESP.ResolveBoatInfo(boat)
+    return ResolveBoatInfo(boat)
+end
+
+-- ==============================================================================
+-- 10. UI EN LA PESTAÑA STATS (REMPLAZA EL VIEJO TOGGLE "Player & Mob ESP")
+-- ==============================================================================
+local function UpdateStatsParagraph()
+    if not UI.ParaRadar then return end
+    local s = State.Stats
+    local islands3, islands6 = 0, 0
+    for _ in pairs(State.Nearest3Islands) do islands3 = islands3 + 1 end
+    for _ in pairs(State.Nearest6Islands) do islands6 = islands6 + 1 end
+    local text = string.format(
+        "Estado: %s | Activos: %d | Rango: %dm\nJugadores: %d | Bosses: %d | Raid Boss: %d | Barcos: %d\nMobs (%d islas): %d | NPCs (%d islas): %d | Frutas: %d | V2: %d",
+        Config.Enabled and "ACTIVO" or "APAGADO",
+        s.total or 0,
+        math.floor(Config.MaxDistance or 20000),
+        s.players or 0,
+        s.bosses or 0,
+        s.raidBosses or 0,
+        s.boats or 0,
+        islands3,
+        s.mobs or 0,
+        islands6,
+        s.npcs or 0,
+        s.fruits or 0,
+        s.instinct or 0
+    )
+    if type(UI.ParaRadar.Set) == "function" then
+        pcall(UI.ParaRadar.Set, UI.ParaRadar, text)
+    elseif type(UI.ParaRadar.SetDesc) == "function" then
+        pcall(UI.ParaRadar.SetDesc, UI.ParaRadar, text)
+    end
+end
+
+local function DestroyOldESPSections(TabStats)
+    if not TabStats then return end
+    for _, col in ipairs({ TabStats.Col1, TabStats.Col2 }) do
+        if col and typeof(col) == "Instance" then
+            for _, ch in ipairs(col:GetChildren()) do
+                if string.sub(ch.Name, 1, 18) == "Section_ESP Global"
+                    or ch.Name == "Section_Player Enhancements"
+                then
+                    pcall(ch.Destroy, ch)
+                    if type(TabStats.SectionCount) == "number" and TabStats.SectionCount > 0 then
+                        TabStats.SectionCount = TabStats.SectionCount - 1
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function BindOrAddToggle(section, cfg, registryKey)
+    if Polar and Polar.Registry and type(Polar.Registry.BindToggle) == "function" and registryKey then
+        return Polar.Registry:BindToggle(section, cfg, registryKey)
+    end
+    return section:AddToggle(cfg)
+end
+
+local function BindOrAddSlider(section, cfg, registryKey)
+    if Polar and Polar.Registry and type(Polar.Registry.BindSlider) == "function" and registryKey then
+        return Polar.Registry:BindSlider(section, cfg, registryKey)
+    end
+    return section:AddSlider(cfg)
+end
+
+local function BuildStatsUI()
+    local TabStats = Polar.TabStats or ENV.PolarTabStats
+    if not TabStats or type(TabStats.AddSection) ~= "function" then
+        return
+    end
+
+    DestroyOldESPSections(TabStats)
+
+    -- Seccion Principal
+    local SecMain = TabStats:AddSection("ESP Global - Radar y Principales")
+    UI.ParaRadar = SecMain:AddParagraph({ Title = "Radar ESP Global", Text = "Desactivado" })
+
+    BindOrAddToggle(SecMain, {
+        Name = "ESP Global (Maestro)",
+        Default = Config.Enabled,
+        Callback = function(v)
+            GlobalESP:SetEnabled(v)
+            UpdateStatsParagraph()
+        end,
+    }, "ESPEnabled")
+
+    BindOrAddToggle(SecMain, {
+        Name = "ESP Jugadores (Marine / Pirata / 20M+ / Aliados)",
+        Default = Config.Players,
+        Callback = function(v) GlobalESP:SetLayerEnabled("Players", v); UpdateStatsParagraph() end,
+    }, "Polar.ESP.Players")
+    BindOrAddToggle(SecMain, {
+        Name = "ESP Bosses Spawn (Vivos + Timers)",
+        Default = Config.Bosses,
+        Callback = function(v) GlobalESP:SetLayerEnabled("Bosses", v); UpdateStatsParagraph() end,
+    }, "Polar.ESP.Bosses")
+    BindOrAddToggle(SecMain, {
+        Name = "ESP Raid Bosses (Invocados / Tiempo)",
+        Default = Config.RaidBosses,
+        Callback = function(v) GlobalESP:SetLayerEnabled("RaidBosses", v); UpdateStatsParagraph() end,
+    }, "Polar.ESP.RaidBosses")
+    BindOrAddToggle(SecMain, {
+        Name = "ESP Barcos (Nombre + Dueno)",
+        Default = Config.Boats,
+        Callback = function(v) GlobalESP:SetLayerEnabled("Boats", v); UpdateStatsParagraph() end,
+    }, "Polar.ESP.Boats")
+
+    -- Seccion Mundo, Islas, Mobs (3) y NPCs (6)
+    local SecWorld = TabStats:AddSection("ESP Global - Mundo, Mobs y Frutas")
+    BindOrAddToggle(SecWorld, {
+        Name = "ESP Mobs (3 Islas Mas Cercanas)",
+        Default = Config.Mobs,
+        Callback = function(v) GlobalESP:SetLayerEnabled("Mobs", v); UpdateStatsParagraph() end,
+    }, "Polar.ESP.Mobs")
+    BindOrAddToggle(SecWorld, {
+        Name = "ESP NPCs (6 Islas Mas Cercanas)",
+        Default = Config.NPCs,
+        Callback = function(v) GlobalESP:SetLayerEnabled("NPCs", v); UpdateStatsParagraph() end,
+    }, "Polar.ESP.NPCs")
+    BindOrAddToggle(SecWorld, {
+        Name = "ESP Islas",
+        Default = Config.Islands,
+        Callback = function(v) GlobalESP:SetLayerEnabled("Islands", v); UpdateStatsParagraph() end,
+    }, "Polar.ESP.Islands")
+    BindOrAddToggle(SecWorld, {
+        Name = "ESP Frutas (Tiradas / Spawneadas)",
+        Default = Config.Fruits,
+        Callback = function(v) GlobalESP:SetLayerEnabled("Fruits", v); UpdateStatsParagraph() end,
+    }, "Polar.ESP.Fruits")
+    BindOrAddToggle(SecWorld, {
+        Name = "ESP Frutas Instinct V2 (Pina / Manzana / Banana)",
+        Default = Config.InstinctFruits,
+        Callback = function(v) GlobalESP:SetLayerEnabled("InstinctFruits", v); UpdateStatsParagraph() end,
+    }, "Polar.ESP.InstinctFruits")
+    BindOrAddToggle(SecWorld, {
+        Name = "ESP Cofres (Todos los Tipos)",
+        Default = Config.Chests,
+        Callback = function(v) GlobalESP:SetLayerEnabled("Chests", v); UpdateStatsParagraph() end,
+    }, "Polar.ESP.Chests")
+    BindOrAddToggle(SecWorld, {
+        Name = "ESP Flores V2 / Mirage Gear / Egg / Raros",
+        Default = Config.Specials,
+        Callback = function(v) GlobalESP:SetLayerEnabled("Specials", v); UpdateStatsParagraph() end,
+    }, "Polar.ESP.Specials")
+    BindOrAddToggle(SecWorld, {
+        Name = "ESP Bayas (Berry Bushes)",
+        Default = Config.Berries,
+        Callback = function(v) GlobalESP:SetLayerEnabled("Berries", v); UpdateStatsParagraph() end,
+    }, "Polar.ESP.Berries")
+
+    -- Seccion Visual y Filtros
+    local SecVis = TabStats:AddSection("ESP Global - Visual y Filtros")
+    BindOrAddToggle(SecVis, {
+        Name = "Cajas 2D (Jugadores / Bosses / Barcos)",
+        Default = Config.ShowBoxes2D,
+        Callback = function(v) Config.ShowBoxes2D = v; if Config.Enabled then GlobalESP.Refresh() end end,
+    }, "Polar.ESP.ShowBoxes2D")
+    BindOrAddToggle(SecVis, {
+        Name = "Barras de Vida (HP)",
+        Default = Config.ShowHealthBars,
+        Callback = function(v) Config.ShowHealthBars = v; if Config.Enabled then GlobalESP.Refresh() end end,
+    }, "Polar.ESP.ShowHealthBars")
+    BindOrAddToggle(SecVis, {
+        Name = "Highlights 3D (Cercanos, Max 20)",
+        Default = Config.ShowHighlights,
+        Callback = function(v) Config.ShowHighlights = v; if Config.Enabled then GlobalESP.Refresh() else ClearHighlights() end end,
+    }, "Polar.ESP.ShowHighlights")
+    BindOrAddToggle(SecVis, {
+        Name = "Trazadores (Lineas Guia)",
+        Default = Config.ShowTracers,
+        Callback = function(v) Config.ShowTracers = v; if Config.Enabled then GlobalESP.Refresh() end end,
+    }, "Polar.ESP.ShowTracers")
+    BindOrAddToggle(SecVis, {
+        Name = "Mostrar Timers Respawn Boss",
+        Default = Config.ShowBossTimers,
+        Callback = function(v) Config.ShowBossTimers = v; if Config.Enabled then GlobalESP.Refresh() end end,
+    }, "Polar.ESP.ShowBossTimers")
+    BindOrAddToggle(SecVis, {
+        Name = "Mostrar Instinct V2 en Cooldown",
+        Default = Config.ShowInactiveInstinct,
+        Callback = function(v) Config.ShowInactiveInstinct = v; if Config.Enabled then GlobalESP.Refresh() end end,
+    }, "Polar.ESP.ShowInactiveInstinct")
+    BindOrAddToggle(SecVis, {
+        Name = "Marines Mismo Equipo = Verde Aliado",
+        Default = Config.TreatMarineTeamAsAlly,
+        Callback = function(v) Config.TreatMarineTeamAsAlly = v; if Config.Enabled then GlobalESP.Refresh() end end,
+    }, "Polar.ESP.TreatMarineTeamAsAlly")
+    BindOrAddSlider(SecVis, {
+        Name = "Distancia Maxima ESP (m)",
+        Min = 1000,
+        Max = 30000,
+        Default = Config.MaxDistance,
+        Increment = 500,
+        Callback = function(v) Config.MaxDistance = v; if Config.Enabled then GlobalESP.Refresh() end end,
+    }, "Polar.ESP.MaxDistance")
+    BindOrAddSlider(SecVis, {
+        Name = "Tamano Texto ESP",
+        Min = 11,
+        Max = 18,
+        Default = Config.TextSize,
+        Increment = 1,
+        Callback = function(v) Config.TextSize = v end,
+    }, "Polar.ESP.TextSize")
+
+    State.UISections = { SecMain, SecWorld, SecVis }
+    UpdateStatsParagraph()
+end
+
+-- ==============================================================================
+-- 11. CONEXIONES, BUCLE DE ACTUALIZACION Y TEARDOWN SEGURO
+-- ==============================================================================
+local function SetupConnections()
+    -- RadarNotify para capturar frutas spawneadas a larga distancia antes de streaming
+    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+    local radar = remotes and remotes:FindFirstChild("RadarNotify")
+    if radar and radar:IsA("RemoteEvent") then
+        local rConn = radar.OnClientEvent:Connect(function(cmd, pos)
+            if not IsAlive() then return end
+            if cmd == "Spawned" and typeof(pos) == "Vector3" then
+                State.RadarFruitPos = pos
+                State.RadarFruitAt = os.clock()
+            elseif cmd == "Despawned" then
+                State.RadarFruitPos = nil
+            end
+        end)
+        table.insert(State.Connections, rConn)
+    end
+
+    if RunService and RunService.RenderStepped then
+        local renderConn = RunService.RenderStepped:Connect(function()
+            if not IsAlive() or not State.Running then return end
+            RenderESPFrame()
+        end)
+        table.insert(State.Connections, renderConn)
+    end
+end
+
+ENV._PolarGlobalESPCleanup = function()
+    State.Running = false
+    for _, c in ipairs(State.Connections) do
+        pcall(function() c:Disconnect() end)
+    end
+    table.clear(State.Connections)
+    ClearAllVisuals()
+end
+
+-- Bridge de compatibilidad con core.lua
+ENV.UpdateESPState = function()
+    GlobalESP:SetEnabled(ENV.ESPEnabled == true)
+    UpdateStatsParagraph()
+end
+
+Polar.ESP = GlobalESP
+ENV.PolarESP = GlobalESP
+
+BuildStatsUI()
+SetupConnections()
+
+if ENV.ESPEnabled == true then
+    GlobalESP:SetEnabled(true)
+end
+
+task.spawn(function()
+    local lastScan, lastUI = 0, 0
+    while IsAlive() and State.Running do
+        local now = os.clock()
+        if Config.Enabled and (now - lastScan >= 0.35) then
+            lastScan = now
+            pcall(GlobalESP.Refresh)
+        end
+        if now - lastUI >= 0.6 then
+            lastUI = now
+            pcall(UpdateStatsParagraph)
+        end
+        task.wait(0.2)
+    end
+end)
+
+return GlobalESP

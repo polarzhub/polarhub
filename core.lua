@@ -5396,17 +5396,7 @@ Polar.Registry:BindToggle(SecSpecialFarm, {
 }, "Polar.AutoTryLuck")
 
 -- ==================== TAB FARM (BOSS SECTION) ====================
--- ===== TAB STATS =====
-local SecStatsEnh = TabStats:AddSection("Player Enhancements")
-
-Polar.Registry:BindToggle(SecStatsEnh, {
-	Name = "Player & Mob ESP",
-	Callback = function(Value)
-		ESPEnabled = Value
-		if UpdateESPState then UpdateESPState() end
-	end
-}, "ESPEnabled")
-
+-- ===== TAB STATS (ESP Global cargado modularmente por polar_esp.lua) =====
 local SecDistStats = TabStats:AddSection("Distribute Stats")
 
 local function ToggleStat(statName, value)
@@ -5725,6 +5715,28 @@ task.spawn(function()
  end
  end)
  end
+end)
+
+-- Cargar motor de ESP Global (reemplaza el antiguo toggle de TabStats)
+pcall(function()
+	local espLoaded = nil
+	if type(getgenv().PolarLoadScript) == "function" then
+		local ok, res = getgenv().PolarLoadScript("polar_esp.lua")
+		if ok then espLoaded = res end
+	end
+	if not espLoaded and isfile and readfile then
+		for _, p in ipairs({ "polar_esp.lua", "polarhub_repo/polar_esp.lua" }) do
+			if isfile(p) then
+				espLoaded = loadstring(readfile(p))()
+				if espLoaded then break end
+			end
+		end
+	end
+	if not espLoaded then
+		local base = getgenv().PolarBaseURL or "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/"
+		local buster = getgenv().PolarCacheBuster or ("?t=" .. tostring(os.time()))
+		espLoaded = loadstring(game:HttpGet(base .. "polar_esp.lua" .. buster))()
+	end
 end)
 
 -- Cargar motor de Eventos (Navidad 2026 / Eventos Estacionales en todos los Seas)
