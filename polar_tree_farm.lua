@@ -452,6 +452,12 @@ end
 -- ==============================================================================
 function TreeFarm.GetMaterialCount(itemId)
     if type(itemId) ~= "number" then return nil end
+    if Polar and Polar.Inventory and type(Polar.Inventory.IsReady) == "function" and Polar.Inventory.IsReady() and type(Polar.Inventory.GetCount) == "function" then
+        local okInv, valInv = pcall(Polar.Inventory.GetCount, itemId)
+        if okInv and type(valInv) == "number" then
+            return math.max(0, math.floor(valInv))
+        end
+    end
     local irs = getItemRepService()
     if not irs or irs.IsInitialized ~= true or irs.IS_CLIENT ~= true then
         return nil
@@ -936,6 +942,10 @@ function TreeFarm.FindSkullGuitarTool()
 end
 
 function TreeFarm.OwnsSkullGuitarInInventory()
+    if Polar and Polar.Inventory and type(Polar.Inventory.IsReady) == "function" and Polar.Inventory.IsReady() and type(Polar.Inventory.HasItem) == "function" then
+        local ok, owned = pcall(Polar.Inventory.HasItem, "Skull Guitar")
+        if ok and owned == true then return true end
+    end
     local qMoveset = TreeFarm.GetMaterialCount(SKULL_GUITAR_MOVESET_ID)
     if qMoveset ~= nil and qMoveset > 0 then return true end
     local qItem = TreeFarm.GetMaterialCount(SKULL_GUITAR_ITEM_ID)
@@ -967,11 +977,25 @@ function TreeFarm.EnsureSkullGuitarEquipped()
 
     local tool, src = TreeFarm.DetectSkullGuitar()
     if not tool and src == "Inventario" and Config.AutoLoadSkullGuitar then
-        if (os.clock() - (State.LastLoadItemTry or 0)) >= 10 then
+        -- Preferir Polar.Inventory.LoadAndEquip (respeta Busy, castTimer, equipTimer e isAliveFn)
+        if Polar and Polar.Inventory and type(Polar.Inventory.LoadAndEquip) == "function" then
+            if (os.clock() - (State.LastLoadItemTry or 0)) >= 3 then
+                State.LastLoadItemTry = os.clock()
+                local okLE, equipped = pcall(Polar.Inventory.LoadAndEquip, "Skull Guitar", {
+                    cooldown = 3.0,
+                    loadWaitTimeout = 1.5,
+                    waitTimeout = 0.8,
+                    isAliveFn = isAlive,
+                })
+                if okLE and typeof(equipped) == "Instance" and equipped:IsA("Tool") then
+                    tool = equipped
+                end
+            end
+        elseif (os.clock() - (State.LastLoadItemTry or 0)) >= 10 then
             State.LastLoadItemTry = os.clock()
             local comm = getCommF()
             if comm then
-                -- Official loadout remote from Controllers.UI.Inventory.RemoteUtil
+                -- Fallback oficial de Controllers.UI.Inventory.RemoteUtil
                 local g = getGlobalModule()
                 pcall(function()
                     if g then g.equipTimer = math.huge end
