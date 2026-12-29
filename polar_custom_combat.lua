@@ -18,6 +18,7 @@
     ==============================================================================
 ]]
 
+local CollectionService = game:GetService("CollectionService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -35,6 +36,7 @@ PolarCombat.__index = PolarCombat
 
 -- State & Configuration
 PolarCombat.Enabled = false
+PolarCombat.AutoBuso = true
 PolarCombat.FastAttackDelay = 0
 PolarCombat.HoverHeight = 16.5
 PolarCombat.Combo = 1
@@ -44,6 +46,9 @@ PolarCombat.CurrentTargetPart = nil
 PolarCombat.TargetHoverCFrame = nil
 PolarCombat.IsBusyWithSkills = false
 PolarCombat.AimTargetPos = nil
+PolarCombat._busoInFlight = false
+PolarCombat._lastBusoTryAt = 0
+PolarCombat._commFCached = nil
 PolarCombat._tapInFlight = setmetatable({}, { __mode = "k" })
 PolarCombat._lastTapAt = setmetatable({}, { __mode = "k" })
 PolarCombat._lastActivateAt = setmetatable({}, { __mode = "k" })
@@ -516,6 +521,60 @@ local function dispatchToolPulse(combat, tool, hitPart, isFruit, opts, now, hrp,
     end
 end
 
+-- Activa automaticamente Buso Haki (Aura) sin bloquear el bucle de combate ni doble-togglearlo.
+-- Verificado contra Blox Fruits Update 31 (Character.Aura + BusoEnabled/HasBuso):
+--   - Propiedad: CollectionService:HasTag(char, "Buso")
+--   - Activo:    char:FindFirstChild("HasBuso") ~= nil o char:GetAttribute("BusoEnabled") == true
+--   - Remote:    ReplicatedStorage.Remotes.CommF_:InvokeServer("Buso")
+function PolarCombat:EnsureBuso(char)
+    if self.AutoBuso == false then return false end
+    local env = (type(getgenv) == "function" and getgenv()) or _G
+    if env and env.PolarAutoBusoEnabled == false then return false end
+
+    char = char or LocalPlayer.Character
+    if not char or not char.Parent then return false end
+    if char:FindFirstChild("HasBuso") ~= nil or char:GetAttribute("BusoEnabled") == true then
+        return true
+    end
+
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then return false end
+
+    -- No disparar durante animacion bloqueada (Busy), esperar al siguiente tick libre
+    local busy = char:FindFirstChild("Busy")
+    if busy and busy:IsA("ValueBase") and busy.Value == true then
+        return false
+    end
+
+    local okOwn, ownsBuso = pcall(CollectionService.HasTag, CollectionService, char, "Buso")
+    if not (okOwn and ownsBuso == true) then return false end
+
+    local now = os.clock()
+    if self._busoInFlight or (now - (self._lastBusoTryAt or 0)) < 1.5 then
+        return false
+    end
+
+    local commF = self._commFCached
+    if not commF or not commF.Parent then
+        local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+        commF = remotes and remotes:FindFirstChild("CommF_")
+        self._commFCached = commF
+    end
+    if not commF then return false end
+
+    self._busoInFlight = true
+    self._lastBusoTryAt = now
+    task.spawn(function()
+        pcall(function()
+            if char.Parent and char:FindFirstChild("HasBuso") == nil and char:GetAttribute("BusoEnabled") ~= true then
+                commF:InvokeServer("Buso")
+            end
+        end)
+        self._busoInFlight = false
+    end)
+    return true
+end
+
 function PolarCombat:ExecuteAttack(targetMob, targetHitPart, opts)
     opts = type(opts) == "table" and opts or {}
     if not targetMob or not targetMob.Parent then return false end
@@ -524,6 +583,11 @@ function PolarCombat:ExecuteAttack(targetMob, targetHitPart, opts)
     local hrp = char:FindFirstChild("HumanoidRootPart")
     local hum = char:FindFirstChildOfClass("Humanoid")
     if not hrp or not hum or hum.Health <= 0 then return false end
+
+    -- Activar Buso Haki automaticamente al atacar si el jugador lo tiene y esta apagado
+    if not opts.skipAutoBuso then
+        self:EnsureBuso(char)
+    end
 
     local tool = char:FindFirstChildOfClass("Tool")
     if not tool then return false end
@@ -578,6 +642,10 @@ function PolarCombat:CastKey(key, holdSeconds, targetRoot, opts)
     opts = type(opts) == "table" and opts or {}
     local keyCode = Enum.KeyCode[key]
     if not keyCode then return end
+
+    if not opts.skipAutoBuso then
+        self:EnsureBuso(LocalPlayer.Character)
+    end
 
     pcall(function()
         local tPart = targetRoot or (self.CurrentTarget and self:GetValidHitPart(self.CurrentTarget))

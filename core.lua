@@ -1821,22 +1821,25 @@ local function MoveViaSea3SurfaceShortcuts(hrp, targetPos, opts)
  return (cChar and cChar:FindFirstChild("HumanoidRootPart")) or hrp
 end
 
--- ==================== GLOBAL SEA 3 SMART TRAVEL ROUTER (Polar.Travel) ====================
+-- ==================== GLOBAL SMART TRAVEL ROUTER (Polar.Travel) ====================
 -- Unifies:
+--   0. Home Point (CommF_:InvokeServer("TeleportToSpawn"), Level >= 30, fuera de combate/cooldown, Sea 1/2/3)
 --   1. Boat Castle MapTeleportA (Castle <-> Hydra/Waterfall, requestEntrance, DefeatedIndraTrueForm)
 --   2. Boat Castle MapTeleportB (Castle <-> Mansion/Turtle, requestEntrance, DefeatedIndraTrueForm)
 --   3. Boat Castle MapTeleportC (Castle <-> Tiki Outpost, BoatCastleTeleporters RF, isUnlocked)
 --   4. Submarine Worker (Tiki <-> Submerged Island, AskKilledTikiBoss)
 --   5. Submarine Worker2 (Submerged Island -> 15 Sea 3 islands, SubmarineTransportation RF)
--- Automatically chains 1-hop / 2-hop portals and submarine rides via shortest-time Dijkstra.
+-- Automatically chains Home + 1-hop / 2-hop portals and submarine rides via shortest-time Dijkstra.
 Polar.Travel = Polar.Travel or {}
 getgenv().PolarTravel = Polar.Travel
 
 do
  local Travel = Polar.Travel
  Travel.Enabled = (Travel.Enabled ~= false)
- Travel.MinSaveSeconds = Travel.MinSaveSeconds or 5.0
- Travel.PortalOverheadSec = 3.4
+ Travel.AllowHomeTeleport = (Travel.AllowHomeTeleport ~= false)
+ Travel.MinSaveSeconds = Travel.MinSaveSeconds or 4.0
+ Travel.HomeOverheadSec = 2.4
+ Travel.PortalOverheadSec = 3.0
  Travel.PortalLoadWaitSec = Travel.PortalLoadWaitSec or 1.0
  Travel.PortalMaxStreamWaitSec = Travel.PortalMaxStreamWaitSec or 3.0
  Travel.SubDiveOverheadSec = 6.5
@@ -1848,21 +1851,64 @@ do
  local _unlockCache = { checkedAt = 0, indra = false, tikiC = false, killedTikiBoss = false }
  local _subLocCache = { checkedAt = 0, list = nil }
  local _portalCooldown = {}
+ local _lodPortalCache = {}
+ local _lodPortalScannedAt = 0
+ local _homeCooldownUntil = 0
+ local _homeRetryAfter = 0
 
- -- Verified Sea 3 anchor coordinates (live Hitbox / NPC pivot always preferred when loaded)
+ -- Exact Update 31 Hitbox & Pivot coordinates verified live from Global.fakeIslandMap (PlaceVersion 479)
  local FALLBACK_NODES = {
-  CastleHub = Vector3.new(-5084.73, 318.50, -3155.86),
-  CastleA = Vector3.new(-5060.41, 318.50, -3193.22),
-  CastleB = Vector3.new(-5027.03, 318.50, -3206.70),
-  CastleCEntry = Vector3.new(-5097.13, 318.50, -3178.40),
-  CastleCPivot = Vector3.new(-5084.73, 318.50, -3155.86),
-  HydraA = Vector3.new(5661.53, 1013.38, -334.96),
-  MansionB = Vector3.new(-12463.87, 374.91, -7551.17),
-  TikiCEntry = Vector3.new(-16799.10, 84.30, 291.10),
-  TikiCPivot = Vector3.new(-16813.40, 61.60, 304.90),
+  CastleHub = Vector3.new(-5084.72705078125, 318.50201416015625, -3155.85791015625),
+  CastleA = Vector3.new(-5060.41162109375, 318.50201416015625, -3193.224853515625),
+  CastleB = Vector3.new(-5027.0302734375, 318.50201416015625, -3206.70361328125),
+  CastleCEntry = Vector3.new(-5097.1318359375, 318.50201416015625, -3178.3984375),
+  CastleCPivot = Vector3.new(-5084.72705078125, 318.50201416015625, -3155.85791015625),
+  HydraA = Vector3.new(5650.94775390625, 1017.2747802734376, -350.3791809082031),
+  MansionB = Vector3.new(-12463.6025390625, 378.3270568847656, -7566.0830078125),
+  TikiCEntry = Vector3.new(-16799.091796875, 84.32279968261719, 291.0728454589844),
+  TikiCPivot = Vector3.new(-16813.439453125, 61.606449127197266, 304.87396240234375),
   SubWorkerSurface = Vector3.new(-16269.40, 24.00, 1371.70),
   SubWorkerUnderwater = Vector3.new(11427.92, -2156.36, 9726.24),
   SubmergedLanding = Vector3.new(10780.64, -2088.41, 9260.45),
+ }
+
+ -- Exact Sea 3 Home SpawnPoint names -> Map island folder & fallback coords
+ local HOME_SPAWN_ISLAND_MAP = {
+  SeaCastle = "Boat Castle",
+  BigMansion = "Turtle",
+  PineappleTown = "Turtle",
+  Hydra1 = "Waterfall",
+  Hydra2 = "Waterfall",
+  Hydra3 = "Waterfall",
+  Tiki = "TikiOutpost",
+  GreatTree = "Great Tree",
+  HauntedCastle = "Haunted Castle",
+  Default = "Port",
+  Peanut = "Peanut Island",
+  IceCream = "Ice Cream Island",
+  Loaf = "CakeLoaf",
+  Chocolate = "ChocolateIsland",
+  CandyCane = "CandyCane",
+  SubmergedIsland = "Submerged Island",
+ }
+
+ local HOME_SPAWN_FALLBACKS = {
+  SeaCastle = Vector3.new(-5000, 318, -3011),
+  BigMansion = Vector3.new(-12551, 341, -7471),
+  PineappleTown = Vector3.new(-11353, 333, -10370),
+  Hydra1 = Vector3.new(5337, 1006, 264),
+  Hydra2 = Vector3.new(3466, 56, 1829),
+  Hydra3 = Vector3.new(4515, 55, -1545),
+  Tiki = Vector3.new(-16229, 12, 446),
+  GreatTree = Vector3.new(2163, 21, -6779),
+  HauntedCastle = Vector3.new(-9555, 141, 5459),
+  Default = Vector3.new(-331, 19, 5523),
+  Peanut = Vector3.new(-2092, 36, -10298),
+  IceCream = Vector3.new(-843, 64, -10942),
+  Loaf = Vector3.new(-1970, 36, -11917),
+  Chocolate = Vector3.new(99, 21, -12053),
+  CandyCane = Vector3.new(-1026, 16, -14259),
+  SubmergedIsland = Vector3.new(11310, -2136, 9709),
  }
 
  -- Live-verified 15 destinations returned by SubmarineTransportation:GetAvailableLocations (PlaceVersion 478)
@@ -1902,9 +1948,73 @@ do
   return b and (tonumber(b.Value) or 0) or 0
  end
 
+ local function getPlayerLevel()
+  local d = LocalPlayer and LocalPlayer:FindFirstChild("Data")
+  local lv = d and d:FindFirstChild("Level")
+  return lv and (tonumber(lv.Value) or 0) or 0
+ end
+
  local function getTweenSpeed()
   local raw = (Polar.Teleport and Polar.Teleport.TweenSpeed) or getgenv().PolarTweenSpeed or 175
   return math.clamp(tonumber(raw) or 175, 40, 350)
+ end
+
+ -- Indexa una sola vez los 6 portales desde NewIslandLOD (Global.fakeIslandMap)
+ -- para tener Hitbox.CFrame.Position exacto incluso cuando la isla esta descargada en nil
+ local function refreshLODPortalCache()
+  local now = os.clock()
+  if next(_lodPortalCache) ~= nil and (now - _lodPortalScannedAt) < 120 then
+   return
+  end
+  _lodPortalScannedAt = now
+  local globMod = ReplicatedStorage:FindFirstChild("Global")
+  if not globMod or not globMod:IsA("ModuleScript") then return end
+  local okG, glob = pcall(require, globMod)
+  if not okG or type(glob) ~= "table" or type(glob.fakeIslandMap) ~= "table" then return end
+
+  local function findHitboxPos(node)
+   if type(node) ~= "table" then return nil end
+   local r = node.Root
+   if r and r.Name == "Hitbox" and r:IsA("BasePart") then
+    return r.CFrame.Position
+   end
+   if type(node.Children) == "table" then
+    for _, cn in pairs(node.Children) do
+     local found = findHitboxPos(cn)
+     if found then return found end
+    end
+   end
+   return nil
+  end
+
+  local function walk(node, islName)
+   if type(node) ~= "table" then return end
+   local r = node.Root
+   if r and (r.Name == "MapTeleportA" or r.Name == "MapTeleportB" or r.Name == "MapTeleportC") then
+    local key = islName .. ":" .. r.Name
+    local hbPos = findHitboxPos(node)
+    local pivAttr = r:GetAttribute("Pivot")
+    local pivPos = (typeof(pivAttr) == "CFrame") and pivAttr.Position or nil
+    _lodPortalCache[key] = {
+     model = r,
+     hitbox = hbPos,
+     pivot = pivPos,
+    }
+    return
+   end
+   if type(node.Children) == "table" then
+    for _, cn in pairs(node.Children) do
+     walk(cn, islName)
+    end
+   end
+  end
+
+  for fi, data in pairs(glob.fakeIslandMap) do
+   if type(data) == "table" and type(data.Instances) == "table" then
+    local islName = (typeof(fi) == "Instance") and fi.Name or tostring(fi)
+    walk(data.Instances, islName)
+   end
+  end
  end
 
  local function getLivePortalPos(parentName, portalName, wantPivot, fallbackPos)
@@ -1917,7 +2027,14 @@ do
     if typeof(piv) == "CFrame" then return piv.Position, model end
    end
    local hb = model:FindFirstChild("Hitbox")
-   if hb and hb:IsA("BasePart") then return hb.Position, model end
+   if hb and hb:IsA("BasePart") then return hb.CFrame.Position, model end
+  end
+  -- Fallback de alta precision: leer Hitbox/Pivot exactos del arbol de NewIslandLOD aunque la isla este descargada
+  refreshLODPortalCache()
+  local lod = _lodPortalCache[parentName .. ":" .. portalName]
+  if lod then
+   if wantPivot and lod.pivot then return lod.pivot, lod.model end
+   if lod.hitbox then return lod.hitbox, lod.model end
   end
   return fallbackPos, nil
  end
@@ -1959,6 +2076,123 @@ do
    SubWorkerSurface = subSurf,
    SubWorkerUnderwater = subUnder,
   }
+ end
+
+ -- Resuelve el Home Point actual del jugador (LocalPlayer.Data.SpawnPoint -> _WorldOrigin.PlayerSpawns)
+ function Travel.GetHomePointInfo()
+  local data = LocalPlayer and LocalPlayer:FindFirstChild("Data")
+  local spVal = data and data:FindFirstChild("SpawnPoint")
+  local spName = spVal and tostring(spVal.Value or "") or ""
+  if spName == "" then return nil end
+
+  local pos = nil
+  local wo = workspace:FindFirstChild("_WorldOrigin")
+  local pSpawns = wo and wo:FindFirstChild("PlayerSpawns")
+  if pSpawns then
+   local teamName = (LocalPlayer.Team and LocalPlayer.Team.Name) or "Pirates"
+   local folders = { pSpawns:FindFirstChild(teamName) }
+   for _, f in ipairs(pSpawns:GetChildren()) do
+    if f ~= folders[1] then table.insert(folders, f) end
+   end
+   for _, folder in ipairs(folders) do
+    if folder then
+     local sp = folder:FindFirstChild(spName)
+     if sp then
+      if sp:IsA("BasePart") then
+       pos = sp.Position
+       break
+      elseif sp:IsA("Model") then
+       local okP, piv = pcall(sp.GetPivot, sp)
+       if okP and typeof(piv) == "CFrame" then
+        pos = piv.Position
+        break
+       end
+      end
+     end
+    end
+   end
+  end
+
+  if not pos and isSea3Active() then
+   pos = HOME_SPAWN_FALLBACKS[spName]
+  end
+
+  if not pos then
+   local char = LocalPlayer.Character
+   local lastVal = data and data:FindFirstChild("LastSpawnPoint")
+   if char and lastVal and tostring(lastVal.Value or "") == spName then
+    local scf = char:GetAttribute("ServerSpawnCFrame")
+    if typeof(scf) == "CFrame" then
+     pos = scf.Position
+    end
+   end
+  end
+
+  if not pos then return nil end
+  return {
+   name = spName,
+   pos = pos,
+   islandName = HOME_SPAWN_ISLAND_MAP[spName],
+   isSubmerged = IsSea3SubmergedPos(pos),
+  }
+ end
+
+ -- Valida si el jugador puede usar el boton Home (TeleportToSpawn) en este preciso momento
+ function Travel.CanUseHomeTeleport(opts)
+  opts = type(opts) == "table" and opts or {}
+  if Travel.AllowHomeTeleport == false or opts.allowHome == false then
+   return false, "disabled", nil
+  end
+  if not CommF then return false, "no_remote", nil end
+  if getPlayerLevel() < 30 then return false, "level_lt_30", nil end
+
+  local okSrv, srvNow = pcall(function() return workspace:GetServerTimeNow() end)
+  if okSrv and type(srvNow) == "number" and srvNow < (_homeCooldownUntil or 0) then
+   return false, "server_cooldown", nil
+  end
+  if os.clock() < (_homeRetryAfter or 0) then
+   return false, "retry_backoff", nil
+  end
+
+  -- Verificar estado del controlador oficial HomePoint (no interferir si ya esta en cooldown/teleporte)
+  local homeBusy = false
+  pcall(function()
+   local ctrls = ReplicatedStorage:FindFirstChild("Controllers")
+   local ui = ctrls and ctrls:FindFirstChild("UI")
+   local hpMod = ui and ui:FindFirstChild("HomePoint")
+   if hpMod and hpMod:IsA("ModuleScript") then
+    local hp = require(hpMod)
+    if type(hp) == "table" and hp._isTeleporting == true then
+     homeBusy = true
+    end
+   end
+  end)
+  if homeBusy then return false, "home_busy", nil end
+
+  local char = LocalPlayer.Character
+  local hum = char and char:FindFirstChildOfClass("Humanoid")
+  if not char or not hum or hum.Health <= 0 then return false, "dead", nil end
+  if hum.Sit then return false, "seated", nil end
+  if char:GetAttribute("InCombat") == true then return false, "in_combat", nil end
+  local okTag, isTp = pcall(CollectionService.HasTag, CollectionService, LocalPlayer, "Teleporting")
+  if okTag and isTp then return false, "teleporting", nil end
+
+  -- Verificar indicador visual InCombat en PlayerGui
+  local inCombatGui = false
+  pcall(function()
+   local pg = LocalPlayer:FindFirstChild("PlayerGui")
+   local main = pg and pg:FindFirstChild("Main")
+   local bh = main and main:FindFirstChild("BottomHUDList")
+   local ic = bh and bh:FindFirstChild("InCombat")
+   if ic and ic:IsA("GuiObject") and ic.Visible then
+    inCombatGui = true
+   end
+  end)
+  if inCombatGui then return false, "in_combat_gui", nil end
+
+  local info = Travel.GetHomePointInfo()
+  if not info or not info.pos then return false, "unknown_spawn", nil end
+  return true, "ok", info
  end
 
  function Travel.IsSubmergedPos(pos)
@@ -2035,10 +2269,48 @@ do
 
  function Travel.PlanRoute(fromPos, toPos, opts)
   opts = type(opts) == "table" and opts or {}
-  if not fromPos or not toPos or not isSea3Active() then
+  if not fromPos or not toPos then
    return { mode = "direct", totalSec = 0, directSec = 0, savedSec = 0, totalBeli = 0, steps = {}, summary = "Directo" }
   end
+
   local speed = opts.speed or getTweenSpeed()
+  local canHome, _, homeInfo = Travel.CanUseHomeTeleport(opts)
+
+  -- En Sea 1 y Sea 2 tambien aprovechamos Home Point si ahorra suficiente tiempo
+  if not isSea3Active() then
+   local directSec = (fromPos - toPos).Magnitude / speed
+   if canHome and homeInfo and homeInfo.pos and (fromPos - homeInfo.pos).Magnitude > 450 then
+    local homeSec = Travel.HomeOverheadSec + ((homeInfo.pos - toPos).Magnitude / speed)
+    local saved = directSec - homeSec
+    if saved >= (opts.minSaveSec or Travel.MinSaveSeconds) then
+     return {
+      mode = "home",
+      totalSec = homeSec,
+      directSec = directSec,
+      savedSec = saved,
+      totalBeli = 0,
+      steps = {
+       {
+        kind = "home_tp",
+        fromPos = fromPos,
+        toPos = homeInfo.pos,
+        sec = Travel.HomeOverheadSec,
+        beli = 0,
+        meta = {
+         spawnName = homeInfo.name,
+         dest = homeInfo.pos,
+         destName = homeInfo.islandName,
+         label = "Home (" .. homeInfo.name .. ")",
+        },
+       },
+      },
+      summary = "Home (" .. homeInfo.name .. ")",
+     }
+    end
+   end
+   return { mode = "direct", totalSec = directSec, directSec = directSec, savedSec = 0, totalBeli = 0, steps = {}, summary = "Directo" }
+  end
+
   local fromSub = IsSea3SubmergedPos(fromPos)
   local toSub = IsSea3SubmergedPos(toPos)
   local directSec = (not fromSub and not toSub) and ((fromPos - toPos).Magnitude / speed) or math.huge
@@ -2055,7 +2327,7 @@ do
 
   -- Build compact graph nodes:
   -- 1 = START, 2 = END, 3 = CastleA, 4 = CastleB, 5 = CastleC, 6 = HydraA, 7 = MansionB,
-  -- 8 = TikiC, 9 = SubSurf, 10 = SubUnder, 11.. = Submarine surface landing stops
+  -- 8 = TikiC, 9 = SubSurf, 10 = SubUnder, [optional HOME], 11+ = Submarine surface landing stops
   local nodes = {
    { id = "START", pos = fromPos, sub = fromSub },
    { id = "END", pos = toPos, sub = toSub },
@@ -2068,6 +2340,13 @@ do
    { id = "SubSurf", pos = anchors.SubWorkerSurface, sub = false },
    { id = "SubUnder", pos = anchors.SubWorkerUnderwater, sub = true },
   }
+
+  local homeNodeIdx = nil
+  if canHome and homeInfo and homeInfo.pos and (fromPos - homeInfo.pos).Magnitude > 450 then
+   table.insert(nodes, { id = "HOME:" .. homeInfo.name, pos = homeInfo.pos, sub = homeInfo.isSubmerged })
+   homeNodeIdx = #nodes
+  end
+
   local subStops = Travel.GetSubmarineLocations(false)
   local stopNodeIdx = {}
   for _, st in ipairs(subStops) do
@@ -2081,7 +2360,8 @@ do
   local adj = {}
   for i = 1, nCount do adj[i] = {} end
   local function addEdge(u, v, sec, beli, kind, meta)
-   table.insert(adj[u], { to = v, cost = sec + (beli * 0.00015), sec = sec, beli = beli, kind = kind, meta = meta })
+   -- Pequeña penalizacion a Beli para priorizar portales gratuitos y Home frente a submarino de $20k cuando el tiempo es parecido
+   table.insert(adj[u], { to = v, cost = sec + (beli * 0.00025), sec = sec, beli = beli, kind = kind, meta = meta })
   end
 
   -- Walk/tween edges only within same vertical domain (surface <-> surface, submerged <-> submerged)
@@ -2093,6 +2373,16 @@ do
      addEdge(j, i, dSec, 0, "move")
     end
    end
+  end
+
+  -- Free Home Point teleport edge (START -> HOME); puede encadenarse con Portales A/B/C y Submarino!
+  if homeNodeIdx and homeInfo then
+   addEdge(1, homeNodeIdx, Travel.HomeOverheadSec, 0, "home_tp", {
+    spawnName = homeInfo.name,
+    dest = homeInfo.pos,
+    destName = homeInfo.islandName,
+    label = "Home (" .. homeInfo.name .. ")",
+   })
   end
 
   -- Free Castle portal edges (MapTeleportA, MapTeleportB, MapTeleportC)
@@ -2114,7 +2404,7 @@ do
   if allowSub and unlocks.killedTikiBoss and portalReady("SubEnter") then
    addEdge(9, 10, Travel.SubDiveOverheadSec, 0, "sub_enter", { label = "Tiki -> Submerged (Submarino)" })
   end
-  if allowSub and (fromSub or unlocks.killedTikiBoss) then
+  if allowSub and (fromSub or unlocks.killedTikiBoss or (homeInfo and homeInfo.isSubmerged)) then
    for _, st in ipairs(subStops) do
     local sIdx = stopNodeIdx[st.name]
     if sIdx then
@@ -2185,13 +2475,16 @@ do
   local labels = {}
   local mode = "direct"
   if #rawSteps > 0 then
-   local hasSub, hasPortal = false, false
+   local hasSub, hasPortal, hasHome = false, false, false
    for _, st in ipairs(rawSteps) do
     table.insert(labels, st.meta and st.meta.label or st.kind)
     if st.kind == "sub_enter" or st.kind == "sub_exit" then hasSub = true end
     if st.kind == "portal_req" or st.kind == "portal_c" then hasPortal = true end
+    if st.kind == "home_tp" then hasHome = true end
    end
-   if hasSub and hasPortal then mode = "hybrid_portal_sub"
+   if hasHome and (hasPortal or hasSub) then mode = "hybrid_home"
+   elseif hasHome then mode = "home"
+   elseif hasSub and hasPortal then mode = "hybrid_portal_sub"
    elseif hasSub then mode = "submarine"
    elseif #rawSteps > 1 then mode = "multi_portal"
    else mode = "portal" end
@@ -2213,25 +2506,43 @@ do
   return string.format("%s | %.1fs (ahorra %.1fs, $%d)", plan.summary, plan.totalSec, plan.savedSec, plan.totalBeli), plan
  end
 
- -- Wait stationary for >= 1.0s (up to 3.0s if destination island is still streaming into workspace.Map)
- -- after stepping through ANY of the 3 Castle portals (MapTeleportA / B / C).
- local function waitForPortalIslandLoad(destCF, destIslandName)
+ local function isLODIslandReady(islandName)
+  if not islandName then return true end
+  local mapF = workspace:FindFirstChild("Map")
+  local inMap = (mapF and mapF:FindFirstChild(islandName) ~= nil) or false
+  local globMod = ReplicatedStorage:FindFirstChild("Global")
+  if globMod and globMod:IsA("ModuleScript") then
+   local okG, glob = pcall(require, globMod)
+   if okG and type(glob) == "table" and type(glob.fakeIslandMap) == "table" then
+    for fi, data in pairs(glob.fakeIslandMap) do
+     if typeof(fi) == "Instance" and fi.Name == islandName and type(data) == "table" then
+      return (data.CurrentState == true) and (data.CurrentlyLoading ~= true) and inMap
+     end
+    end
+   end
+  end
+  return inMap
+ end
+
+ -- Wait stationary for >= 1.0s (up to 3.0s if destination island is still streaming via NewIslandLOD)
+ -- after stepping through a Castle portal or Home teleport.
+ local function waitForPortalIslandLoad(destCF, destIslandName, clearPadOffset)
   local minWait = tonumber(Travel.PortalLoadWaitSec) or 1.0
   local maxWait = math.max(minWait, tonumber(Travel.PortalMaxStreamWaitSec) or 3.0)
+  local holdCF = clearPadOffset and (destCF + clearPadOffset) or destCF
   local tStart = os.clock()
-  local mapF = workspace:FindFirstChild("Map")
   while true do
    local cChar = LocalPlayer.Character
    local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
    if not cHrp then return false end
    pcall(function()
-    cHrp.CFrame = destCF
+    cHrp.CFrame = holdCF
     cHrp.AssemblyLinearVelocity = Vector3.zero
     cHrp.AssemblyAngularVelocity = Vector3.zero
    end)
    task.wait(0.1)
    local elapsed = os.clock() - tStart
-   local islandLoaded = (not destIslandName) or (mapF and mapF:FindFirstChild(destIslandName) ~= nil)
+   local islandLoaded = isLODIslandReady(destIslandName)
    if elapsed >= minWait and (islandLoaded or elapsed >= maxWait) then
     break
    end
@@ -2239,9 +2550,72 @@ do
   local fChar = LocalPlayer.Character
   local fHrp = fChar and fChar:FindFirstChild("HumanoidRootPart")
   if not fHrp then return false end
-  return (fHrp.Position - destCF.Position).Magnitude <= 220
+  return (fHrp.Position - destCF.Position).Magnitude <= 260
  end
  Travel.WaitForPortalIslandLoad = waitForPortalIslandLoad
+
+ local function execHomeTeleport(step)
+  local canHome, _, homeInfo = Travel.CanUseHomeTeleport({})
+  if not canHome or not homeInfo then return false end
+  local cChar = LocalPlayer.Character
+  local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
+  if not cHrp or not CommF then return false end
+
+  local meta = step.meta or {}
+  local targetHomePos = meta.dest or homeInfo.pos
+
+  -- Si justo venia de un dash o skill breve, esperar hasta 0.5s a que Busy se libere
+  local busyVal = cChar:FindFirstChild("Busy")
+  if busyVal and busyVal:IsA("ValueBase") and busyVal.Value == true then
+   local tBusy = os.clock()
+   while busyVal.Parent and busyVal.Value == true and (os.clock() - tBusy) < 0.5 do
+    task.wait(0.05)
+   end
+  end
+
+  local beforePos = cHrp.Position
+
+  pcall(function()
+   cHrp.AssemblyLinearVelocity = Vector3.zero
+   cHrp.AssemblyAngularVelocity = Vector3.zero
+  end)
+
+  local ok, res = pcall(function()
+   return CommF:InvokeServer("TeleportToSpawn")
+  end)
+
+  if ok and typeof(res) == "number" then
+   _homeCooldownUntil = res
+  end
+
+  local arrived = false
+  local tStart = os.clock()
+  while (os.clock() - tStart) < 2.8 do
+   task.wait(0.1)
+   local nChar = LocalPlayer.Character
+   local nHrp = nChar and nChar:FindFirstChild("HumanoidRootPart")
+   if nHrp then
+    local nearHome = targetHomePos and (nHrp.Position - targetHomePos).Magnitude <= 360
+    local movedFar = (nHrp.Position - beforePos).Magnitude >= 300
+    if nearHome or (movedFar and (not targetHomePos or (nHrp.Position - targetHomePos).Magnitude < (beforePos - targetHomePos).Magnitude - 250)) then
+     arrived = true
+     break
+    end
+   end
+  end
+
+  if arrived then
+   local aChar = LocalPlayer.Character
+   local aHrp = aChar and aChar:FindFirstChild("HumanoidRootPart")
+   if aHrp then
+    waitForPortalIslandLoad(aHrp.CFrame, meta.destName or homeInfo.islandName, nil)
+   end
+   return true
+  end
+
+  _homeRetryAfter = os.clock() + 12
+  return false
+ end
 
  local function execRequestEntrancePortal(step)
   local cChar = LocalPlayer.Character
@@ -2250,28 +2624,80 @@ do
   local meta = step.meta or {}
   local destVec = meta.dest or step.toPos
 
+  if (cHrp.Position - destVec).Magnitude <= 260 then
+   return true
+  end
+
   -- Move to source portal Hitbox first (AnimateEntrance enforces proximity/non-busy/non-seated)
-  if (cHrp.Position - step.fromPos).Magnitude > 16 then
+  if (cHrp.Position - step.fromPos).Magnitude > 14 then
    MoveDirectly(CFrame.new(step.fromPos))
   end
   cChar = LocalPlayer.Character
   cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
-  if not cHrp or (cHrp.Position - step.fromPos).Magnitude > 40 then return false end
+  if not cHrp then return false end
 
-  cHrp.CFrame = CFrame.new(step.fromPos)
-  cHrp.AssemblyLinearVelocity = Vector3.zero
-  cHrp.AssemblyAngularVelocity = Vector3.zero
-  task.wait(0.15)
-  local ok, ret = pcall(function()
-   return CommF:InvokeServer("requestEntrance", destVec)
-  end)
-  if ok and typeof(ret) == "Vector3" then
-   if waitForPortalIslandLoad(CFrame.new(ret), meta.destName) then
-    return true
+  -- Si el Touched nativo de AnimateEntrance ya nos teleporto al llegar al Hitbox, esperar y confirmar
+  if (cHrp.Position - destVec).Magnitude <= 260 then
+   waitForPortalIslandLoad(CFrame.new(destVec), meta.destName, Vector3.new(0, 12, 0))
+   return true
+  end
+
+  local okTag, isNativeTp = pcall(CollectionService.HasTag, CollectionService, LocalPlayer, "Teleporting")
+  if okTag and isNativeTp then
+   local tWait = os.clock()
+   while (os.clock() - tWait) < 1.5 do
+    task.wait(0.1)
+    cChar = LocalPlayer.Character
+    cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
+    if cHrp and (cHrp.Position - destVec).Magnitude <= 260 then
+     waitForPortalIslandLoad(CFrame.new(destVec), meta.destName, Vector3.new(0, 12, 0))
+     return true
+    end
    end
   end
-  -- Briefly back off this portal on rejection/rubberband so we don't stall
-  if meta.name then _portalCooldown[meta.name] = os.clock() + 20 end
+
+  if not cHrp or (cHrp.Position - step.fromPos).Magnitude > 45 then
+   if meta.name then _portalCooldown[meta.name] = os.clock() + 12 end
+   return false
+  end
+
+  for attempt = 1, 2 do
+   cChar = LocalPlayer.Character
+   cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
+   if not cHrp then return false end
+   if (cHrp.Position - destVec).Magnitude <= 260 then
+    waitForPortalIslandLoad(CFrame.new(destVec), meta.destName, Vector3.new(0, 12, 0))
+    return true
+   end
+   cHrp.CFrame = CFrame.new(step.fromPos)
+   cHrp.AssemblyLinearVelocity = Vector3.zero
+   cHrp.AssemblyAngularVelocity = Vector3.zero
+   task.wait(0.15)
+
+   local ok, ret = pcall(function()
+    return CommF:InvokeServer("requestEntrance", destVec)
+   end)
+   if ok and typeof(ret) == "Vector3" then
+    cHrp.CFrame = CFrame.new(ret)
+    cHrp.AssemblyLinearVelocity = Vector3.zero
+    task.wait(0.1)
+    -- Subir +12 st sobre el pad de destino para no volver a disparar el Hitbox de regreso
+    if waitForPortalIslandLoad(CFrame.new(ret), meta.destName, Vector3.new(0, 12, 0)) then
+     return true
+    end
+   else
+    cChar = LocalPlayer.Character
+    cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
+    if cHrp and (cHrp.Position - destVec).Magnitude <= 260 then
+     waitForPortalIslandLoad(CFrame.new(destVec), meta.destName, Vector3.new(0, 12, 0))
+     return true
+    end
+   end
+   if attempt < 2 then task.wait(0.25) end
+  end
+
+  -- Briefly back off this portal on rejection/rubberband so fallback routes can run immediately
+  if meta.name then _portalCooldown[meta.name] = os.clock() + 18 end
   return false
  end
 
@@ -2282,28 +2708,49 @@ do
   local meta = step.meta or {}
   local destVec = meta.dest or step.toPos
 
-  if (cHrp.Position - step.fromPos).Magnitude > 16 then
+  if (cHrp.Position - destVec).Magnitude <= 260 then
+   return true
+  end
+
+  if (cHrp.Position - step.fromPos).Magnitude > 14 then
    MoveDirectly(CFrame.new(step.fromPos))
   end
   cChar = LocalPlayer.Character
   cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
-  if not cHrp or (cHrp.Position - step.fromPos).Magnitude > 40 then return false end
+  if not cHrp then return false end
+  if (cHrp.Position - destVec).Magnitude <= 260 then
+   waitForPortalIslandLoad(CFrame.new(destVec), meta.destName, nil)
+   return true
+  end
+  if (cHrp.Position - step.fromPos).Magnitude > 45 then
+   _portalCooldown["MapTeleportC"] = os.clock() + 12
+   return false
+  end
 
   local srcModel = nil
-  for _ = 1, 8 do
+  for _ = 1, 10 do
    local refreshed = {}
    pcall(function() refreshed = CollectionService:GetTagged("BoatCastleTeleporter") end)
    for _, m in ipairs(refreshed) do
     if m.Name == "MapTeleportC" then
      local mCF = GetBoatCastleEntryCF(m)
-     if mCF and (mCF.Position - cHrp.Position).Magnitude <= 90 then
+     if mCF and (mCF.Position - cHrp.Position).Magnitude <= 95 then
       srcModel = m
       break
      end
     end
    end
    if srcModel then break end
+   if (cHrp.Position - destVec).Magnitude <= 260 then
+    waitForPortalIslandLoad(CFrame.new(destVec), meta.destName, nil)
+    return true
+   end
    task.wait(0.15)
+  end
+  if not srcModel and meta.srcName then
+   refreshLODPortalCache()
+   local lod = _lodPortalCache[meta.srcName .. ":MapTeleportC"]
+   if lod and lod.model then srcModel = lod.model end
   end
   if not srcModel then
    _portalCooldown["MapTeleportC"] = os.clock() + 15
@@ -2319,7 +2766,7 @@ do
    return Net:RemoteFunction("BoatCastleTeleporters"):InvokeServer("InitiateTeleport", srcModel)
   end)
   if tpOk and tpRes then
-   if waitForPortalIslandLoad(CFrame.new(destVec), meta.destName) then
+   if waitForPortalIslandLoad(CFrame.new(destVec), meta.destName, nil) then
     return true
    end
   end
@@ -2380,7 +2827,7 @@ do
 
  function Travel.ExecutePlan(plan)
   if not plan or type(plan.steps) ~= "table" or #plan.steps == 0 then
-   return false
+   return false, false
   end
   Travel.LastRoute = {
    at = os.time(),
@@ -2390,9 +2837,12 @@ do
    totalBeli = plan.totalBeli,
   }
   local anyOk = false
+  local allOk = true
   for _, step in ipairs(plan.steps) do
    local ok = false
-   if step.kind == "portal_req" then
+   if step.kind == "home_tp" then
+    ok = execHomeTeleport(step)
+   elseif step.kind == "portal_req" then
     ok = execRequestEntrancePortal(step)
    elseif step.kind == "portal_c" then
     ok = execBoatCastlePortalC(step)
@@ -2403,24 +2853,34 @@ do
     ok = execSubmarineExitStop(step.meta and step.meta.locName or "Tiki Outpost")
    end
    if not ok then
+    allOk = false
     break
    end
    anyOk = true
   end
-  return anyOk
+  return anyOk, allOk
  end
 
  function Travel.RunSurfaceShortcuts(hrp, targetPos, opts)
-  if not Travel.Enabled or not hrp or not targetPos or not isSea3Active() then
+  if not Travel.Enabled or not hrp or not targetPos then
    return hrp
   end
-  local plan = Travel.PlanRoute(hrp.Position, targetPos, opts)
-  if #plan.steps > 0 then
-   Travel.ExecutePlan(plan)
+  -- Hasta 2 intentos: si el 1er paso falla (ej. Home en combate/CD o portal ocupado), replanifica inmediatamente sin caer en tween manual largo
+  local curHrp = hrp
+  for _ = 1, 2 do
+   if not curHrp or not curHrp.Parent then break end
+   local plan = Travel.PlanRoute(curHrp.Position, targetPos, opts)
+   if #plan.steps == 0 then
+    break
+   end
+   local _, allOk = Travel.ExecutePlan(plan)
    local cChar = LocalPlayer.Character
-   return (cChar and cChar:FindFirstChild("HumanoidRootPart")) or hrp
+   curHrp = (cChar and cChar:FindFirstChild("HumanoidRootPart")) or curHrp
+   if allOk then
+    break
+   end
   end
-  return hrp
+  return curHrp
  end
 
  function Travel.ExitSubmergedSmart(targetPos, opts)
@@ -2431,7 +2891,7 @@ do
   local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
   if not cHrp or not IsSea3SubmergedPos(cHrp.Position) then return false end
   local plan = Travel.PlanRoute(cHrp.Position, targetPos, opts)
-  if #plan.steps > 0 and plan.steps[1].kind == "sub_exit" then
+  if #plan.steps > 0 and (plan.steps[1].kind == "sub_exit" or plan.steps[1].kind == "home_tp") then
    if Travel.ExecutePlan(plan) then
     local aChar = LocalPlayer.Character
     local aHrp = aChar and aChar:FindFirstChild("HumanoidRootPart")
@@ -2602,8 +3062,11 @@ function Polar.Teleport:To(targetCFrame, opts)
  end
 
  if not exited then
- warn("[Polar Hub] Puerta de salida no detectada o inoperante. Intentando GoHome...")
+ warn("[Polar Hub] Puerta de salida no detectada o inoperante. Intentando TeleportToSpawn / GoHome...")
  if CommF then
+ pcall(function()
+ CommF:InvokeServer("TeleportToSpawn")
+ end)
  pcall(function()
  CommF:InvokeServer("GoHome")
  end)
@@ -2695,13 +3158,28 @@ function Polar.Teleport:To(targetCFrame, opts)
   end
  end
 
- -- Sea 3 Submerged Island: mantener cargado en Workspace y usar Submarino con proximidad real al NPC
+ -- Sea 3 Submerged Island: mantener cargado en Workspace y usar Home (si esta ahi) o Submarino con proximidad real al NPC
  local _humNow = char:FindFirstChildOfClass("Humanoid")
  local _canUseShortcuts = (not opts.noShortcuts) and (not _humNow or not _humNow.Sit)
  if IsSea3SubmergedPos(targetPos) then
   EnsureSubmergedMapLoaded()
   if not IsSea3SubmergedPos(hrp.Position) then
-   local entered = EnterSubmergedViaTiki()
+   local entered = false
+   if _canUseShortcuts and Polar.Travel and type(Polar.Travel.CanUseHomeTeleport) == "function" then
+    local canH, _, hInfo = Polar.Travel.CanUseHomeTeleport(opts)
+    if canH and hInfo and hInfo.isSubmerged then
+     Polar.Travel.RunSurfaceShortcuts(hrp, targetPos, opts)
+     local hChar = LocalPlayer.Character
+     local hHrp = hChar and hChar:FindFirstChild("HumanoidRootPart")
+     if hHrp and IsSea3SubmergedPos(hHrp.Position) then
+      hrp = hHrp
+      entered = true
+     end
+    end
+   end
+   if not entered then
+    entered = EnterSubmergedViaTiki()
+   end
    local aChar = LocalPlayer.Character
    hrp = (aChar and aChar:FindFirstChild("HumanoidRootPart")) or hrp
    if (not entered) or (not hrp) or (not IsSea3SubmergedPos(hrp.Position)) then
@@ -2721,7 +3199,7 @@ function Polar.Teleport:To(targetCFrame, opts)
   end
  end
 
- -- Sea 3 global smart router: Castle Portals A/B/C (0 Beli, 1-hop/2-hop) & Tiki Submarine shortcut
+ -- Global smart router: Home Point (Sea 1/2/3) + Castle Portals A/B/C (0 Beli, 1-hop/2-hop) & Tiki Submarine shortcut
  if _canUseShortcuts and (not IsSea3SubmergedPos(hrp.Position)) and (not IsSea3SubmergedPos(targetPos)) and (not IsSea3BeautifulDomainPos(hrp.Position)) and (not IsSea3BeautifulDomainPos(targetPos)) then
   hrp = MoveViaSea3SurfaceShortcuts(hrp, targetPos, opts)
  end
