@@ -1,0 +1,196 @@
+--[[
+    ==============================================================================
+    POLAR HUB | GLOBAL SEMANTIC VERSIONING & RELEASE REGISTRY (polar_version.lua)
+    Single source of truth for Polar Hub version, build metadata, changelog,
+    and safe read-only GitHub update checking.
+    Exposed globally via:
+      - Polar.Version / getgenv().PolarVersion
+    Semantic Versioning: MAJOR.MINOR.PATCH (starts at 1.5.1)
+    ==============================================================================
+]]
+
+local HttpService = game:GetService("HttpService")
+
+local Polar = getgenv().Polar or {}
+getgenv().Polar = Polar
+
+local Version = {
+    Major = 1,
+    Minor = 5,
+    Patch = 1,
+    Current = "1.5.1",
+    Tag = "v1.5.1",
+    Codename = "Powerhouse",
+    Channel = "Official",
+    BuildNumber = 151,
+    ReleaseDate = "2026-12-29",
+    GameTarget = "Blox Fruits Update 31",
+    RepoOwner = "polarzhub",
+    RepoName = "polarhub",
+    Branch = "main",
+    Changelog = {
+        {
+            version = "1.5.1",
+            date = "2026-12-29",
+            highlights = {
+                "Nueva pestana Info con monitor de funciones activas y sistema de versiones (v1.5.1)",
+                "Sea Events: selector global de barcos del mapa y sistema de tripulacion/co-conductor",
+                "Modulos globales independientes: polar_teleport, polar_world y polar_inventory (Update 31)",
+                "Sea 3 Quest Farm: Horned Man (Rainbow Haki), Citizen (Musketeer Hat) y radar NPCStreaming",
+                "ESP Global 2D sin culling con soporte NewIslandLOD (Bayas, Cofres, Bosses, Mobs, Barcos)",
+            },
+        },
+        {
+            version = "1.5.0",
+            date = "2026-12-28",
+            highlights = {
+                "Motor Sea Events Update 31 + Mapa 3D con Hybrid A* y evasion por capas",
+                "Eventos Navidad 2026 + Motor Tree Farm con Skull Guitar",
+                "Auto Buso Haki y rutas inteligentes con Home Point y portales cruzados",
+            },
+        },
+    },
+}
+
+local _remoteCache = {
+    checkedAt = 0,
+    result = nil,
+}
+local REMOTE_CACHE_TTL = 60
+
+function Version.Parse(verStr)
+    if type(verStr) ~= "string" then return nil end
+    local maj, min, pat = verStr:match("(%d+)%.(%d+)%.(%d+)")
+    if not maj then return nil end
+    return {
+        major = tonumber(maj) or 0,
+        minor = tonumber(min) or 0,
+        patch = tonumber(pat) or 0,
+    }
+end
+
+function Version.Compare(verA, verB)
+    local a = type(verA) == "table" and verA or Version.Parse(verA)
+    local b = type(verB) == "table" and verB or Version.Parse(verB)
+    if not a or not b then return 0 end
+    if a.major ~= b.major then return (a.major < b.major) and -1 or 1 end
+    if a.minor ~= b.minor then return (a.minor < b.minor) and -1 or 1 end
+    if a.patch ~= b.patch then return (a.patch < b.patch) and -1 or 1 end
+    return 0
+end
+
+function Version.FormatNext(kind)
+    kind = string.lower(tostring(kind or "patch"))
+    if kind == "major" then
+        return string.format("%d.0.0", Version.Major + 1)
+    elseif kind == "minor" then
+        return string.format("%d.%d.0", Version.Major, Version.Minor + 1)
+    end
+    return string.format("%d.%d.%d", Version.Major, Version.Minor, Version.Patch + 1)
+end
+
+function Version.GetCommitShort()
+    local base = tostring(getgenv().PolarBaseURL or "")
+    local sha = base:match("/([0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]+)")
+    if sha and #sha >= 7 then
+        return string.sub(sha, 1, 7)
+    end
+    if getgenv().PolarUseLocal == true then
+        return "Local"
+    end
+    return "main"
+end
+
+function Version.GetSubTitle()
+    return string.format(
+        '<font color="#00E5FF">Blox Fruits</font> • <font color="#C084FC">%s</font> • <font color="#FFD700">%s</font>',
+        Version.Tag,
+        Version.Channel
+    )
+end
+
+function Version.GetLastRemoteCheck()
+    return _remoteCache.result
+end
+
+-- Safe read-only remote version check (parses raw polar_version.lua text; never executes remote code)
+function Version.CheckRemoteUpdate(force)
+    local now = os.clock()
+    if not force and _remoteCache.result and (now - _remoteCache.checkedAt) < REMOTE_CACHE_TTL then
+        return _remoteCache.result
+    end
+
+    local result = {
+        status = "offline",
+        localVer = Version.Current,
+        remoteVer = nil,
+        remoteDate = nil,
+        remoteCodename = nil,
+        remoteCommit = nil,
+        checkedAt = os.time(),
+        message = "Sin conexion a GitHub",
+    }
+
+    local rawUrl = string.format(
+        "https://raw.githubusercontent.com/%s/%s/refs/heads/%s/polar_version.lua?t=%d",
+        Version.RepoOwner, Version.RepoName, Version.Branch, os.time()
+    )
+    local okVer, body = pcall(function() return game:HttpGet(rawUrl) end)
+    if okVer and type(body) == "string" and #body > 40 then
+        local rVer = body:match('Current%s*=%s*"([^"]+)"')
+        local rDate = body:match('ReleaseDate%s*=%s*"([^"]+)"')
+        local rCode = body:match('Codename%s*=%s*"([^"]+)"')
+        if rVer then
+            result.remoteVer = rVer
+            result.remoteDate = rDate
+            result.remoteCodename = rCode
+            local cmp = Version.Compare(Version.Current, rVer)
+            if cmp < 0 then
+                result.status = "update_available"
+                result.message = string.format("Nueva version v%s disponible (actual: v%s)", rVer, Version.Current)
+            elseif cmp == 0 then
+                result.status = "up_to_date"
+                result.message = string.format("Al dia (v%s)", Version.Current)
+            else
+                result.status = "ahead"
+                result.message = string.format("Build local adelantada (v%s > remoto v%s)", Version.Current, rVer)
+            end
+        end
+    end
+
+    -- Optional latest commit SHA lookup (read-only)
+    local apiUrl = string.format(
+        "https://api.github.com/repos/%s/%s/commits/%s",
+        Version.RepoOwner, Version.RepoName, Version.Branch
+    )
+    local okApi, apiBody = pcall(function() return game:HttpGet(apiUrl) end)
+    if okApi and type(apiBody) == "string" and #apiBody > 20 then
+        local okJ, decoded = pcall(HttpService.JSONDecode, HttpService, apiBody)
+        if okJ and type(decoded) == "table" and type(decoded.sha) == "string" and #decoded.sha >= 7 then
+            result.remoteCommit = string.sub(decoded.sha, 1, 7)
+        end
+    end
+
+    _remoteCache.checkedAt = now
+    _remoteCache.result = result
+    return result
+end
+
+function Version.FormatChangelog(maxEntries)
+    maxEntries = tonumber(maxEntries) or 2
+    local lines = {}
+    for i = 1, math.min(maxEntries, #Version.Changelog) do
+        local entry = Version.Changelog[i]
+        table.insert(lines, string.format("v%s (%s)", tostring(entry.version), tostring(entry.date)))
+        for _, hl in ipairs(entry.highlights or {}) do
+            table.insert(lines, " - " .. tostring(hl))
+        end
+    end
+    return table.concat(lines, "\n")
+end
+
+Version._Loaded = true
+Polar.Version = Version
+getgenv().PolarVersion = Version
+
+return Version

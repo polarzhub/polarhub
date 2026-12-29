@@ -97,9 +97,34 @@ end
 local PolarUI = LoadPolarUILibrary()
 getgenv().PolarUI = PolarUI
 
+-- Cargar registro global de versiones antes de construir la ventana (para mostrar v1.5.1+ en el header)
+local PolarVersion = nil
+pcall(function()
+	if type(getgenv().PolarLoadScript) == "function" then
+		local ok, res = getgenv().PolarLoadScript("polar_version.lua")
+		if ok then PolarVersion = res or getgenv().PolarVersion end
+	end
+	if not PolarVersion and isfile and readfile then
+		for _, p in ipairs({ "polar_version.lua", "polarhub_repo/polar_version.lua" }) do
+			if isfile(p) then
+				local fn = loadstring(readfile(p), "@polar_version.lua")
+				if fn then PolarVersion = fn() or getgenv().PolarVersion end
+				if PolarVersion then break end
+			end
+		end
+	end
+	if not PolarVersion then
+		local base = getgenv().PolarBaseURL or "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/"
+		local buster = getgenv().PolarCacheBuster or ("?t=" .. tostring(os.time()))
+		local fn = loadstring(game:HttpGet(base .. "polar_version.lua" .. buster), "@polar_version.lua")
+		if fn then PolarVersion = fn() or getgenv().PolarVersion end
+	end
+end)
+
 local Window = PolarUI:MakeWindow({
 	Name = "POLAR HUB",
-	SubTitle = '<font color="#00E5FF">Blox Fruits</font> • <font color="#C084FC">v.Powerhouse</font> • <font color="#FFD700">Official</font>',
+	SubTitle = (PolarVersion and type(PolarVersion.GetSubTitle) == "function" and PolarVersion.GetSubTitle())
+		or '<font color="#00E5FF">Blox Fruits</font> • <font color="#C084FC">v1.5.1</font> • <font color="#FFD700">Official</font>',
 	SaveFolder = "PolarHubConfig.json"
 })
 pcall(function()
@@ -110,6 +135,7 @@ end)
 -- CREACIÓN INMEDIATA DE PESTAÑAS (Garantiza que la UI NUNCA quede en negro)
 local TabHome = Window:MakeTab({ Title = "Home", Icon = "rbxassetid://130439434919073" })
 local TabFarm = TabHome
+local TabInfo = Window:MakeTab({ Title = "Info", Icon = "rbxassetid://83474083071373" })
 local TabStats = Window:MakeTab({ Title = "Stats", Icon = "user" })
 local TabStatus = Window:MakeTab({ Title = "Status", Icon = "activity" })
 local TabShop = Window:MakeTab({ Title = "Shop", Icon = "shopping-cart" })
@@ -124,6 +150,7 @@ getgenv().Polar = Polar
 Polar.Window = Window
 Polar.TabHome = TabHome
 Polar.TabFarm = TabFarm
+Polar.TabInfo = TabInfo
 Polar.TabStats = TabStats
 Polar.TabStatus = TabStatus
 Polar.TabShop = TabShop
@@ -135,6 +162,7 @@ Polar.TabMisc = TabMisc
 
 getgenv().PolarWindow = Window
 getgenv().PolarTabFarm = TabFarm
+getgenv().PolarTabInfo = TabInfo
 getgenv().PolarTabStats = TabStats
 getgenv().PolarTabStatus = TabStatus
 getgenv().PolarTabShop = TabShop
@@ -3465,6 +3493,28 @@ pcall(function()
 		local base = getgenv().PolarBaseURL or "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/"
 		local buster = getgenv().PolarCacheBuster or ("?t=" .. tostring(os.time()))
 		eventsLoaded = loadstring(game:HttpGet(base .. "polar_events.lua" .. buster))()
+	end
+end)
+
+-- Cargar modulo global Info, Versionado y Monitor de Funciones Activas (TabInfo)
+pcall(function()
+	local infoLoaded = nil
+	if type(getgenv().PolarLoadScript) == "function" then
+		local ok, res = getgenv().PolarLoadScript("polar_info.lua")
+		if ok then infoLoaded = res end
+	end
+	if not infoLoaded and isfile and readfile then
+		for _, p in ipairs({ "polar_info.lua", "polarhub_repo/polar_info.lua" }) do
+			if isfile(p) then
+				infoLoaded = loadstring(readfile(p), "@polar_info.lua")()
+				if infoLoaded then break end
+			end
+		end
+	end
+	if not infoLoaded then
+		local base = getgenv().PolarBaseURL or "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/"
+		local buster = getgenv().PolarCacheBuster or ("?t=" .. tostring(os.time()))
+		infoLoaded = loadstring(game:HttpGet(base .. "polar_info.lua" .. buster), "@polar_info.lua")()
 	end
 end)
 
