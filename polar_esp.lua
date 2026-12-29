@@ -251,8 +251,8 @@ local Config = {
     ShowBossTimers = true,
     ShowInactiveInstinct = true,
     TreatMarineTeamAsAlly = false,
-    UseRobloxBillboards = false, -- Alternativa nativa BillboardGui en lugar de Drawing si se prefiere
-    MaxDistance = 20000,         -- 1000..30000
+    UseRobloxBillboards = true,  -- Modo HUD 2D nativo Roblox (ScreenGui, sin limite de distancia ni culling 3D)
+    MaxDistance = 30000,         -- 1000..35000
     TextSize = 14,               -- 11..18
 }
 
@@ -262,16 +262,24 @@ local State = {
     DynamicTargets = {},         -- Lookup [key] -> target con .inst / .hrp para lectura suave cada frame
     DrawingSlots = {},           -- Pool Drawing por indice
     TracerLines = {},            -- Pool Line por indice
+    ScreenGui = nil,             -- ScreenGui 2D nativo en gethui() (sin culling de distancia de BillboardGui)
+    ScreenSlots = {},            -- Pool 2D Frame/TextLabel por indice
+    ScreenTracers = {},          -- Pool 2D tracer Frames por indice
     HighlightMap = {},           -- [Instance] = Highlight en CurrentCamera
     HighlightFolder = nil,
-    FallbackBillboards = {},     -- [targetKey] = BillboardGui en gethui()
-    AnchorParts = {},            -- [targetKey] = Part invisible anclada en CurrentCamera para BillboardGui sin BasePart en Workspace
+    FallbackBillboards = {},     -- Legacy cleanup compat
+    AnchorParts = {},            -- Legacy cleanup compat
     AnchorFolder = nil,
 
     CachedIslands = {},
     LastIslandScan = 0,
     Nearest3Islands = {},
     Nearest6Islands = {},
+
+    LODIndexedIslands = {},      -- [fakeIslandInst] = true (indexado 1 sola vez desde Global.fakeIslandMap)
+    LODIndexedBushes = {},       -- { { cfg, bush, island } }
+    LODIndexedChests = {},       -- { { inst, island } }
+    LastLODIndexScan = 0,
 
     BossSpawnCache = {},         -- [normName] = { name, norm, pos, part }
     LastBossSpawnScan = 0,
@@ -396,8 +404,8 @@ local function GetLocalRoot()
     return nil
 end
 
-local function GetEntityPosAndPart(inst)
-    if not inst or not inst.Parent then return nil, nil end
+local function GetEntityPosAndPart(inst, allowNilParent)
+    if not inst or ((not allowNilParent) and not inst.Parent) then return nil, nil end
     if inst:IsA("BasePart") then
         return inst.Position, inst
     end
@@ -984,21 +992,100 @@ local function GetBerryColor(berryName)
     return COLORS.Berry
 end
 
+local LOD_ISLAND_DISPLAY = {
+    ["Waterfall"]       = "Hydra Island",
+    ["Boat Castle"]     = "Castle on the Sea",
+    ["Port"]            = "Port Town",
+    ["Turtle"]          = "Floating Turtle",
+    ["TikiOutpost"]     = "Tiki Outpost",
+    ["CakeLoaf"]        = "Cake Land",
+    ["ChocolateIsland"] = "Chocolate Land",
+    ["CandyCane"]       = "Candy Island",
+}
+
+local function FormatLODIslandName(rawName)
+    if type(rawName) ~= "string" or rawName == "" then return nil end
+    return LOD_ISLAND_DISPLAY[rawName] or rawName
+end
+
+-- Indexa en modo solo-lectura el arbol de NewIslandLOD (ReplicatedStorage.Global.fakeIslandMap)
+-- para seguir viendo bayas y cofres en islas descargadas a >4096 st (hasta 35,000m+).
+local function RefreshLODIndex(force)
+    local now = os.clock()
+    if not force and next(State.LODIndexedIslands) ~= nil and (now - (State.LastLODIndexScan or 0)) < 15 then
+        return
+    end
+    State.LastLODIndexScan = now
+
+    local globMod = ReplicatedStorage:FindFirstChild("Global")
+    if not globMod or not globMod:IsA("ModuleScript") then return end
+    local okG, globTbl = pcall(require, globMod)
+    if not okG or type(globTbl) ~= "table" or type(globTbl.fakeIslandMap) ~= "table" then return end
+
+    local fim = globTbl.fakeIslandMap
+    local function walkLODNode(node, islDisplay, parentInst)
+        if type(node) ~= "table" then return end
+        local root = node.Root
+        if root then
+            local cn = root.ClassName
+            if cn == "Configuration" and root.Name == "Berries" then
+                local bush = parentInst or root.Parent
+                if bush then
+                    State.LODIndexedBushes[#State.LODIndexedBushes + 1] = {
+                        cfg = root,
+                        bush = bush,
+                        island = islDisplay,
+                    }
+                end
+            elseif CollectionService:HasTag(root, "_ChestTagged") then
+                State.LODIndexedChests[#State.LODIndexedChests + 1] = {
+                    inst = root,
+                    island = islDisplay,
+                }
+            end
+        end
+        local ch = node.Children
+        if type(ch) == "table" then
+            for _, childNode in pairs(ch) do
+                walkLODNode(childNode, islDisplay, root)
+            end
+        end
+    end
+
+    for fakeIsl, data in pairs(fim) do
+        if not State.LODIndexedIslands[fakeIsl] and type(data) == "table" and type(data.Instances) == "table" then
+            State.LODIndexedIslands[fakeIsl] = true
+            local rawName = typeof(fakeIsl) == "Instance" and fakeIsl.Name or tostring(fakeIsl)
+            walkLODNode(data.Instances, FormatLODIslandName(rawName), nil)
+        end
+    end
+end
+
 -- Resuelve las bayas reales de un arbusto segun BerryBushClient (Update 31):
 -- El tag "BerryBush" / "BerryBushStreamed" esta en el Configuration "Berries",
 -- cuyos atributos "_BerryCFrameN" = "<Nombre de Baya>" indican las bayas spawneadas,
 -- mientras que Parent (_Bush Model) guarda CFrame + _BerryCFrameN (offsets locales).
-local function CollectBerryEntriesForBush(taggedObj)
-    if not taggedObj or not taggedObj.Parent then return nil, nil end
+-- Soporta tanto arbustos cargados en Workspace como arbustos descargados en NewIslandLOD (explicitBushModel).
+local function CollectBerryEntriesForBush(taggedObj, explicitBushModel)
+    if not taggedObj then return nil, nil end
     local cfg, bushModel = nil, nil
-    if taggedObj:IsA("Configuration") then
+    if explicitBushModel then
         cfg = taggedObj
-        bushModel = taggedObj.Parent
-    elseif taggedObj:IsA("Model") then
-        bushModel = taggedObj
-        cfg = taggedObj:FindFirstChild("Berries")
+        bushModel = explicitBushModel
+    else
+        if not taggedObj.Parent then return nil, nil end
+        if taggedObj:IsA("Configuration") then
+            cfg = taggedObj
+            bushModel = taggedObj.Parent
+        elseif taggedObj:IsA("Model") then
+            bushModel = taggedObj
+            cfg = taggedObj:FindFirstChild("Berries")
+        end
+        if not bushModel or not bushModel.Parent then
+            return nil, nil
+        end
     end
-    if not cfg or not bushModel or not bushModel.Parent then
+    if not cfg or not bushModel then
         return nil, nil
     end
 
@@ -1010,7 +1097,7 @@ local function CollectBerryEntriesForBush(taggedObj)
             bushCF = origCF
         end
     end
-    local fallbackPos = (typeof(bushCF) == "CFrame") and bushCF.Position or select(1, GetEntityPosAndPart(bushModel))
+    local fallbackPos = (typeof(bushCF) == "CFrame") and bushCF.Position or select(1, GetEntityPosAndPart(bushModel, true))
 
     -- Modelos 3D ya clonados por BerryBushClient cuando esta dentro del radio de streaming (500 st)
     local liveModels = {}
@@ -1827,48 +1914,67 @@ local function CollectAllTargets()
         end
     end
 
-    -- 8. EXTRA: COFRES (_ChestTagged + ChestModels)
+    -- 8. EXTRA: COFRES (_ChestTagged + ChestModels + NewIslandLOD global)
     if Config.Chests then
+        RefreshLODIndex(false)
         local seenChest = {}
-        local function processChest(ch)
-            if seenChest[ch] or not ch.Parent or ch:GetAttribute("IsDisabled") == true then return end
+        local function processChest(ch, allowNilParent, islandHint)
+            if not ch or seenChest[ch] then return end
+            if (not allowNilParent) and not ch.Parent then return end
+            if ch:GetAttribute("IsDisabled") == true then return end
             seenChest[ch] = true
-            local pos, part = GetEntityPosAndPart(ch)
-            if not pos then return end
+            local pos, part = GetEntityPosAndPart(ch, allowNilParent)
+            if not pos or pos.Magnitude < 5 then return end
             local d = distOf(pos)
-            if d > math.min(maxDist, 6000) then return end
+            if d > maxDist then return end
 
             local n = ch.Name
             local col = COLORS.ChestSilver
-            if string.find(n, "Gold", 1, true) then col = COLORS.ChestGold
-            elseif string.find(n, "Diamond", 1, true) then col = COLORS.ChestDiamond
-            elseif string.find(n, "Mirage", 1, true) then col = COLORS.ChestMirage
-            elseif string.find(n, "Fragment", 1, true) then col = COLORS.ChestFrag
-            elseif string.find(n, "Xmas", 1, true) then col = COLORS.ChestXmas
+            local dispName = n
+            if n == "Chest1" or string.find(n, "Silver", 1, true) then
+                col = COLORS.ChestSilver
+                dispName = "Cofre Plata"
+            elseif n == "Chest2" or string.find(n, "Gold", 1, true) then
+                col = COLORS.ChestGold
+                dispName = "Cofre Oro"
+            elseif n == "Chest3" or string.find(n, "Diamond", 1, true) then
+                col = COLORS.ChestDiamond
+                dispName = "Cofre Diamante"
+            elseif string.find(n, "Mirage", 1, true) then
+                col = COLORS.ChestMirage
+            elseif string.find(n, "Fragment", 1, true) then
+                col = COLORS.ChestFrag
+            elseif string.find(n, "Xmas", 1, true) then
+                col = COLORS.ChestXmas
             end
 
+            local inWs = ch:IsDescendantOf(Workspace)
             stats.chests = stats.chests + 1
             addTarget({
                 key = "chest:" .. tostring(ch),
                 category = "Chests",
-                inst = ch,
-                part = part,
+                inst = inWs and ch or nil,
+                part = inWs and part or nil,
                 pos = pos,
                 dist = d,
                 prio = 3,
                 dynamic = false,
                 tracer = false,
                 color = col,
-                label = string.format("%s (%s)", n, FormatDistanceMeters(d)),
+                label = string.format("%s (%s)", dispName, FormatDistanceMeters(d)),
+                subLabel = islandHint,
             })
         end
 
         local cf = Workspace:FindFirstChild("ChestModels")
         if cf then
-            for _, ch in ipairs(cf:GetChildren()) do processChest(ch) end
+            for _, ch in ipairs(cf:GetChildren()) do processChest(ch, false, nil) end
         end
         for _, ch in ipairs(CollectionService:GetTagged("_ChestTagged")) do
-            if ch:IsDescendantOf(Workspace) then processChest(ch) end
+            if ch:IsDescendantOf(Workspace) then processChest(ch, false, nil) end
+        end
+        for _, lodItem in ipairs(State.LODIndexedChests) do
+            processChest(lodItem.inst, true, lodItem.island)
         end
     end
 
@@ -1982,47 +2088,63 @@ local function CollectAllTargets()
         end
     end
 
-    -- 10. EXTRA: BAYAS (BerryBush / BerryBushStreamed / _Bush - posicion exacta por _BerryCFrameN)
+    -- 10. EXTRA: BAYAS (NewIslandLOD global + BerryBush / BerryBushStreamed / _Bush - posicion exacta por _BerryCFrameN)
     if Config.Berries then
+        RefreshLODIndex(false)
         local seenBushModel = {}
+        local function emitBushEntries(bushModel, entries, islandHint)
+            if not bushModel or seenBushModel[bushModel] then return end
+            seenBushModel[bushModel] = true
+            if not entries or #entries == 0 then return end
+            for _, entry in ipairs(entries) do
+                local d = distOf(entry.pos)
+                if d <= maxDist then
+                    local isl = (not islandHint) and FindClosestIsland(entry.pos, 2600) or nil
+                    local islName = islandHint or (isl and isl.name) or nil
+                    local subTxt = islName or (entry.inWs and "Arbusto activo" or "Arbusto sin streamear")
+                    if not entry.inWs and islName then
+                        subTxt = islName .. " | Fuera de Stream"
+                    end
+                    stats.berries = stats.berries + 1
+                    addTarget({
+                        key = entry.key,
+                        category = "Berries",
+                        inst = entry.inWs and entry.inst or nil,
+                        part = entry.inWs and entry.part or nil,
+                        pos = entry.pos,
+                        dist = d,
+                        prio = 2,
+                        dynamic = false,
+                        tracer = Config.ShowTracers,
+                        color = GetBerryColor(entry.name),
+                        label = string.format("[BAYA] %s (%s)", entry.name, FormatDistanceMeters(d)),
+                        subLabel = subTxt,
+                    })
+                end
+            end
+        end
+
         local function scanBushTag(tag)
             for _, tagged in ipairs(CollectionService:GetTagged(tag)) do
-                local bushModel, entries = CollectBerryEntriesForBush(tagged)
-                if bushModel and not seenBushModel[bushModel] then
-                    seenBushModel[bushModel] = true
-                    if entries and #entries > 0 then
-                        for _, entry in ipairs(entries) do
-                            local d = distOf(entry.pos)
-                            if d <= maxDist then
-                                local isl = FindClosestIsland(entry.pos, 2600)
-                                local subTxt = isl and isl.name or (entry.inWs and "Arbusto activo" or "Arbusto sin streamear")
-                                if not entry.inWs and isl then
-                                    subTxt = isl.name .. " | Fuera de Stream"
-                                end
-                                stats.berries = stats.berries + 1
-                                addTarget({
-                                    key = entry.key,
-                                    category = "Berries",
-                                    inst = entry.inWs and entry.inst or nil,
-                                    part = entry.inWs and entry.part or nil,
-                                    pos = entry.pos,
-                                    dist = d,
-                                    prio = 2,
-                                    dynamic = false,
-                                    tracer = Config.ShowTracers,
-                                    color = GetBerryColor(entry.name),
-                                    label = string.format("[BAYA] %s (%s)", entry.name, FormatDistanceMeters(d)),
-                                    subLabel = subTxt,
-                                })
-                            end
-                        end
-                    end
+                local bushModel, entries = CollectBerryEntriesForBush(tagged, nil)
+                if bushModel then
+                    emitBushEntries(bushModel, entries, nil)
                 end
             end
         end
         scanBushTag("BerryBush")
         scanBushTag("BerryBushStreamed")
         scanBushTag("_Bush")
+
+        -- Arbustos de TODAS las islas del mapa (incluso descargadas por NewIslandLOD a >4096 st)
+        for _, lodBush in ipairs(State.LODIndexedBushes) do
+            if not seenBushModel[lodBush.bush] then
+                local bushModel, entries = CollectBerryEntriesForBush(lodBush.cfg, lodBush.bush)
+                if bushModel then
+                    emitBushEntries(bushModel, entries, lodBush.island)
+                end
+            end
+        end
     end
 
     -- 11. CAPAS GLOBALES REGISTRADAS POR OTROS MODULOS (Polar.ESP:RegisterLayer / SetTarget)
@@ -2097,56 +2219,150 @@ local function EnsureHighlightFolder()
     return f
 end
 
-local function EnsureBillboardFolder()
+local function EnsureScreenGui()
     local root = GetHUI()
-    local existing = root:FindFirstChild("PolarGlobalESP_Billboards")
-    if existing then return existing end
-    local f = Instance.new("Folder")
-    f.Name = "PolarGlobalESP_Billboards"
-    f.Parent = root
-    return f
+    if State.ScreenGui and State.ScreenGui.Parent == root then
+        return State.ScreenGui
+    end
+    if State.ScreenGui then
+        pcall(State.ScreenGui.Destroy, State.ScreenGui)
+        State.ScreenGui = nil
+    end
+    local stale = root and root:FindFirstChild("PolarGlobalESP_ScreenHUD")
+    if stale then pcall(stale.Destroy, stale) end
+
+    local sg = Instance.new("ScreenGui")
+    sg.Name = "PolarGlobalESP_ScreenHUD"
+    sg.IgnoreGuiInset = true
+    sg.ResetOnSpawn = false
+    sg.DisplayOrder = 50
+    sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    sg.Parent = root
+    State.ScreenGui = sg
+    return sg
 end
 
-local function EnsureAnchorFolder()
-    local cam = Workspace.CurrentCamera
-    local parentRoot = cam or Workspace
-    if State.AnchorFolder and State.AnchorFolder.Parent == parentRoot then
-        return State.AnchorFolder
+local function EnsureScreenSlot(idx)
+    local slot = State.ScreenSlots[idx]
+    if slot and slot.dot and slot.dot.Parent then
+        return slot
     end
-    if State.AnchorFolder then
-        pcall(State.AnchorFolder.Destroy, State.AnchorFolder)
-        State.AnchorFolder = nil
-    end
-    local existing = parentRoot:FindFirstChild("PolarGlobalESP_Anchors")
-    if existing then
-        State.AnchorFolder = existing
-        return existing
-    end
-    local f = Instance.new("Folder")
-    f.Name = "PolarGlobalESP_Anchors"
-    f.Parent = parentRoot
-    State.AnchorFolder = f
-    return f
+    local sg = EnsureScreenGui()
+
+    local dot = Instance.new("Frame")
+    dot.Name = "Dot"
+    dot.AnchorPoint = Vector2.new(0.5, 0.5)
+    dot.Size = UDim2.fromOffset(7, 7)
+    dot.BorderSizePixel = 0
+    dot.Visible = false
+    dot.ZIndex = 3
+    dot.Parent = sg
+    local dotCorner = Instance.new("UICorner")
+    dotCorner.CornerRadius = UDim.new(1, 0)
+    dotCorner.Parent = dot
+    local dotStroke = Instance.new("UIStroke")
+    dotStroke.Thickness = 1
+    dotStroke.Color = Color3.new(0, 0, 0)
+    dotStroke.Transparency = 0.25
+    dotStroke.Parent = dot
+
+    local box = Instance.new("Frame")
+    box.Name = "Box"
+    box.BackgroundTransparency = 1
+    box.BorderSizePixel = 0
+    box.Visible = false
+    box.ZIndex = 2
+    box.Parent = sg
+    local boxStroke = Instance.new("UIStroke")
+    boxStroke.Thickness = 1.6
+    boxStroke.Transparency = 0.1
+    boxStroke.Parent = box
+
+    local hpBg = Instance.new("Frame")
+    hpBg.Name = "HPBg"
+    hpBg.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+    hpBg.BackgroundTransparency = 0.15
+    hpBg.BorderSizePixel = 0
+    hpBg.Visible = false
+    hpBg.ZIndex = 2
+    hpBg.Parent = sg
+
+    local hpFill = Instance.new("Frame")
+    hpFill.Name = "HPFill"
+    hpFill.BackgroundColor3 = Color3.fromRGB(80, 235, 115)
+    hpFill.BorderSizePixel = 0
+    hpFill.Visible = false
+    hpFill.ZIndex = 3
+    hpFill.Parent = sg
+
+    local nameLbl = Instance.new("TextLabel")
+    nameLbl.Name = "Lbl"
+    nameLbl.AnchorPoint = Vector2.new(0.5, 1)
+    nameLbl.Size = UDim2.fromOffset(320, 20)
+    nameLbl.BackgroundTransparency = 1
+    nameLbl.Font = Enum.Font.GothamBold
+    nameLbl.TextSize = 14
+    nameLbl.TextStrokeColor3 = Color3.new(0, 0, 0)
+    nameLbl.TextStrokeTransparency = 0.1
+    nameLbl.Visible = false
+    nameLbl.ZIndex = 4
+    nameLbl.Parent = sg
+
+    local subLbl = Instance.new("TextLabel")
+    subLbl.Name = "Sub"
+    subLbl.AnchorPoint = Vector2.new(0.5, 0)
+    subLbl.Size = UDim2.fromOffset(320, 17)
+    subLbl.BackgroundTransparency = 1
+    subLbl.Font = Enum.Font.GothamSemibold
+    subLbl.TextSize = 12
+    subLbl.TextColor3 = Color3.fromRGB(235, 240, 250)
+    subLbl.TextStrokeColor3 = Color3.new(0, 0, 0)
+    subLbl.TextStrokeTransparency = 0.15
+    subLbl.Visible = false
+    subLbl.ZIndex = 4
+    subLbl.Parent = sg
+
+    slot = {
+        dot = dot,
+        box = box,
+        boxStroke = boxStroke,
+        hpBg = hpBg,
+        hpFill = hpFill,
+        name = nameLbl,
+        sub = subLbl,
+    }
+    State.ScreenSlots[idx] = slot
+    return slot
 end
 
-local function EnsureAnchorPart(key, pos)
-    local folder = EnsureAnchorFolder()
-    local p = State.AnchorParts[key]
-    if not p or not p.Parent then
-        p = Instance.new("Part")
-        p.Name = "PolarESPAnchor"
-        p.Size = Vector3.new(0.2, 0.2, 0.2)
-        p.Transparency = 1
-        p.Anchored = true
-        p.CanCollide = false
-        p.CanQuery = false
-        p.CanTouch = false
-        p.CastShadow = false
-        p.Parent = folder
-        State.AnchorParts[key] = p
+local function EnsureScreenTracer(idx)
+    local line = State.ScreenTracers[idx]
+    if line and line.Parent then return line end
+    local sg = EnsureScreenGui()
+    line = Instance.new("Frame")
+    line.Name = "Tracer"
+    line.AnchorPoint = Vector2.new(0.5, 0.5)
+    line.BorderSizePixel = 0
+    line.BackgroundTransparency = 0.2
+    line.Visible = false
+    line.ZIndex = 1
+    line.Parent = sg
+    State.ScreenTracers[idx] = line
+    return line
+end
+
+local function HideScreenPools()
+    for _, slot in ipairs(State.ScreenSlots) do
+        if slot.dot and slot.dot.Visible then slot.dot.Visible = false end
+        if slot.name and slot.name.Visible then slot.name.Visible = false end
+        if slot.sub and slot.sub.Visible then slot.sub.Visible = false end
+        if slot.box and slot.box.Visible then slot.box.Visible = false end
+        if slot.hpBg and slot.hpBg.Visible then slot.hpBg.Visible = false end
+        if slot.hpFill and slot.hpFill.Visible then slot.hpFill.Visible = false end
     end
-    p.Position = pos
-    return p
+    for _, line in ipairs(State.ScreenTracers) do
+        if line and line.Visible then line.Visible = false end
+    end
 end
 
 local function ClearFallbackBillboards()
@@ -2162,9 +2378,20 @@ local function ClearFallbackBillboards()
         pcall(State.AnchorFolder.Destroy, State.AnchorFolder)
         State.AnchorFolder = nil
     end
+    if State.ScreenGui then
+        pcall(State.ScreenGui.Destroy, State.ScreenGui)
+        State.ScreenGui = nil
+    end
+    table.clear(State.ScreenSlots)
+    table.clear(State.ScreenTracers)
+
     local root = GetHUI()
-    local staleBB = root and root:FindFirstChild("PolarGlobalESP_Billboards")
-    if staleBB then pcall(staleBB.Destroy, staleBB) end
+    if root then
+        local staleBB = root:FindFirstChild("PolarGlobalESP_Billboards")
+        if staleBB then pcall(staleBB.Destroy, staleBB) end
+        local staleHUD = root:FindFirstChild("PolarGlobalESP_ScreenHUD")
+        if staleHUD then pcall(staleHUD.Destroy, staleHUD) end
+    end
     local cam = Workspace.CurrentCamera
     if cam then
         local staleA = cam:FindFirstChild("PolarGlobalESP_Anchors")
@@ -2354,95 +2581,209 @@ local function SyncHighlights(targets)
     end
 end
 
-local function SyncFallbackBillboards(targets)
-    local useBB = (not HAS_DRAWING) or (Config.UseRobloxBillboards == true)
-    if not useBB or not IsESPEffectivelyActive() then
-        if next(State.FallbackBillboards) ~= nil or next(State.AnchorParts) ~= nil then
-            ClearFallbackBillboards()
-        end
+local function SyncFallbackBillboards(_targets)
+    -- Mantenido como hook de sincronizacion: limpia pools no usados al cambiar entre HUD 2D Roblox y Drawing
+    local useScreenHUD = (not HAS_DRAWING) or (Config.UseRobloxBillboards == true)
+    if not IsESPEffectivelyActive() then
+        HideScreenPools()
+        HideDrawingPools()
         return
     end
-    local folder = EnsureBillboardFolder()
-    local keep = {}
-    local keepAnchors = {}
-    for idx, t in ipairs(targets) do
-        local key = t.key or ("idx:" .. tostring(idx))
-        local adornee = nil
-        if t.part and t.part.Parent and t.part:IsDescendantOf(Workspace) then
-            adornee = t.part
-        elseif t.inst and t.inst.Parent and t.inst:IsDescendantOf(Workspace) then
-            adornee = t.inst:IsA("BasePart") and t.inst or t.inst:FindFirstChildWhichIsA("BasePart", true)
-        end
-        if not adornee and t.pos then
-            adornee = EnsureAnchorPart(key, t.pos)
-            keepAnchors[key] = true
-        end
-        if adornee and adornee.Parent then
-            keep[key] = true
-            local bb = State.FallbackBillboards[key]
-            local fullText = t.subLabel and (t.label .. "\n" .. t.subLabel) or t.label
-            if not bb or not bb.Parent then
-                bb = Instance.new("BillboardGui")
-                bb.Name = "PolarESPFallbackBB"
-                bb.Size = UDim2.new(0, 240, 0, 48)
-                bb.StudsOffset = Vector3.new(0, 4.5, 0)
-                bb.MaxDistance = math.huge
-                bb.AlwaysOnTop = true
-                bb.LightInfluence = 0
-                bb.Adornee = adornee
-                bb.Parent = folder
+    if useScreenHUD then
+        HideDrawingPools()
+    else
+        HideScreenPools()
+    end
+end
 
-                local lbl = Instance.new("TextLabel")
-                lbl.Name = "Txt"
-                lbl.Size = UDim2.new(1, 0, 1, 0)
-                lbl.BackgroundTransparency = 1
-                lbl.Font = Enum.Font.GothamBold
-                lbl.TextSize = Config.TextSize or 14
-                lbl.TextColor3 = t.color
-                lbl.TextStrokeTransparency = 0.1
-                lbl.Text = fullText
-                lbl.Parent = bb
-                State.FallbackBillboards[key] = bb
+local function RenderScreenHUDFrame(cam, targets)
+    local count = #targets
+    local vs = cam.ViewportSize
+    local baseTxtSize = math.floor((Config.TextSize or 14) + 0.5)
+    local subTxtSize = math.max(10, baseTxtSize - 2)
+    local tracerIdx = 0
+    local wantTracers = (Config.ShowTracers == true)
+    local hrp = GetLocalRoot()
+    local refPos = hrp and hrp.Position or cam.CFrame.Position
+
+    for i = 1, count do
+        local t = targets[i]
+        local slot = EnsureScreenSlot(i)
+        local worldPos = t.pos
+        local alive = true
+
+        if t.dynamic and t.inst then
+            if not t.inst.Parent then
+                alive = false
             else
-                if bb.Adornee ~= adornee then
-                    bb.Adornee = adornee
+                if t.part and t.part.Parent then
+                    worldPos = t.part.Position
+                else
+                    local p = GetEntityPosAndPart(t.inst)
+                    if p then worldPos = p else alive = false end
                 end
-                local lbl = bb:FindFirstChild("Txt")
-                if lbl then
-                    lbl.Text = fullText
-                    lbl.TextColor3 = t.color
-                    lbl.TextSize = Config.TextSize or 14
+                if alive and t.hum and t.hum:IsA("Humanoid") then
+                    if t.hum.Health <= 0 then
+                        alive = false
+                    elseif t.hum.MaxHealth > 0 then
+                        t.hpRatio = math.clamp(t.hum.Health / t.hum.MaxHealth, 0, 1)
+                    end
                 end
             end
         end
-    end
-    for key, bb in pairs(State.FallbackBillboards) do
-        if not keep[key] then
-            if bb then pcall(bb.Destroy, bb) end
-            State.FallbackBillboards[key] = nil
+
+        if not alive or not worldPos then
+            if slot.dot.Visible then slot.dot.Visible = false end
+            if slot.name.Visible then slot.name.Visible = false end
+            if slot.sub.Visible then slot.sub.Visible = false end
+            if slot.box.Visible then slot.box.Visible = false end
+            if slot.hpBg.Visible then slot.hpBg.Visible = false end
+            if slot.hpFill.Visible then slot.hpFill.Visible = false end
+        else
+            local vp, onScreen = cam:WorldToViewportPoint(worldPos)
+            local vx, vy, vz = vp.X, vp.Y, vp.Z
+            local inFront = (vz > 0)
+            local inBounds = inFront and onScreen
+                and vx >= -120 and vx <= (vs.X + 120)
+                and vy >= -80 and vy <= (vs.Y + 80)
+
+            if inBounds then
+                local dist = (worldPos - refPos).Magnitude
+                local isClose = dist < 450
+
+                if not t.showBox then
+                    local sz = isClose and 8 or 6
+                    slot.dot.Position = UDim2.fromOffset(vx, vy)
+                    slot.dot.Size = UDim2.fromOffset(sz, sz)
+                    slot.dot.BackgroundColor3 = t.color
+                    if not slot.dot.Visible then slot.dot.Visible = true end
+                elseif slot.dot.Visible then
+                    slot.dot.Visible = false
+                end
+
+                if t.showBox and vz > 2 then
+                    local h = math.clamp(2200 / math.max(vz, 6), 14, 150)
+                    local w = h * 0.62
+                    local bx = vx - w * 0.5
+                    local by = vy - h * 0.5
+                    slot.box.Position = UDim2.fromOffset(bx, by)
+                    slot.box.Size = UDim2.fromOffset(w, h)
+                    slot.boxStroke.Color = t.color
+                    if not slot.box.Visible then slot.box.Visible = true end
+
+                    if t.showHP and t.hpRatio then
+                        local hpW = 4
+                        local hpH = math.max(2, h * t.hpRatio)
+                        slot.hpBg.Position = UDim2.fromOffset(bx - 6, by)
+                        slot.hpBg.Size = UDim2.fromOffset(hpW, h)
+                        if not slot.hpBg.Visible then slot.hpBg.Visible = true end
+
+                        slot.hpFill.Position = UDim2.fromOffset(bx - 6, by + (h - hpH))
+                        slot.hpFill.Size = UDim2.fromOffset(hpW, hpH)
+                        slot.hpFill.BackgroundColor3 = Color3.fromRGB(255, 65, 65):Lerp(Color3.fromRGB(70, 240, 115), t.hpRatio)
+                        if not slot.hpFill.Visible then slot.hpFill.Visible = true end
+                    else
+                        if slot.hpBg.Visible then slot.hpBg.Visible = false end
+                        if slot.hpFill.Visible then slot.hpFill.Visible = false end
+                    end
+
+                    slot.name.Position = UDim2.fromOffset(vx, by - 2)
+                    slot.sub.Position = UDim2.fromOffset(vx, by + h + 2)
+                else
+                    if slot.box.Visible then slot.box.Visible = false end
+                    if slot.hpBg.Visible then slot.hpBg.Visible = false end
+                    if slot.hpFill.Visible then slot.hpFill.Visible = false end
+                    slot.name.Position = UDim2.fromOffset(vx, vy - 6)
+                    slot.sub.Position = UDim2.fromOffset(vx, vy + 6)
+                end
+
+                if slot.name.TextSize ~= baseTxtSize then slot.name.TextSize = baseTxtSize end
+                if slot.name.TextColor3 ~= t.color then slot.name.TextColor3 = t.color end
+                if slot.name.Text ~= t.label then slot.name.Text = t.label end
+                if not slot.name.Visible then slot.name.Visible = true end
+
+                if t.subLabel and t.subLabel ~= "" then
+                    if slot.sub.TextSize ~= subTxtSize then slot.sub.TextSize = subTxtSize end
+                    if slot.sub.Text ~= t.subLabel then slot.sub.Text = t.subLabel end
+                    if not slot.sub.Visible then slot.sub.Visible = true end
+                elseif slot.sub.Visible then
+                    slot.sub.Visible = false
+                end
+            else
+                if slot.dot.Visible then slot.dot.Visible = false end
+                if slot.name.Visible then slot.name.Visible = false end
+                if slot.sub.Visible then slot.sub.Visible = false end
+                if slot.box.Visible then slot.box.Visible = false end
+                if slot.hpBg.Visible then slot.hpBg.Visible = false end
+                if slot.hpFill.Visible then slot.hpFill.Visible = false end
+            end
+
+            if wantTracers and t.tracer and tracerIdx < MAX_TRACERS then
+                tracerIdx = tracerIdx + 1
+                local line = EnsureScreenTracer(tracerIdx)
+                local tx, ty = vx, vy
+                if not inFront then
+                    tx = vs.X - tx
+                    ty = vs.Y - ty
+                end
+                tx = math.clamp(tx, 10, math.max(10, vs.X - 10))
+                ty = math.clamp(ty, 10, math.max(10, vs.Y - 10))
+                local fx, fy = vs.X * 0.5, vs.Y - 24
+                local dx, dy = tx - fx, ty - fy
+                local len = math.sqrt(dx * dx + dy * dy)
+                line.Position = UDim2.fromOffset((fx + tx) * 0.5, (fy + ty) * 0.5)
+                line.Size = UDim2.fromOffset(math.max(1, len), 1.6)
+                line.Rotation = math.deg(math.atan2(dy, dx))
+                line.BackgroundColor3 = t.color
+                if not line.Visible then line.Visible = true end
+            end
         end
     end
-    for key, ap in pairs(State.AnchorParts) do
-        if not keepAnchors[key] then
-            if ap then pcall(ap.Destroy, ap) end
-            State.AnchorParts[key] = nil
-        end
+
+    for i = count + 1, #State.ScreenSlots do
+        local s = State.ScreenSlots[i]
+        if s.dot and s.dot.Visible then s.dot.Visible = false end
+        if s.name and s.name.Visible then s.name.Visible = false end
+        if s.sub and s.sub.Visible then s.sub.Visible = false end
+        if s.box and s.box.Visible then s.box.Visible = false end
+        if s.hpBg and s.hpBg.Visible then s.hpBg.Visible = false end
+        if s.hpFill and s.hpFill.Visible then s.hpFill.Visible = false end
+    end
+    for i = tracerIdx + 1, #State.ScreenTracers do
+        local line = State.ScreenTracers[i]
+        if line and line.Visible then line.Visible = false end
     end
 end
 
 local function RenderESPFrame()
-    if not IsAlive() or not State.Running or not IsESPEffectivelyActive() or Config.UseRobloxBillboards then
+    if not IsAlive() or not State.Running or not IsESPEffectivelyActive() then
         if #State.DrawingSlots > 0 or #State.TracerLines > 0 then
             HideDrawingPools()
         end
+        if #State.ScreenSlots > 0 or #State.ScreenTracers > 0 then
+            HideScreenPools()
+        end
         return
     end
-    if not HAS_DRAWING then return end
 
     local cam = Workspace.CurrentCamera
     if not cam then
         HideDrawingPools()
+        HideScreenPools()
         return
+    end
+
+    local useScreenHUD = (not HAS_DRAWING) or (Config.UseRobloxBillboards == true)
+    if useScreenHUD then
+        if #State.DrawingSlots > 0 or #State.TracerLines > 0 then
+            HideDrawingPools()
+        end
+        RenderScreenHUDFrame(cam, State.Targets)
+        return
+    end
+
+    if #State.ScreenSlots > 0 or #State.ScreenTracers > 0 then
+        HideScreenPools()
     end
 
     local targets = State.Targets
@@ -2962,11 +3303,12 @@ local function BuildStatsUI()
         Callback = function(v) Config.ShowTracers = v; if IsESPEffectivelyActive() then GlobalESP.Refresh() end end,
     }, "Polar.ESP.ShowTracers")
     BindOrAddToggle(SecVis, {
-        Name = "Modo Etiquetas Roblox (BillboardGui)",
+        Name = "Modo HUD 2D Roblox (Sin Limite de Distancia)",
         Default = Config.UseRobloxBillboards,
         Callback = function(v)
             Config.UseRobloxBillboards = v
             HideDrawingPools()
+            HideScreenPools()
             if IsESPEffectivelyActive() then GlobalESP.Refresh() end
         end,
     }, "Polar.ESP.UseRobloxBillboards")
@@ -2988,7 +3330,7 @@ local function BuildStatsUI()
     BindOrAddSlider(SecVis, {
         Name = "Distancia Maxima ESP (m)",
         Min = 1000,
-        Max = 30000,
+        Max = 35000,
         Default = Config.MaxDistance,
         Increment = 500,
         Callback = function(v) Config.MaxDistance = v; if Config.Enabled then GlobalESP.Refresh() end end,
