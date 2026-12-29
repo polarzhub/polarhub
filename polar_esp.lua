@@ -224,18 +224,18 @@ local SUB_LANDMARK_PARENT = {
 -- 3. CONFIGURACION Y ESTADO GLOBAL
 -- ==============================================================================
 local Config = {
-    Enabled = false,
-    Players = true,
-    Mobs = true,                 -- Solo 3 islas mas cercanas
-    NPCs = true,                 -- Solo 6 islas mas cercanas
-    Islands = true,
-    Fruits = true,               -- Frutas en el piso / spawneadas
-    InstinctFruits = true,       -- Piña, Manzana, Banana (Instinct V2)
-    Bosses = true,               -- Bosses normales vivos + respawn timers
-    RaidBosses = true,           -- Raid bosses / Sea bosses / invocados por tiempo
-    Boats = true,                -- Barcos + dueño + nombre
+    Enabled = true,              -- Motor maestro activo por defecto; solo dibuja si hay alguna capa ON
+    Players = false,
+    Mobs = false,                -- Solo 3 islas mas cercanas
+    NPCs = false,                -- Solo 6 islas mas cercanas
+    Islands = false,
+    Fruits = false,              -- Frutas en el piso / spawneadas
+    InstinctFruits = false,      -- Pina, Manzana, Banana (Instinct V2)
+    Bosses = false,              -- Bosses normales vivos + respawn timers
+    RaidBosses = false,          -- Raid bosses / Sea bosses / invocados por tiempo
+    Boats = false,               -- Barcos + dueno + nombre
     Chests = false,              -- Extra: Cofres (Silver/Gold/Diamond/Mirage/Frag/Xmas)
-    Specials = true,             -- Extra: Flores V2, Mirage Gear, Egg, Kitsune, NPCs raros
+    Specials = false,            -- Extra: Flores V2, Mirage Gear, Egg, Kitsune, NPCs raros
     Berries = false,             -- Extra: Arbustos de Bayas
 
     -- Opciones de comportamiento y visuales
@@ -246,8 +246,9 @@ local Config = {
     ShowBossTimers = true,
     ShowInactiveInstinct = true,
     TreatMarineTeamAsAlly = false,
+    UseRobloxBillboards = false, -- Alternativa nativa BillboardGui en lugar de Drawing si se prefiere
     MaxDistance = 20000,         -- 1000..30000
-    TextSize = 13,               -- 11..18
+    TextSize = 14,               -- 11..18
 }
 
 local State = {
@@ -1007,9 +1008,9 @@ local function CollectAllTargets()
                                             hum = hum,
                                             pos = pos,
                                             dist = d,
-                                            prio = 4,
+                                            prio = 3,
                                             dynamic = true,
-                                            showBox = false,
+                                            showBox = Config.ShowBoxes2D,
                                             showHP = Config.ShowHealthBars,
                                             hpRatio = hpRatio,
                                             tracer = false,
@@ -1618,22 +1619,57 @@ local function CollectAllTargets()
 end
 
 -- ==============================================================================
--- 8. RENDERIZADO FLUIDO CON POOLING (DRAWING + HIGHLIGHTS EN GETHUI)
+-- 8. RENDERIZADO FLUIDO CON POOLING (DRAWING + HIGHLIGHTS EN CURRENTCAMERA)
 -- ==============================================================================
+local CATEGORY_KEYS = {
+    "Players", "Mobs", "NPCs", "Islands", "Fruits", "InstinctFruits",
+    "Bosses", "RaidBosses", "Boats", "Chests", "Specials", "Berries",
+}
+
+local function IsAnyLayerEnabled()
+    for _, k in ipairs(CATEGORY_KEYS) do
+        if Config[k] == true then return true end
+    end
+    for _, layer in pairs(State.CustomLayers) do
+        if layer.enabled then return true end
+    end
+    if next(State.CustomTargets) ~= nil then return true end
+    return false
+end
+
+local function IsESPEffectivelyActive()
+    return (Config.Enabled == true) and IsAnyLayerEnabled()
+end
+
 local function EnsureHighlightFolder()
-    if State.HighlightFolder and State.HighlightFolder.Parent then
+    local cam = Workspace.CurrentCamera
+    local parentRoot = cam or Workspace
+    if State.HighlightFolder and State.HighlightFolder.Parent == parentRoot then
         return State.HighlightFolder
     end
-    local root = GetHUI()
-    local existing = root:FindFirstChild("PolarGlobalESP_Highlights")
+    if State.HighlightFolder then
+        pcall(State.HighlightFolder.Destroy, State.HighlightFolder)
+        State.HighlightFolder = nil
+    end
+    local existing = parentRoot:FindFirstChild("PolarGlobalESP_Highlights")
     if existing then
         State.HighlightFolder = existing
         return existing
     end
     local f = Instance.new("Folder")
     f.Name = "PolarGlobalESP_Highlights"
-    f.Parent = root
+    f.Parent = parentRoot
     State.HighlightFolder = f
+    return f
+end
+
+local function EnsureBillboardFolder()
+    local root = GetHUI()
+    local existing = root:FindFirstChild("PolarGlobalESP_Billboards")
+    if existing then return existing end
+    local f = Instance.new("Folder")
+    f.Name = "PolarGlobalESP_Billboards"
+    f.Parent = root
     return f
 end
 
@@ -1646,10 +1682,18 @@ local function ClearHighlights()
         pcall(State.HighlightFolder.Destroy, State.HighlightFolder)
         State.HighlightFolder = nil
     end
+    local cam = Workspace.CurrentCamera
+    if cam then
+        local stale = cam:FindFirstChild("PolarGlobalESP_Highlights")
+        if stale then pcall(stale.Destroy, stale) end
+    end
     for _, bb in pairs(State.FallbackBillboards) do
         if bb then pcall(bb.Destroy, bb) end
     end
     table.clear(State.FallbackBillboards)
+    local root = GetHUI()
+    local staleBB = root and root:FindFirstChild("PolarGlobalESP_Billboards")
+    if staleBB then pcall(staleBB.Destroy, staleBB) end
 end
 
 local function HideDrawingPools()
@@ -1759,7 +1803,7 @@ local function EnsureTracer(idx)
 end
 
 local function SyncHighlights(targets)
-    if not Config.Enabled or not Config.ShowHighlights then
+    if not IsESPEffectivelyActive() or not Config.ShowHighlights then
         if next(State.HighlightMap) ~= nil then
             ClearHighlights()
         end
@@ -1818,8 +1862,17 @@ local function SyncHighlights(targets)
 end
 
 local function SyncFallbackBillboards(targets)
-    if HAS_DRAWING then return end
-    local folder = EnsureHighlightFolder()
+    local useBB = (not HAS_DRAWING) or (Config.UseRobloxBillboards == true)
+    if not useBB or not IsESPEffectivelyActive() then
+        if next(State.FallbackBillboards) ~= nil then
+            for _, bb in pairs(State.FallbackBillboards) do
+                if bb then pcall(bb.Destroy, bb) end
+            end
+            table.clear(State.FallbackBillboards)
+        end
+        return
+    end
+    local folder = EnsureBillboardFolder()
     local keep = {}
     for _, t in ipairs(targets) do
         if t.inst and t.inst.Parent then
@@ -1831,10 +1884,11 @@ local function SyncFallbackBillboards(targets)
                 if not bb or not bb.Parent then
                     bb = Instance.new("BillboardGui")
                     bb.Name = "PolarESPFallbackBB"
-                    bb.Size = UDim2.new(0, 180, 0, 42)
+                    bb.Size = UDim2.new(0, 195, 0, 44)
                     bb.StudsOffset = Vector3.new(0, 4.5, 0)
                     bb.MaxDistance = math.huge
                     bb.AlwaysOnTop = true
+                    bb.LightInfluence = 0
                     bb.Adornee = part
                     bb.Parent = folder
 
@@ -1843,9 +1897,9 @@ local function SyncFallbackBillboards(targets)
                     lbl.Size = UDim2.new(1, 0, 1, 0)
                     lbl.BackgroundTransparency = 1
                     lbl.Font = Enum.Font.GothamBold
-                    lbl.TextSize = Config.TextSize or 13
+                    lbl.TextSize = Config.TextSize or 14
                     lbl.TextColor3 = t.color
-                    lbl.TextStrokeTransparency = 0.2
+                    lbl.TextStrokeTransparency = 0.15
                     lbl.Text = fullText
                     lbl.Parent = bb
                     State.FallbackBillboards[t.inst] = bb
@@ -1855,6 +1909,7 @@ local function SyncFallbackBillboards(targets)
                     if lbl then
                         lbl.Text = fullText
                         lbl.TextColor3 = t.color
+                        lbl.TextSize = Config.TextSize or 14
                     end
                 end
             end
@@ -1869,7 +1924,7 @@ local function SyncFallbackBillboards(targets)
 end
 
 local function RenderESPFrame()
-    if not IsAlive() or not State.Running or not Config.Enabled then
+    if not IsAlive() or not State.Running or not IsESPEffectivelyActive() or Config.UseRobloxBillboards then
         if #State.DrawingSlots > 0 or #State.TracerLines > 0 then
             HideDrawingPools()
         end
@@ -1938,7 +1993,7 @@ local function RenderESPFrame()
                 local isClose = dist < 450
 
                 slot.dot.Position = Vector2.new(vx, vy)
-                slot.dot.Radius = isClose and 4 or 2.8
+                slot.dot.Radius = isClose and 4.5 or 3.2
                 slot.dot.Color = t.color
                 slot.dot.Visible = not t.showBox
 
@@ -2042,7 +2097,7 @@ GlobalESP.State = State
 GlobalESP.Colors = COLORS
 
 function GlobalESP.Refresh()
-    if not Config.Enabled then
+    if not IsESPEffectivelyActive() then
         ClearAllVisuals()
         return {}
     end
@@ -2055,7 +2110,7 @@ end
 function GlobalESP:SetEnabled(enabled)
     Config.Enabled = (enabled == true)
     ENV.ESPEnabled = Config.Enabled
-    if not Config.Enabled then
+    if not IsESPEffectivelyActive() then
         ClearAllVisuals()
     else
         GlobalESP.Refresh()
@@ -2063,13 +2118,27 @@ function GlobalESP:SetEnabled(enabled)
 end
 
 function GlobalESP:SetLayerEnabled(layerKey, enabled)
+    local val = (enabled == true)
     if Config[layerKey] ~= nil then
-        Config[layerKey] = (enabled == true)
+        Config[layerKey] = val
     elseif State.CustomLayers[layerKey] then
-        State.CustomLayers[layerKey].enabled = (enabled == true)
+        State.CustomLayers[layerKey].enabled = val
     end
-    if Config.Enabled then
+    if UI.BatchUpdating then return end
+    -- Si el usuario enciende cualquier capa individual estando el maestro apagado, despertar el maestro automaticamente
+    if val and not Config.Enabled then
+        Config.Enabled = true
+        ENV.ESPEnabled = true
+        if UI.ToggleMaster and type(UI.ToggleMaster.Set) == "function" and not UI.SyncingMaster then
+            UI.SyncingMaster = true
+            pcall(UI.ToggleMaster.Set, UI.ToggleMaster, true)
+            UI.SyncingMaster = false
+        end
+    end
+    if IsESPEffectivelyActive() then
         GlobalESP.Refresh()
+    else
+        ClearAllVisuals()
     end
 end
 
@@ -2156,9 +2225,15 @@ local function UpdateStatsParagraph()
     local islands3, islands6 = 0, 0
     for _ in pairs(State.Nearest3Islands) do islands3 = islands3 + 1 end
     for _ in pairs(State.Nearest6Islands) do islands6 = islands6 + 1 end
+    local statusTxt = "SIN CAPAS ACTIVAS"
+    if not Config.Enabled then
+        statusTxt = "PAUSADO (Maestro OFF)"
+    elseif IsAnyLayerEnabled() then
+        statusTxt = "ACTIVO"
+    end
     local text = string.format(
         "Estado: %s | Activos: %d | Rango: %dm\nJugadores: %d | Bosses: %d | Raid Boss: %d | Barcos: %d\nMobs (%d islas): %d | NPCs (%d islas): %d | Frutas: %d | V2: %d",
-        Config.Enabled and "ACTIVO" or "APAGADO",
+        statusTxt,
         s.total or 0,
         math.floor(Config.MaxDistance or 20000),
         s.players or 0,
@@ -2221,33 +2296,77 @@ local function BuildStatsUI()
 
     -- Seccion Principal
     local SecMain = TabStats:AddSection("ESP Global - Radar y Principales")
-    UI.ParaRadar = SecMain:AddParagraph({ Title = "Radar ESP Global", Text = "Desactivado" })
+    UI.ParaRadar = SecMain:AddParagraph({ Title = "Radar ESP Global", Text = "Activa cualquier capa ESP abajo" })
+    UI.CategoryToggles = {}
 
-    BindOrAddToggle(SecMain, {
+    UI.ToggleMaster = BindOrAddToggle(SecMain, {
         Name = "ESP Global (Maestro)",
         Default = Config.Enabled,
         Callback = function(v)
+            if UI.SyncingMaster then return end
             GlobalESP:SetEnabled(v)
             UpdateStatsParagraph()
         end,
     }, "ESPEnabled")
 
-    BindOrAddToggle(SecMain, {
+    SecMain:AddButton({
+        Name = "Activar ESPs Principales",
+        Callback = function()
+            local preset = { "Players", "Bosses", "RaidBosses", "Boats", "Mobs", "NPCs", "Islands", "Fruits", "InstinctFruits", "Specials" }
+            UI.BatchUpdating = true
+            Config.Enabled = true
+            ENV.ESPEnabled = true
+            if UI.ToggleMaster and type(UI.ToggleMaster.Set) == "function" then
+                UI.SyncingMaster = true
+                pcall(UI.ToggleMaster.Set, UI.ToggleMaster, true)
+                UI.SyncingMaster = false
+            end
+            for _, k in ipairs(preset) do
+                Config[k] = true
+                local ctrl = UI.CategoryToggles[k]
+                if ctrl and type(ctrl.Set) == "function" then
+                    pcall(ctrl.Set, ctrl, true)
+                end
+            end
+            UI.BatchUpdating = false
+            GlobalESP.Refresh()
+            UpdateStatsParagraph()
+        end,
+    })
+
+    SecMain:AddButton({
+        Name = "Apagar Todo el ESP",
+        Callback = function()
+            UI.BatchUpdating = true
+            for _, k in ipairs(CATEGORY_KEYS) do
+                Config[k] = false
+                local ctrl = UI.CategoryToggles[k]
+                if ctrl and type(ctrl.Set) == "function" then
+                    pcall(ctrl.Set, ctrl, false)
+                end
+            end
+            UI.BatchUpdating = false
+            ClearAllVisuals()
+            UpdateStatsParagraph()
+        end,
+    })
+
+    UI.CategoryToggles.Players = BindOrAddToggle(SecMain, {
         Name = "ESP Jugadores (Marine / Pirata / 20M+ / Aliados)",
         Default = Config.Players,
         Callback = function(v) GlobalESP:SetLayerEnabled("Players", v); UpdateStatsParagraph() end,
     }, "Polar.ESP.Players")
-    BindOrAddToggle(SecMain, {
+    UI.CategoryToggles.Bosses = BindOrAddToggle(SecMain, {
         Name = "ESP Bosses Spawn (Vivos + Timers)",
         Default = Config.Bosses,
         Callback = function(v) GlobalESP:SetLayerEnabled("Bosses", v); UpdateStatsParagraph() end,
     }, "Polar.ESP.Bosses")
-    BindOrAddToggle(SecMain, {
+    UI.CategoryToggles.RaidBosses = BindOrAddToggle(SecMain, {
         Name = "ESP Raid Bosses (Invocados / Tiempo)",
         Default = Config.RaidBosses,
         Callback = function(v) GlobalESP:SetLayerEnabled("RaidBosses", v); UpdateStatsParagraph() end,
     }, "Polar.ESP.RaidBosses")
-    BindOrAddToggle(SecMain, {
+    UI.CategoryToggles.Boats = BindOrAddToggle(SecMain, {
         Name = "ESP Barcos (Nombre + Dueno)",
         Default = Config.Boats,
         Callback = function(v) GlobalESP:SetLayerEnabled("Boats", v); UpdateStatsParagraph() end,
@@ -2255,42 +2374,42 @@ local function BuildStatsUI()
 
     -- Seccion Mundo, Islas, Mobs (3) y NPCs (6)
     local SecWorld = TabStats:AddSection("ESP Global - Mundo, Mobs y Frutas")
-    BindOrAddToggle(SecWorld, {
+    UI.CategoryToggles.Mobs = BindOrAddToggle(SecWorld, {
         Name = "ESP Mobs (3 Islas Mas Cercanas)",
         Default = Config.Mobs,
         Callback = function(v) GlobalESP:SetLayerEnabled("Mobs", v); UpdateStatsParagraph() end,
     }, "Polar.ESP.Mobs")
-    BindOrAddToggle(SecWorld, {
+    UI.CategoryToggles.NPCs = BindOrAddToggle(SecWorld, {
         Name = "ESP NPCs (6 Islas Mas Cercanas)",
         Default = Config.NPCs,
         Callback = function(v) GlobalESP:SetLayerEnabled("NPCs", v); UpdateStatsParagraph() end,
     }, "Polar.ESP.NPCs")
-    BindOrAddToggle(SecWorld, {
+    UI.CategoryToggles.Islands = BindOrAddToggle(SecWorld, {
         Name = "ESP Islas",
         Default = Config.Islands,
         Callback = function(v) GlobalESP:SetLayerEnabled("Islands", v); UpdateStatsParagraph() end,
     }, "Polar.ESP.Islands")
-    BindOrAddToggle(SecWorld, {
+    UI.CategoryToggles.Fruits = BindOrAddToggle(SecWorld, {
         Name = "ESP Frutas (Tiradas / Spawneadas)",
         Default = Config.Fruits,
         Callback = function(v) GlobalESP:SetLayerEnabled("Fruits", v); UpdateStatsParagraph() end,
     }, "Polar.ESP.Fruits")
-    BindOrAddToggle(SecWorld, {
+    UI.CategoryToggles.InstinctFruits = BindOrAddToggle(SecWorld, {
         Name = "ESP Frutas Instinct V2 (Pina / Manzana / Banana)",
         Default = Config.InstinctFruits,
         Callback = function(v) GlobalESP:SetLayerEnabled("InstinctFruits", v); UpdateStatsParagraph() end,
     }, "Polar.ESP.InstinctFruits")
-    BindOrAddToggle(SecWorld, {
+    UI.CategoryToggles.Chests = BindOrAddToggle(SecWorld, {
         Name = "ESP Cofres (Todos los Tipos)",
         Default = Config.Chests,
         Callback = function(v) GlobalESP:SetLayerEnabled("Chests", v); UpdateStatsParagraph() end,
     }, "Polar.ESP.Chests")
-    BindOrAddToggle(SecWorld, {
+    UI.CategoryToggles.Specials = BindOrAddToggle(SecWorld, {
         Name = "ESP Flores V2 / Mirage Gear / Egg / Raros",
         Default = Config.Specials,
         Callback = function(v) GlobalESP:SetLayerEnabled("Specials", v); UpdateStatsParagraph() end,
     }, "Polar.ESP.Specials")
-    BindOrAddToggle(SecWorld, {
+    UI.CategoryToggles.Berries = BindOrAddToggle(SecWorld, {
         Name = "ESP Bayas (Berry Bushes)",
         Default = Config.Berries,
         Callback = function(v) GlobalESP:SetLayerEnabled("Berries", v); UpdateStatsParagraph() end,
@@ -2299,25 +2418,34 @@ local function BuildStatsUI()
     -- Seccion Visual y Filtros
     local SecVis = TabStats:AddSection("ESP Global - Visual y Filtros")
     BindOrAddToggle(SecVis, {
-        Name = "Cajas 2D (Jugadores / Bosses / Barcos)",
+        Name = "Cajas 2D (Jugadores / Mobs / Bosses / Barcos)",
         Default = Config.ShowBoxes2D,
-        Callback = function(v) Config.ShowBoxes2D = v; if Config.Enabled then GlobalESP.Refresh() end end,
+        Callback = function(v) Config.ShowBoxes2D = v; if IsESPEffectivelyActive() then GlobalESP.Refresh() end end,
     }, "Polar.ESP.ShowBoxes2D")
     BindOrAddToggle(SecVis, {
         Name = "Barras de Vida (HP)",
         Default = Config.ShowHealthBars,
-        Callback = function(v) Config.ShowHealthBars = v; if Config.Enabled then GlobalESP.Refresh() end end,
+        Callback = function(v) Config.ShowHealthBars = v; if IsESPEffectivelyActive() then GlobalESP.Refresh() end end,
     }, "Polar.ESP.ShowHealthBars")
     BindOrAddToggle(SecVis, {
         Name = "Highlights 3D (Cercanos, Max 20)",
         Default = Config.ShowHighlights,
-        Callback = function(v) Config.ShowHighlights = v; if Config.Enabled then GlobalESP.Refresh() else ClearHighlights() end end,
+        Callback = function(v) Config.ShowHighlights = v; if IsESPEffectivelyActive() then GlobalESP.Refresh() else ClearHighlights() end end,
     }, "Polar.ESP.ShowHighlights")
     BindOrAddToggle(SecVis, {
         Name = "Trazadores (Lineas Guia)",
         Default = Config.ShowTracers,
-        Callback = function(v) Config.ShowTracers = v; if Config.Enabled then GlobalESP.Refresh() end end,
+        Callback = function(v) Config.ShowTracers = v; if IsESPEffectivelyActive() then GlobalESP.Refresh() end end,
     }, "Polar.ESP.ShowTracers")
+    BindOrAddToggle(SecVis, {
+        Name = "Modo Etiquetas Roblox (BillboardGui)",
+        Default = Config.UseRobloxBillboards,
+        Callback = function(v)
+            Config.UseRobloxBillboards = v
+            HideDrawingPools()
+            if IsESPEffectivelyActive() then GlobalESP.Refresh() end
+        end,
+    }, "Polar.ESP.UseRobloxBillboards")
     BindOrAddToggle(SecVis, {
         Name = "Mostrar Timers Respawn Boss",
         Default = Config.ShowBossTimers,
@@ -2412,7 +2540,7 @@ task.spawn(function()
     local lastScan, lastUI = 0, 0
     while IsAlive() and State.Running do
         local now = os.clock()
-        if Config.Enabled and (now - lastScan >= 0.35) then
+        if IsESPEffectivelyActive() and (now - lastScan >= 0.35) then
             lastScan = now
             pcall(GlobalESP.Refresh)
         end
