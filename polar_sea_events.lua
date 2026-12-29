@@ -125,6 +125,20 @@ local BOOST_MODES = {
     "Ras de Agua (Zero Glide)",
 }
 
+local CREW_FILTER_MODES = {
+    "Cercania (Todos)",
+    "Seleccionados",
+    "Aliados (+Marines)",
+    "Solo Alianza",
+    "Solo Marines",
+}
+
+local PASSENGER_RIDE_MODES = {
+    "Sentarse (Auto)",
+    "De Pie (Barcos Grandes)",
+    "Sentarse (Si falla -> De Pie)",
+}
+
 local Config = {
     RadarEnabled = true,
 
@@ -134,7 +148,10 @@ local Config = {
     SelectedBoatRefKey = nil,
     SelectedBoatDisplay = "Ninguno",
     AutoSitPassengerWhenDriven = true,
+    PassengerRideMode = "Sentarse (Auto)",
     CrewEnabled = true,
+    CrewFilterMode = "Cercania (Todos)",
+    CrewSelectedUserIds = {},
     CrewRespectDriver = true,
     CrewDriverLockSec = 4,
     CrewDriverReleaseSec = 3,
@@ -410,6 +427,8 @@ local State = {
     SeatWatcherConn = nil,
     SeatReject = nil,
     SeatCooldownUntil = setmetatable({}, { __mode = "k" }),
+    BoatStructCache = setmetatable({}, { __mode = "k" }),
+    LastSeatResult = nil,
     CameraShakeSuppressed = false,
     BoatRushSuppressed = false,
     StableCamSavedFOV = nil,
@@ -430,8 +449,12 @@ local State = {
         WaitingSince = nil,
         MissingNames = {},
         AboardList = {},
+        AboardAllList = {},
         AboardUpdatedAt = 0,
         AboardBoat = nil,
+        PlayerLabelToUid = {},
+        UidToPlayerLabel = {},
+        LastPlayerListSig = "",
         Braking = false,
         DriverName = nil,
         DriverHeldSec = 0,
@@ -897,6 +920,18 @@ function Boat.GetServerSeatUtil()
     end)
 end
 
+function Boat.GetSeatUtil()
+    return Util.SafeRequire("SeatUtil", function()
+        return require(ReplicatedStorage.Util.SeatUtil)
+    end)
+end
+
+function Boat.GetShipClassesMod()
+    return Util.SafeRequire("ShipClasses", function()
+        return require(ReplicatedStorage.Modules.Boats.ShipClasses)
+    end)
+end
+
 function Boat.GetBoatController()
     return Util.SafeRequire("BoatController", function()
         return require(ReplicatedStorage.Controllers.BoatController)
@@ -1076,15 +1111,47 @@ function Boat.GetDrivenBoat()
             return driven
         end
     end
+    if not char then return nil end
     local bu = Boat.GetBoatUtil()
-    if bu and type(bu.getSeatedBoat) == "function" and char then
-        local ok, seated = pcall(bu.getSeatedBoat, char)
-        if ok and seated and seated.Parent then
-            return seated
+    local ssu = Boat.GetServerSeatUtil()
+    -- Check exact seat part AND require Helm/VehicleSeat role (never mistake Passenger/Cannon/Harpoon for driving!)
+    if bu and type(bu.getSeatPart) == "function" then
+        local okSP, sp = pcall(bu.getSeatPart, char)
+        if okSP and sp and sp.Parent then
+            local role = nil
+            if type(bu.getSeatRole) == "function" then
+                local okR, r = pcall(bu.getSeatRole, sp)
+                if okR and type(r) == "string" and r ~= "" then role = r end
+            end
+            local isHelm = (role == "Helm")
+                or (sp:IsA("VehicleSeat"))
+                or (role == nil and (sp.Name == "VehicleSeat" or string.find(string.lower(sp.Name), "helm", 1, true) ~= nil))
+            if isHelm then
+                local isOcc = true
+                if ssu and type(ssu.isSeatPart) == "function" then
+                    local okIs, isSrv = pcall(ssu.isSeatPart, sp)
+                    if okIs and isSrv then
+                        local okO, oid = pcall(ssu.getOccupantUserId, sp)
+                        local okS, srvSeated = pcall(ssu.isServerSeated, char)
+                        local okW, vehSeat = pcall(bu.getVehicleSeat, char)
+                        isOcc = (okO and oid == LocalPlayer.UserId) or (okS and srvSeated == true and okW and vehSeat == sp)
+                    end
+                end
+                if isOcc then
+                    if type(bu.getBoat) == "function" then
+                        local okB, b = pcall(bu.getBoat, sp)
+                        if okB and b and b.Parent then return b end
+                    end
+                    local boatsFolder = workspace:FindFirstChild("Boats")
+                    local p = sp
+                    while p and p.Parent ~= boatsFolder do p = p.Parent end
+                    if p and p:IsA("Model") then return p end
+                end
+            end
         end
     end
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if hum and hum.SeatPart then
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum and hum.SeatPart and hum.SeatPart:IsA("VehicleSeat") then
         local boatsFolder = workspace:FindFirstChild("Boats")
         local p = hum.SeatPart
         while p and p.Parent ~= boatsFolder do
@@ -1132,7 +1199,183 @@ function Boat.GetAnySeatedBoat()
             return p
         end
     end
+    -- Fallback: inspect live ServerSeatWeld directly on HRP in case BoatUtil lookup missed a nested seat
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    local ssu = Boat.GetServerSeatUtil()
+    local weldName = (ssu and ssu.VEHICLE_WELD_NAME) or "ServerSeatWeld"
+    if hrp then
+        local boatsFolder = workspace:FindFirstChild("Boats")
+        local okJ, joints = pcall(hrp.GetJoints, hrp)
+        if okJ and type(joints) == "table" then
+            for _, j in ipairs(joints) do
+                if j:IsA("Weld") and (j.Name == weldName or j.Name == "SeatWeld") then
+                    local other = (j.Part0 == hrp) and j.Part1 or j.Part0
+                    if other and other.Parent then
+                        local p = other
+                        while p and p.Parent ~= boatsFolder do p = p.Parent end
+                        if p and p:IsA("Model") then return p end
+                    end
+                end
+            end
+        end
+    end
     return nil
+end
+
+function Boat.GetConfirmedSeatPart(char)
+    char = char or LocalPlayer.Character
+    if not char then return nil, false, nil end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    local ssu = Boat.GetServerSeatUtil()
+    local bu = Boat.GetBoatUtil()
+
+    -- 1. Legacy Roblox Seat / VehicleSeat (requires SeatPart + Occupant + SeatWeld)
+    if hum and hum.SeatPart and hum.SeatPart.Parent then
+        local sp = hum.SeatPart
+        local weld = sp:FindFirstChild("SeatWeld")
+        local occOk = true
+        if sp:IsA("Seat") or sp:IsA("VehicleSeat") then
+            occOk = (sp.Occupant == hum or weld ~= nil)
+        end
+        if occOk then
+            local role = (sp:IsA("VehicleSeat") and "Helm") or "Passenger"
+            return sp, false, role
+        end
+    end
+
+    -- 2. Update 31 ServerSeat (ServerSeatWeld OR ServerSeatOccupant == LocalPlayer.UserId)
+    local seatPart = nil
+    if bu and type(bu.getVehicleSeat) == "function" then
+        local okV, sp = pcall(bu.getVehicleSeat, char)
+        if okV and sp and sp.Parent then seatPart = sp end
+    end
+    if not seatPart and hrp then
+        local weldName = (ssu and ssu.VEHICLE_WELD_NAME) or "ServerSeatWeld"
+        local okJ, joints = pcall(hrp.GetJoints, hrp)
+        if okJ and type(joints) == "table" then
+            for _, j in ipairs(joints) do
+                if j:IsA("Weld") and j.Name == weldName then
+                    local other = (j.Part0 == hrp) and j.Part1 or j.Part0
+                    if other and other.Parent then
+                        seatPart = other
+                        break
+                    end
+                end
+            end
+        end
+    end
+    if seatPart and seatPart.Parent then
+        local srvTagged = false
+        if ssu and type(ssu.isServerSeated) == "function" then
+            local okS, res = pcall(ssu.isServerSeated, char)
+            srvTagged = okS and res == true
+        end
+        local occMatch = false
+        if ssu and type(ssu.getOccupantUserId) == "function" then
+            local okO, oid = pcall(ssu.getOccupantUserId, seatPart)
+            occMatch = okO and oid == LocalPlayer.UserId
+        end
+        if srvTagged or occMatch or (hum and hum.Sit) then
+            local role = nil
+            if bu and type(bu.getSeatRole) == "function" then
+                local okR, r = pcall(bu.getSeatRole, seatPart)
+                if okR and type(r) == "string" and r ~= "" then role = r end
+            end
+            role = role or seatPart:GetAttribute("ServerSeatRole") or (seatPart.Name == "VehicleSeat" and "Helm" or "Passenger")
+            return seatPart, true, role
+        end
+    end
+    return nil, false, nil
+end
+
+function Boat.IsConfirmedSeatedOn(model, expectedSeat, requireHelm)
+    if not model or not model.Parent then return false, nil end
+    local char, _, hum = Util.GetCharacter()
+    if not char or not hum or hum.Health <= 0 then return false, nil end
+
+    local bu = Boat.GetBoatUtil()
+    local ssu = Boat.GetServerSeatUtil()
+    local bc = Boat.GetBoatController()
+
+    if requireHelm and bc and type(bc.getDrivenBoat) == "function" then
+        local okD, drv = pcall(bc.getDrivenBoat)
+        if okD and drv == model and hum.Sit then
+            local sp = Boat.GetConfirmedSeatPart(char)
+            return true, sp or expectedSeat
+        end
+    end
+
+    local seatPart, isSrv, role = Boat.GetConfirmedSeatPart(char)
+    if not seatPart then
+        -- Extra fallback: check expectedSeat occupant attribute directly (covers 1-frame weld replication lag)
+        if expectedSeat and expectedSeat.Parent and expectedSeat:IsDescendantOf(model) then
+            if isSrv == false and ssu and type(ssu.getOccupantUserId) == "function" then
+                local okO, oid = pcall(ssu.getOccupantUserId, expectedSeat)
+                if okO and oid == LocalPlayer.UserId and hum.Sit then
+                    return true, expectedSeat
+                end
+            end
+        end
+        return false, nil
+    end
+
+    if not seatPart:IsDescendantOf(model) then return false, nil end
+    if expectedSeat and seatPart ~= expectedSeat then
+        -- Sitting in another valid seat on the same boat: accept unless caller required Helm specifically
+        if requireHelm and role ~= "Helm" then
+            return false, seatPart
+        end
+    end
+    if requireHelm and role ~= "Helm" and not seatPart:IsA("VehicleSeat") then
+        return false, seatPart
+    end
+    if isSrv then
+        local occOk = false
+        if ssu and type(ssu.getOccupantUserId) == "function" then
+            local okO, oid = pcall(ssu.getOccupantUserId, seatPart)
+            occOk = okO and oid == LocalPlayer.UserId
+        end
+        local srvOk = (ssu and type(ssu.isServerSeated) == "function" and ssu.isServerSeated(char)) == true
+        local weldOk = (bu and type(bu.getVehicleSeat) == "function" and bu.getVehicleSeat(char) == seatPart) == true
+        if (occOk or (srvOk and weldOk)) and (hum.Sit or srvOk) then
+            return true, seatPart
+        end
+        return false, seatPart
+    end
+    return (hum.SeatPart == seatPart), seatPart
+end
+
+function Boat.IsStandingOnDeck(model)
+    if not model or not model.Parent then return false end
+    local char, hrp, hum = Util.GetCharacter()
+    if not char or not hrp or not hum or hum.Health <= 0 then return false end
+    if hum.Sit or hum.SeatPart ~= nil then return false end
+    local ssu = Boat.GetServerSeatUtil()
+    if ssu and type(ssu.isServerSeated) == "function" then
+        local okS, res = pcall(ssu.isServerSeated, char)
+        if okS and res == true then return false end
+    end
+    local bc = Boat.GetBoatController()
+    if bc and type(bc.getDeckBoat) == "function" then
+        local okD, db = pcall(bc.getDeckBoat)
+        if okD and db == model then return true end
+    end
+    -- Fallback raycast downward onto the boat model while standing on a surface
+    local stOk, st = pcall(function() return hum:GetState() end)
+    if stOk and st == Enum.HumanoidStateType.Swimming then return false end
+    if hum.FloorMaterial ~= Enum.Material.Air then
+        local rp = RaycastParams.new()
+        rp.FilterType = Enum.RaycastFilterType.Include
+        rp.FilterDescendantsInstances = { model }
+        rp.IgnoreWater = true
+        rp.RespectCanCollide = true
+        local hit = workspace:Raycast(hrp.Position, Vector3.new(0, -math.max(12, hum.HipHeight + hrp.Size.Y + 2), 0), rp)
+        if hit and hit.Instance and hit.Instance:IsDescendantOf(model) then
+            return true
+        end
+    end
+    return false
 end
 
 function Boat.GetBoatDisplayName(model)
@@ -1297,151 +1540,749 @@ function Boat.GetBoatDriverInfo(model)
     }
 end
 
-function Boat.GetBoatSeats(model)
-    local seats = {}
-    if not model or not model.Parent then return seats end
-    local ssu = Boat.GetServerSeatUtil()
-    local bu = Boat.GetBoatUtil()
-    for _, d in ipairs(model:GetDescendants()) do
-        local isSrv = ssu and type(ssu.isSeatPart) == "function" and (function()
-            local ok, res = pcall(ssu.isSeatPart, d)
-            return ok and res == true
-        end)() or false
-        local isLeg = d:IsA("Seat") or d:IsA("VehicleSeat")
-        if isSrv or isLeg then
-            local role = "Seat"
-            if bu and type(bu.getSeatRole) == "function" then
-                local okR, r = pcall(bu.getSeatRole, d)
-                if okR and type(r) == "string" and r ~= "" then role = r end
-            elseif d.Name == "VehicleSeat" or d:IsA("VehicleSeat") then
-                role = "Helm"
-            end
-            local disabled = false
-            if isSrv and ssu and type(ssu.isDisabled) == "function" then
-                local okD, dis = pcall(ssu.isDisabled, d)
-                disabled = okD and dis == true
-            end
-            local occUid = nil
-            local occupied = false
-            if isSrv and ssu and type(ssu.getOccupantUserId) == "function" then
-                local okO, oid = pcall(ssu.getOccupantUserId, d)
-                if okO and type(oid) == "number" and oid > 0 then
-                    occUid = oid
-                    occupied = true
-                end
-            elseif isLeg then
-                if d.Occupant ~= nil or d:FindFirstChild("SeatWeld") ~= nil then
-                    occupied = true
-                    local op = d.Occupant and d.Occupant.Parent and Players:GetPlayerFromCharacter(d.Occupant.Parent)
-                    if op then occUid = op.UserId end
-                end
-            end
-            table.insert(seats, {
-                part = d,
-                role = role,
-                isServerSeat = isSrv,
-                disabled = disabled,
-                occupied = occupied,
-                occupantUid = occUid,
-            })
-        end
+local function inferSeatRole(part, bu)
+    if bu and type(bu.getSeatRole) == "function" then
+        local okR, r = pcall(bu.getSeatRole, part)
+        if okR and type(r) == "string" and r ~= "" then return r end
     end
-    return seats
+    local attrRole = part:GetAttribute("ServerSeatRole")
+    if type(attrRole) == "string" and attrRole ~= "" then
+        return attrRole
+    end
+    local attrKind = part:GetAttribute("ServerSeatKind")
+    local nameLow = string.lower(part.Name)
+    local ancNameLow = ""
+    if part.Parent then ancNameLow = string.lower(part.Parent.Name) end
+    if part:IsA("VehicleSeat") or part.Name == "VehicleSeat" or nameLow:find("helm", 1, true) or nameLow:find("wheel", 1, true) or nameLow:find("driver", 1, true) or nameLow:find("pilot", 1, true) then
+        return "Helm"
+    end
+    if nameLow:find("harpoon", 1, true) or ancNameLow:find("harpoon", 1, true) then
+        return "Harpoon"
+    end
+    if nameLow:find("cannon", 1, true) or nameLow:find("turret", 1, true) or nameLow:find("swivel", 1, true) or nameLow:find("mortar", 1, true) or nameLow:find("chaser", 1, true)
+        or ancNameLow:find("cannon", 1, true) or ancNameLow:find("turret", 1, true) or ancNameLow:find("swivel", 1, true) then
+        return "Cannon"
+    end
+    if attrKind == "Vehicle" and part.Parent and part.Parent:IsA("Model") and part == part.Parent.PrimaryPart then
+        return "Helm"
+    end
+    return "Passenger"
 end
 
-function Boat.SitOnPassengerSeat(model)
-    if not model or not model.Parent then return false end
-    if Boat.GetAnySeatedBoat() == model then return true end
-    local char, hrp, hum = Util.GetCharacter()
-    if not char or not hrp or not hum then return false end
+local function refreshSeatLiveState(s, ssu)
+    if not s or not s.part or not s.part.Parent then return false end
+    local d = s.part
+    local disabled = false
+    if s.isServerSeat and ssu and type(ssu.isDisabled) == "function" then
+        local okD, dis = pcall(ssu.isDisabled, d)
+        disabled = okD and dis == true
+    elseif d:IsA("Seat") or d:IsA("VehicleSeat") then
+        disabled = (d.Disabled == true)
+    elseif d:GetAttribute("ServerSeatDisabled") == true then
+        disabled = true
+    end
+    local occUid = nil
+    local occupied = false
+    if s.isServerSeat and ssu and type(ssu.getOccupantUserId) == "function" then
+        local okO, oid = pcall(ssu.getOccupantUserId, d)
+        if okO and type(oid) == "number" and oid > 0 then
+            occUid = oid
+            occupied = true
+        end
+    end
+    if not occupied and (d:IsA("Seat") or d:IsA("VehicleSeat")) then
+        if d.Occupant ~= nil or d:FindFirstChild("SeatWeld") ~= nil then
+            occupied = true
+            local op = d.Occupant and d.Occupant.Parent and Players:GetPlayerFromCharacter(d.Occupant.Parent)
+            if op then occUid = op.UserId end
+        end
+    end
+    if not occupied and s.isServerSeat then
+        local occAttr = d:GetAttribute("ServerSeatOccupant")
+        if type(occAttr) == "number" and occAttr > 0 then
+            occUid = occAttr
+            occupied = true
+        end
+    end
+    s.disabled = disabled
+    s.occupied = occupied
+    s.occupantUid = occUid
+    return true
+end
 
-    local seats = Boat.GetBoatSeats(model)
-    local roleRank = { Passenger = 1, Cannon = 2, Harpoon = 3, Seat = 4 }
-    local bestSeat, bestScore = nil, math.huge
-    for _, s in ipairs(seats) do
-        if s.role ~= "Helm" and not s.disabled and not s.occupied then
-            local cdUntil = State.SeatCooldownUntil[s.part] or 0
-            if os.clock() >= cdUntil then
-                local d = (s.part.Position - hrp.Position).Magnitude
-                local score = (roleRank[s.role] or 5) * 1000 + d
-                if score < bestScore then
-                    bestScore = score
-                    bestSeat = s
+function Boat.GetBoatDimensions(model)
+    if not model or not model.Parent then
+        return Vector3.zero, 0, 0, 0, 0
+    end
+    -- Use hull footprint size (BoatModelSize preferred; fallback to Size X/Z or GetExtentsSize)
+    local sz = model:GetAttribute("BoatModelSize")
+    if typeof(sz) ~= "Vector3" then
+        local attrSz = model:GetAttribute("Size")
+        if typeof(attrSz) == "Vector3" then
+            sz = attrSz
+        else
+            local okE, ext = pcall(model.GetExtentsSize, model)
+            if okE and typeof(ext) == "Vector3" then
+                sz = ext
+            else
+                sz = Vector3.zero
+            end
+        end
+    end
+    local width = math.min(sz.X, sz.Z)
+    local length = math.max(sz.X, sz.Z)
+    local height = sz.Y
+    local area = width * length
+    return sz, width, length, height, area
+end
+
+function Boat.ScanDeckSpots(model, boatPivot, helms)
+    local spots = {}
+    if not model or not model.Parent then return spots end
+    if not boatPivot then
+        local okP, p = pcall(model.GetPivot, model)
+        if not okP or typeof(p) ~= "CFrame" then return spots end
+        boatPivot = p
+    end
+
+    local _, width, length, _, _ = Boat.GetBoatDimensions(model)
+    local rawSz = model:GetAttribute("BoatModelSize")
+    if typeof(rawSz) ~= "Vector3" then
+        local okE, ext = pcall(model.GetExtentsSize, model)
+        rawSz = (okE and typeof(ext) == "Vector3") and ext or Vector3.new(width, 24, length)
+    end
+    local halfX = math.max(rawSz.X * 0.5, 10)
+    local halfZ = math.max(rawSz.Z * 0.5, 14)
+
+    -- Reference helm local pos so we pick a flat spot near midship/helm without colliding with LocalSeat.onTouched
+    local helmLocalPos = Vector3.zero
+    local helmRef = helms and helms[1] and helms[1].part or nil
+    if helmRef and helmRef.Parent then
+        helmLocalPos = boatPivot:PointToObjectSpace(helmRef.Position)
+    end
+
+    local rp = RaycastParams.new()
+    rp.FilterType = Enum.RaycastFilterType.Include
+    rp.FilterDescendantsInstances = { model }
+    rp.IgnoreWater = true
+    rp.RespectCanCollide = true
+
+    local minCastY = boatPivot.Position.Y + math.max(rawSz.Y * 0.5, 32)
+    local rideH = tonumber(model:GetAttribute("RideHeight")) or 0
+    local minDeckWorldY = math.max(boatPivot.Position.Y - math.max(rideH, 6), Util.GetWaterHeight(boatPivot.Position.X, boatPivot.Position.Z) + 0.5)
+
+    local function isBadDeckPartName(nm)
+        local l = string.lower(nm)
+        return l:find("mast", 1, true) ~= nil
+            or l:find("pole", 1, true) ~= nil
+            or l:find("sail", 1, true) ~= nil
+            or l:find("spar", 1, true) ~= nil
+            or l:find("rigging", 1, true) ~= nil
+            or l:find("rope", 1, true) ~= nil
+            or l:find("flag", 1, true) ~= nil
+            or l:find("cannon", 1, true) ~= nil
+            or l:find("harpoon", 1, true) ~= nil
+            or l:find("seat", 1, true) ~= nil
+    end
+
+    local xFracs = { -0.55, -0.3, 0, 0.3, 0.55 }
+    local zFracs = { -0.6, -0.35, -0.1, 0.15, 0.4, 0.65 }
+    local castLen = math.max(rawSz.Y + 48, 90)
+    local upDir = boatPivot.UpVector
+    local downDir = -upDir * castLen
+
+    for _, xf in ipairs(xFracs) do
+        for _, zf in ipairs(zFracs) do
+            local lx = xf * halfX
+            local lz = zf * halfZ
+            local startW = boatPivot:PointToWorldSpace(Vector3.new(lx, (minCastY - boatPivot.Position.Y), lz))
+            local hit = workspace:Raycast(startW, downDir, rp)
+            if hit and hit.Instance and hit.Instance.CanCollide and hit.Normal.Y >= 0.72 then
+                local hitPos = hit.Position
+                if hitPos.Y >= minDeckWorldY and not isBadDeckPartName(hit.Instance.Name) then
+                    local ancBad = hit.Instance.Parent and isBadDeckPartName(hit.Instance.Parent.Name)
+                    if not ancBad then
+                        -- Ensure headroom (6 studs clear above hit point)
+                        local headHit = workspace:Raycast(hitPos + Vector3.new(0, 0.4, 0), Vector3.new(0, 6.2, 0), rp)
+                        if not headHit or not headHit.Instance.CanCollide then
+                            local localHit = boatPivot:PointToObjectSpace(hitPos)
+                            local dToHelm = (localHit - helmLocalPos).Magnitude
+                            -- Keep >= 4.2 studs away from helm so walking/standing doesn't accidentally auto-seat
+                            if dToHelm >= 4.2 or not helmRef then
+                                local yawLocal = CFrame.new(localHit + Vector3.new(0, 0.1, 0))
+                                local score = math.abs(lx) * 0.6 + math.abs(dToHelm - 9) * 1.1
+                                table.insert(spots, {
+                                    localCF = yawLocal,
+                                    localPos = localHit,
+                                    partName = hit.Instance.Name,
+                                    distToHelm = dToHelm,
+                                    score = score,
+                                })
+                            end
+                        end
+                    end
                 end
             end
         end
     end
-    if not bestSeat then return false end
 
-    local seatPart = bestSeat.part
+    table.sort(spots, function(a, b) return a.score < b.score end)
+    return spots
+end
+
+function Boat.ScanBoatStructure(model, force)
+    if not model or not model.Parent or not model:IsA("Model") then return nil end
+    local now = os.clock()
+    local cached = State.BoatStructCache[model]
     local ssu = Boat.GetServerSeatUtil()
-    Util.CancelMovement()
-    Boat.StripBodyMovers(hrp)
+    local bu = Boat.GetBoatUtil()
 
-    local function sitCF()
-        local cf = seatPart.CFrame * CFrame.new(0, 3.0, 0)
-        if bestSeat.isServerSeat and ssu and type(ssu.getSitCFrame) == "function" then
-            local ok, scf = pcall(ssu.getSitCFrame, seatPart, char)
-            if ok and typeof(scf) == "CFrame" then cf = scf end
+    if not force and cached and (now - cached.scannedAt) < 2.5 then
+        local intact = true
+        for _, s in ipairs(cached.allSeats) do
+            if not refreshSeatLiveState(s, ssu) then
+                intact = false
+                break
+            end
         end
-        return cf
+        if intact then
+            return cached
+        end
     end
 
-    if not bestSeat.isServerSeat then
-        local cf = sitCF()
+    local allSeats, helms, passengers, gunners, others = {}, {}, {}, {}, {}
+    local seenParts = {}
+
+    local function considerSeat(d)
+        if not d:IsA("BasePart") or seenParts[d] then return end
+        local isSrv = false
+        if ssu and type(ssu.isSeatPart) == "function" then
+            local okS, res = pcall(ssu.isSeatPart, d)
+            isSrv = okS and res == true
+        end
+        if not isSrv and d:HasTag("ServerSeat") and not d:IsA("Seat") and not d:IsA("VehicleSeat") then
+            isSrv = true
+        end
+        local isLeg = d:IsA("Seat") or d:IsA("VehicleSeat")
+        local isFallback = false
+        if not isSrv and not isLeg then
+            -- Future-proof detection if a new boat/update uses attributes without legacy tag/class
+            local hasAttr = (d:GetAttribute("ServerSeatRole") ~= nil) or (d:GetAttribute("ServerSeatKind") ~= nil) or (d:GetAttribute("ServerSeatOccupant") ~= nil)
+            if hasAttr then
+                isFallback = true
+            else
+                return
+            end
+        end
+
+        seenParts[d] = true
+        local role = inferSeatRole(d, bu)
+        local kind = d:GetAttribute("ServerSeatKind") or ((role == "Helm" or isLeg) and "Vehicle" or "Static")
+        local hasStandingPt = d:FindFirstChild("StandingPoint") ~= nil
+        local seatedHelm = (d:GetAttribute("SeatedHelm") == true) or (not hasStandingPt)
+        local entry = {
+            part = d,
+            role = role,
+            kind = kind,
+            isServerSeat = isSrv or isFallback,
+            isLegacy = isLeg,
+            isFallback = isFallback,
+            hasStandingPoint = hasStandingPt,
+            seatedHelm = seatedHelm,
+            disabled = false,
+            occupied = false,
+            occupantUid = nil,
+            rank = isSrv and 1 or (isLeg and 2 or 3),
+        }
+        refreshSeatLiveState(entry, ssu)
+        table.insert(allSeats, entry)
+
+        if role == "Helm" then
+            table.insert(helms, entry)
+        elseif role == "Passenger" or role == "Seat" then
+            table.insert(passengers, entry)
+        elseif role == "Cannon" or role == "Harpoon" then
+            table.insert(gunners, entry)
+        else
+            table.insert(others, entry)
+        end
+    end
+
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("BasePart") then
+            if d:IsA("Seat") or d:IsA("VehicleSeat") or d:HasTag("ServerSeat")
+                or d:GetAttribute("ServerSeatRole") ~= nil or d:GetAttribute("ServerSeatKind") ~= nil or d:GetAttribute("ServerSeatOccupant") ~= nil then
+                considerSeat(d)
+            end
+        end
+    end
+
+    table.sort(helms, function(a, b)
+        if a.disabled ~= b.disabled then return not a.disabled end
+        if a.rank ~= b.rank then return a.rank < b.rank end
+        local aVeh = (a.kind == "Vehicle")
+        local bVeh = (b.kind == "Vehicle")
+        if aVeh ~= bVeh then return aVeh end
+        return a.part.Name == "VehicleSeat" and b.part.Name ~= "VehicleSeat"
+    end)
+
+    local _, width, length, height, area = Boat.GetBoatDimensions(model)
+    local shipClass = model:GetAttribute("ShipClass")
+    local bl = Boat.GetBoatListMod()
+    local biMeta = (type(bl) == "table" and bl[model.Name]) or nil
+    if not shipClass and type(biMeta) == "table" then
+        shipClass = biMeta.Class
+    end
+
+    local okP, piv = pcall(model.GetPivot, model)
+    local boatPivot = (okP and typeof(piv) == "CFrame") and piv or nil
+    local deckSpots = Boat.ScanDeckSpots(model, boatPivot, helms)
+
+    -- Automatic size classification (future-proof for any newly added boat!)
+    local isLargeBoat = false
+    if type(shipClass) == "string" and shipClass ~= "" then
+        isLargeBoat = true
+    elseif #allSeats >= 6 then
+        isLargeBoat = true
+    elseif length >= 52 and area >= 1300 then
+        isLargeBoat = true
+    elseif #deckSpots >= 10 and length >= 48 then
+        isLargeBoat = true
+    end
+
+    local sizeTier = "Pequeno"
+    if length >= 110 or area >= 6500 then
+        sizeTier = "Colosal"
+    elseif isLargeBoat then
+        sizeTier = "Grande"
+    elseif length >= 38 or area >= 950 then
+        sizeTier = "Mediano"
+    end
+
+    local isServerBoat = false
+    if bu and type(bu.isServerBoat) == "function" then
+        local okSB, res = pcall(bu.isServerBoat, model)
+        isServerBoat = okSB and res == true
+    else
+        isServerBoat = (model:GetAttribute("ServerSim") == true)
+    end
+
+    local struct = {
+        model = model,
+        scannedAt = now,
+        template = model:GetAttribute("BoatTemplate") or model.Name,
+        displayName = Boat.GetBoatDisplayName(model),
+        isServerBoat = isServerBoat,
+        shipClass = shipClass,
+        width = width,
+        length = length,
+        height = height,
+        area = area,
+        sizeTier = sizeTier,
+        isLargeBoat = isLargeBoat,
+        allSeats = allSeats,
+        helms = helms,
+        passengers = passengers,
+        gunners = gunners,
+        others = others,
+        deckSpots = deckSpots,
+        bestDeckLocalCF = deckSpots[1] and deckSpots[1].localCF or nil,
+        summaryText = string.format(
+            "%s | %s (%.0fx%.0fst)%s | H:%d P:%d C:%d O:%d | Deck:%d",
+            Boat.GetBoatDisplayName(model),
+            sizeTier,
+            width,
+            length,
+            shipClass and (" [" .. tostring(shipClass) .. "]") or "",
+            #helms, #passengers, #gunners, #others, #deckSpots
+        ),
+    }
+    State.BoatStructCache[model] = struct
+    return struct
+end
+
+function Boat.GetBoatSeats(model, force)
+    local struct = Boat.ScanBoatStructure(model, force)
+    return struct and struct.allSeats or {}
+end
+
+function Boat.IsLargeBoat(model)
+    local struct = Boat.ScanBoatStructure(model, false)
+    return struct ~= nil and struct.isLargeBoat == true, struct
+end
+
+function Boat.CanAttemptSeat(seatEntry)
+    local char, hrp, hum = Util.GetCharacter()
+    if not char or not hrp or not hum or hum.Health <= 0 then
+        return false, "no_char"
+    end
+    local seatUtil = Boat.GetSeatUtil()
+    if seatUtil and type(seatUtil.isSitBlocked) == "function" then
+        local okB, blocked = pcall(seatUtil.isSitBlocked, char)
+        if okB and blocked == true then
+            return false, "sit_blocked"
+        end
+    end
+    local okSt, enabled = pcall(function() return hum:GetStateEnabled(Enum.HumanoidStateType.Seated) end)
+    if okSt and enabled == false then
+        return false, "seated_disabled"
+    end
+    if seatEntry then
+        if seatEntry.disabled then return false, "disabled" end
+        if seatEntry.occupied and seatEntry.occupantUid ~= LocalPlayer.UserId then
+            return false, "occupied"
+        end
+        local cdUntil = State.SeatCooldownUntil[seatEntry.part] or 0
+        if os.clock() < cdUntil then
+            return false, string.format("cooldown_%.1fs", cdUntil - os.clock())
+        end
+    end
+    return true, nil
+end
+
+function Boat.ComputeSeatTargetCF(seatEntry, char)
+    local seatPart = seatEntry.part
+    local ssu = Boat.GetServerSeatUtil()
+    local cf = seatPart.CFrame * CFrame.new(0, 3.2, 0)
+    if seatEntry.isServerSeat and ssu and type(ssu.getSitCFrame) == "function" then
+        local ok, scf = pcall(ssu.getSitCFrame, seatPart, char)
+        if ok and typeof(scf) == "CFrame" then cf = scf end
+    end
+    return cf
+end
+
+function Boat.AttemptSitOnEntry(model, seatEntry, requireHelm)
+    if not model or not model.Parent or not seatEntry or not seatEntry.part or not seatEntry.part.Parent then
+        return false, "missing_seat"
+    end
+    local alreadyOk, curSeat = Boat.IsConfirmedSeatedOn(model, seatEntry.part, requireHelm)
+    if alreadyOk then
+        if curSeat == seatEntry.part or not requireHelm then
+            State.LastSeatResult = { ok = true, boat = model, seat = curSeat or seatEntry.part, role = seatEntry.role, reason = "already_seated", at = os.clock(), attempts = 0 }
+            return true, "already_seated"
+        end
+    end
+
+    local ssu = Boat.GetServerSeatUtil()
+    refreshSeatLiveState(seatEntry, ssu)
+    local canSit, blockReason = Boat.CanAttemptSeat(seatEntry)
+    if not canSit then
+        State.LastSeatResult = { ok = false, boat = model, seat = seatEntry.part, role = seatEntry.role, reason = blockReason, at = os.clock(), attempts = 0 }
+        return false, blockReason
+    end
+
+    local seatPart = seatEntry.part
+    local char, hrp, hum = Util.GetCharacter()
+    if not char or not hrp or not hum then
+        return false, "no_char"
+    end
+
+    -- Clear any lingering movement or body movers cleanly before touching/requesting seat
+    local function cleanAndSnap()
+        Util.CancelMovement()
+        local removed = false
+        for _, child in ipairs(hrp:GetChildren()) do
+            if BODY_MOVER_CLASSES[child.ClassName] then
+                removed = true
+                pcall(function() child:Destroy() end)
+            end
+        end
+        if removed then task.wait(0.03) end
+        local liveCF = Boat.ComputeSeatTargetCF(seatEntry, char)
+        pcall(function()
+            hrp.CFrame = liveCF
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
+        end)
+        return liveCF
+    end
+
+    -- If currently seated somewhere else (e.g. passenger seat wanting Helm or different boat), stand cleanly first
+    local curBoat = Boat.GetAnySeatedBoat()
+    if curBoat and (curBoat ~= model or (requireHelm and Boat.GetDrivenBoat() ~= model)) then
+        Boat.Dismount()
+        task.wait(0.08)
+        char, hrp, hum = Util.GetCharacter()
+        if not char or not hrp or not hum then return false, "no_char" end
+    end
+
+    if not seatEntry.isServerSeat then
+        local cf = Boat.ComputeSeatTargetCF(seatEntry, char)
         if (hrp.Position - seatPart.Position).Magnitude > 14 then
             Util.SafeMoveTo(cf)
-            task.wait(0.2)
-            Boat.StripBodyMovers(hrp)
-        else
-            pcall(function() hrp.CFrame = cf; hrp.AssemblyLinearVelocity = Vector3.zero end)
+            if not Util.IsAlive() or not seatPart.Parent then return false, "aborted" end
         end
-        if seatPart:IsA("Seat") or seatPart:IsA("VehicleSeat") then
-            pcall(function() seatPart:Sit(hum) end)
-            task.wait(0.2)
-            return hum.SeatPart == seatPart
+        cleanAndSnap()
+        for attempt = 1, 3 do
+            if not Util.IsAlive() or not seatPart.Parent then return false, "aborted" end
+            if seatPart:IsA("Seat") or seatPart:IsA("VehicleSeat") then
+                pcall(function() seatPart:Sit(hum) end)
+            end
+            local dl = os.clock() + 0.30
+            while os.clock() < dl and Util.IsAlive() do
+                local okConf = Boat.IsConfirmedSeatedOn(model, seatPart, requireHelm)
+                if okConf then
+                    task.wait(0.06)
+                    if Boat.IsConfirmedSeatedOn(model, seatPart, requireHelm) then
+                        State.LastSeatResult = { ok = true, boat = model, seat = seatPart, role = seatEntry.role, reason = "confirmed_legacy", at = os.clock(), attempts = attempt }
+                        return true, "confirmed_legacy"
+                    end
+                end
+                task.wait(0.04)
+            end
+            cleanAndSnap()
         end
-        return false
+        State.LastSeatResult = { ok = false, boat = model, seat = seatPart, role = seatEntry.role, reason = "legacy_timeout", at = os.clock(), attempts = 3 }
+        return false, "legacy_timeout"
     end
 
     Boat.EnsureSeatWatcher()
     local seatEv = Util.GetRemoteEvent("ServerSeat")
-    if not seatEv then return false end
-    for _ = 1, 2 do
-        if not Util.IsAlive() or not model.Parent or not seatPart.Parent then return false end
-        char, hrp, hum = Util.GetCharacter()
-        if not char or not hrp or not hum then return false end
-        local cf = sitCF()
-        if (hrp.Position - seatPart.Position).Magnitude > 12 then
-            Util.SafeMoveTo(cf)
-            if not Util.IsAlive() or not seatPart.Parent then return false end
+    if not seatEv then
+        State.LastSeatResult = { ok = false, boat = model, seat = seatPart, role = seatEntry.role, reason = "no_remote", at = os.clock(), attempts = 0 }
+        return false, "no_remote"
+    end
+
+    local lastReason = "timeout"
+    for attempt = 1, 3 do
+        if not Util.IsAlive() or not model.Parent or not seatPart.Parent then
+            return false, "aborted"
         end
+        char, hrp, hum = Util.GetCharacter()
+        if not char or not hrp or not hum then
+            return false, "no_char"
+        end
+
+        refreshSeatLiveState(seatEntry, ssu)
+        local okCan, whyNot = Boat.CanAttemptSeat(seatEntry)
+        if not okCan then
+            lastReason = whyNot
+            break
+        end
+
+        local targetCF = Boat.ComputeSeatTargetCF(seatEntry, char)
+        if (hrp.Position - seatPart.Position).Magnitude > 16 then
+            Util.SafeMoveTo(targetCF)
+            if not Util.IsAlive() or not seatPart.Parent then return false, "aborted" end
+        end
+
+        cleanAndSnap()
+        -- Wait briefly in case LocalSeat.onTouched already triggered & got approved (prevents double-fire collision)
+        task.wait(0.06)
+        local preOk = Boat.IsConfirmedSeatedOn(model, seatPart, requireHelm)
+        if preOk then
+            task.wait(0.07)
+            if Boat.IsConfirmedSeatedOn(model, seatPart, requireHelm) then
+                State.LastSeatResult = { ok = true, boat = model, seat = seatPart, role = seatEntry.role, reason = "confirmed_touch", at = os.clock(), attempts = attempt }
+                return true, "confirmed_touch"
+            end
+        end
+
+        -- Re-snap onto live wave-shifted CFrame and fire ServerSeat("Sit", seatPart)
         Boat.StripBodyMovers(hrp)
         pcall(function()
-            hrp.CFrame = sitCF()
+            hrp.CFrame = Boat.ComputeSeatTargetCF(seatEntry, char)
             hrp.AssemblyLinearVelocity = Vector3.zero
             hrp.AssemblyAngularVelocity = Vector3.zero
         end)
         local sentAt = os.clock()
         pcall(function() seatEv:FireServer("Sit", seatPart) end)
-        local deadline = sentAt + 0.30
-        while Util.IsAlive() and os.clock() < deadline do
-            if Boat.GetAnySeatedBoat() == model then return true end
+
+        -- Poll with live-motion follow so moving ships stay inside LocalSeat.APPROVE_DISTANCE (12 st)
+        local waitDeadline = sentAt + 0.45
+        local retryImmediate = false
+        while Util.IsAlive() and os.clock() < waitDeadline do
+            local okConf = Boat.IsConfirmedSeatedOn(model, seatPart, requireHelm)
+            if okConf then
+                -- Stability verification: ensure LocalSeat.onApproved doesn't immediately kick us out
+                task.wait(0.08)
+                if Boat.IsConfirmedSeatedOn(model, seatPart, requireHelm) then
+                    State.LastSeatResult = { ok = true, boat = model, seat = seatPart, role = seatEntry.role, reason = "confirmed", at = os.clock(), attempts = attempt }
+                    return true, "confirmed"
+                end
+            end
+
             local rej = State.SeatReject
             if rej and rej.at >= sentAt and (rej.seat == nil or rej.seat == seatPart) then
                 local lr = string.lower(rej.reason or "")
-                if string.find(lr, "cooldown", 1, true) then
-                    State.SeatCooldownUntil[seatPart] = math.max(State.SeatCooldownUntil[seatPart] or 0, os.clock() + 1.1)
-                    return false
-                elseif string.find(lr, "occupied", 1, true) or string.find(lr, "disabled", 1, true) then
-                    return false
+                lastReason = rej.reason or "rejected"
+                if string.find(lr, "toofar", 1, true) then
+                    retryImmediate = true
+                    break
+                elseif string.find(lr, "cooldown", 1, true) then
+                    State.SeatCooldownUntil[seatPart] = math.max(State.SeatCooldownUntil[seatPart] or 0, os.clock() + 1.2)
+                    State.LastSeatResult = { ok = false, boat = model, seat = seatPart, role = seatEntry.role, reason = "cooldown", at = os.clock(), attempts = attempt }
+                    return false, "cooldown"
+                elseif string.find(lr, "occupied", 1, true)
+                    or string.find(lr, "disabled", 1, true)
+                    or string.find(lr, "blocked", 1, true) then
+                    State.LastSeatResult = { ok = false, boat = model, seat = seatPart, role = seatEntry.role, reason = lastReason, at = os.clock(), attempts = attempt }
+                    return false, lastReason
                 end
                 break
             end
+
+            -- Track moving seat while awaiting approval
+            if hrp and hrp.Parent and seatPart.Parent and (hrp.Position - seatPart.Position).Magnitude > 6 then
+                pcall(function()
+                    hrp.CFrame = Boat.ComputeSeatTargetCF(seatEntry, char)
+                    hrp.AssemblyLinearVelocity = Vector3.zero
+                end)
+            end
             task.wait(0.035)
         end
+
+        if not retryImmediate and attempt >= 2 then
+            break
+        end
     end
-    return Boat.GetAnySeatedBoat() == model
+
+    State.LastSeatResult = { ok = false, boat = model, seat = seatPart, role = seatEntry.role, reason = lastReason, at = os.clock(), attempts = 3 }
+    return false, lastReason
+end
+
+function Boat.SitOnPassengerSeat(model)
+    if not model or not model.Parent then return false, "no_boat" end
+    if Boat.GetAnySeatedBoat() == model then
+        local sp, _, role = Boat.GetConfirmedSeatPart()
+        if sp and role ~= "Helm" then
+            return true, "already_seated"
+        end
+        return true, "already_on_boat"
+    end
+    local char, hrp, hum = Util.GetCharacter()
+    if not char or not hrp or not hum then return false, "no_char" end
+
+    local struct = Boat.ScanBoatStructure(model, false)
+    if not struct or #struct.allSeats == 0 then
+        -- Force a fresh scan once in case seats loaded/streamed dynamically
+        struct = Boat.ScanBoatStructure(model, true)
+    end
+    if not struct then return false, "no_struct" end
+
+    local roleRank = { Passenger = 1, Cannon = 2, Harpoon = 3, Seat = 4 }
+    local candidates = {}
+    for _, s in ipairs(struct.allSeats) do
+        if s.role ~= "Helm" and not s.disabled and not s.occupied then
+            local cdUntil = State.SeatCooldownUntil[s.part] or 0
+            if os.clock() >= cdUntil then
+                local d = (s.part.Position - hrp.Position).Magnitude
+                local score = (roleRank[s.role] or 5) * 1000 + (s.rank or 2) * 100 + d
+                table.insert(candidates, { entry = s, score = score })
+            end
+        end
+    end
+    table.sort(candidates, function(a, b) return a.score < b.score end)
+
+    if #candidates == 0 then
+        State.LastSeatResult = { ok = false, boat = model, seat = nil, role = "Passenger", reason = "no_free_seat", at = os.clock(), attempts = 0 }
+        return false, "no_free_seat"
+    end
+
+    local lastWhy = "failed"
+    for _, c in ipairs(candidates) do
+        local ok, why = Boat.AttemptSitOnEntry(model, c.entry, false)
+        if ok then
+            return true, why
+        end
+        lastWhy = why or lastWhy
+        if why == "sit_blocked" or why == "seated_disabled" or why == "no_char" or why == "no_remote" then
+            break
+        end
+    end
+    return false, lastWhy
+end
+
+function Boat.StandOnDeck(model)
+    if not model or not model.Parent then return false, "no_boat" end
+    local struct = Boat.ScanBoatStructure(model, false)
+    if not struct or not struct.isLargeBoat then
+        return false, "not_large_boat"
+    end
+    if not struct.bestDeckLocalCF then
+        struct = Boat.ScanBoatStructure(model, true)
+    end
+    if not struct or not struct.bestDeckLocalCF then
+        State.LastSeatResult = { ok = false, boat = model, seat = nil, role = "Deck", reason = "no_deck_spot", at = os.clock(), attempts = 0 }
+        return false, "no_deck_spot"
+    end
+
+    if Boat.IsStandingOnDeck(model) then
+        State.LastSeatResult = { ok = true, boat = model, seat = nil, role = "Deck", reason = "already_standing", at = os.clock(), attempts = 0 }
+        return true, "already_standing"
+    end
+
+    local char, hrp, hum = Util.GetCharacter()
+    if not char or not hrp or not hum then return false, "no_char" end
+
+    -- Dismount first because BoatController.Attachment ignores seated players!
+    if Boat.GetAnySeatedBoat() ~= nil or hum.Sit then
+        Boat.Dismount()
+        task.wait(0.12)
+        char, hrp, hum = Util.GetCharacter()
+        if not char or not hrp or not hum then return false, "no_char" end
+    end
+
+    local function deckWorldCF()
+        local okP, piv = pcall(model.GetPivot, model)
+        if not okP or typeof(piv) ~= "CFrame" then return nil end
+        local standHeight = (hum.HipHeight or 2) + (hrp.Size.Y * 0.5) + 0.35
+        return (piv * struct.bestDeckLocalCF) + Vector3.new(0, standHeight, 0)
+    end
+
+    local targetCF = deckWorldCF()
+    if not targetCF then return false, "no_pivot" end
+
+    Util.CancelMovement()
+    Boat.StripBodyMovers(hrp)
+    if (hrp.Position - targetCF.Position).Magnitude > 22 then
+        Util.SafeMoveTo(targetCF)
+        if not Util.IsAlive() or not model.Parent then return false, "aborted" end
+    end
+
+    for attempt = 1, 3 do
+        Boat.StripBodyMovers(hrp)
+        local liveCF = deckWorldCF()
+        if not liveCF then return false, "no_pivot" end
+        pcall(function()
+            hrp.CFrame = liveCF
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
+        end)
+        local deadline = os.clock() + 0.40
+        while Util.IsAlive() and os.clock() < deadline do
+            if Boat.IsStandingOnDeck(model) then
+                State.LastSeatResult = { ok = true, boat = model, seat = nil, role = "Deck", reason = "confirmed_deck", at = os.clock(), attempts = attempt }
+                return true, "confirmed_deck"
+            end
+            task.wait(0.05)
+        end
+    end
+    State.LastSeatResult = { ok = false, boat = model, seat = nil, role = "Deck", reason = "deck_not_confirmed", at = os.clock(), attempts = 3 }
+    return false, "deck_not_confirmed"
+end
+
+function Boat.BoardAsCompanion(model, modeOverride)
+    if not model or not model.Parent then return false, "no_boat" end
+    local mode = modeOverride or Config.PassengerRideMode or "Sentarse (Auto)"
+    local isLarge = Boat.IsLargeBoat(model)
+
+    if mode == "De Pie (Barcos Grandes)" then
+        if isLarge then
+            local ok, why = Boat.StandOnDeck(model)
+            if ok then return true, why end
+        end
+        return Boat.SitOnPassengerSeat(model)
+    elseif mode == "Sentarse (Si falla -> De Pie)" then
+        local ok, why = Boat.SitOnPassengerSeat(model)
+        if ok then return true, why end
+        if isLarge then
+            return Boat.StandOnDeck(model)
+        end
+        return false, why
+    else
+        return Boat.SitOnPassengerSeat(model)
+    end
 end
 
 function Boat.ScanAllBoats()
@@ -1721,7 +2562,149 @@ function Crew.IsPlayerOnBoat(player, boat, boatPivot, boatSize)
     return false, nil, false
 end
 
-function Crew.GetAboardPlayers(boat)
+function Crew.GetAllianceUtil()
+    return Util.SafeRequire("AllianceUtil", function()
+        return require(ReplicatedStorage.AllianceUtil)
+    end)
+end
+
+function Crew.IsPlayerAllied(player, includeMarines)
+    if not player or player == LocalPlayer then return false, nil end
+    local au = Crew.GetAllianceUtil()
+    local isAlly = false
+    if au and type(au.getIfAllied) == "function" then
+        local ok, res = pcall(au.getIfAllied, LocalPlayer, player)
+        if ok and res == true then
+            isAlly = true
+        end
+    else
+        local ok1, has1 = pcall(CollectionService.HasTag, CollectionService, LocalPlayer, "Ally" .. player.Name)
+        local ok2, has2 = pcall(CollectionService.HasTag, CollectionService, player, "Ally" .. LocalPlayer.Name)
+        isAlly = (ok1 and has1 == true and ok2 and has2 == true)
+    end
+    if isAlly then
+        return true, "Aliado"
+    end
+    if includeMarines then
+        local myTeam = LocalPlayer.Team and LocalPlayer.Team.Name or ""
+        local theirTeam = player.Team and player.Team.Name or ""
+        if myTeam == "Marines" and theirTeam == "Marines" then
+            return true, "Marine"
+        end
+    end
+    return false, nil
+end
+
+function Crew.IsEligibleCompanion(player)
+    if not player or player == LocalPlayer then return false, "self" end
+    if Crew.IsPlayerIgnored(player) then return false, "ignored" end
+
+    local mode = Config.CrewFilterMode or "Cercania (Todos)"
+    if mode == "Seleccionados" then
+        local sel = Config.CrewSelectedUserIds
+        if type(sel) == "table" and sel[player.UserId] == true then
+            return true, "Sel"
+        end
+        return false, "not_selected"
+    elseif mode == "Aliados (+Marines)" then
+        local ok, tag = Crew.IsPlayerAllied(player, true)
+        return ok, tag or "not_ally"
+    elseif mode == "Solo Alianza" then
+        local ok, tag = Crew.IsPlayerAllied(player, false)
+        return ok, tag or "not_ally"
+    elseif mode == "Solo Marines" then
+        local myTeam = LocalPlayer.Team and LocalPlayer.Team.Name or ""
+        local theirTeam = player.Team and player.Team.Name or ""
+        if myTeam == "Marines" and theirTeam == "Marines" then
+            return true, "Marine"
+        end
+        return false, (myTeam == "Marines") and "not_marine" or "you_are_pirate"
+    end
+    return true, "Cercania"
+end
+
+function Crew.BuildPlayerOptions()
+    local opts = {}
+    local lblToUid = {}
+    local uidToLbl = {}
+    local playersList = Players:GetPlayers()
+    table.sort(playersList, function(a, b)
+        return string.lower(a.DisplayName ~= "" and a.DisplayName or a.Name) < string.lower(b.DisplayName ~= "" and b.DisplayName or b.Name)
+    end)
+    for _, pl in ipairs(playersList) do
+        if pl ~= LocalPlayer then
+            local disp = (pl.DisplayName ~= "" and pl.DisplayName) or pl.Name
+            local teamShort = (pl.Team and pl.Team.Name == "Marines") and " [M]" or ((pl.Team and pl.Team.Name == "Pirates") and " [P]" or "")
+            local allied = Crew.IsPlayerAllied(pl, false)
+            local allyShort = allied and " *" or ""
+            local lbl = string.format("%s (@%s)%s%s", disp, pl.Name, teamShort, allyShort)
+            table.insert(opts, lbl)
+            lblToUid[lbl] = pl.UserId
+            uidToLbl[pl.UserId] = lbl
+        end
+    end
+    State.Crew.PlayerLabelToUid = lblToUid
+    State.Crew.UidToPlayerLabel = uidToLbl
+    if #opts == 0 then
+        opts = { "Sin otros jugadores" }
+    end
+    return opts
+end
+
+function Crew.ApplySelectedPlayerLabels(selectedMap)
+    local out = {}
+    if type(selectedMap) == "table" then
+        for lbl, on in pairs(selectedMap) do
+            if on == true then
+                local uid = State.Crew.PlayerLabelToUid[lbl]
+                if not uid then
+                    local uname = string.match(tostring(lbl), "@([^%)%s]+)")
+                    if uname then
+                        for _, pl in ipairs(Players:GetPlayers()) do
+                            if pl.Name == uname then uid = pl.UserId; break end
+                        end
+                    end
+                end
+                if uid and uid ~= LocalPlayer.UserId then
+                    out[uid] = true
+                end
+            end
+        end
+    end
+    Config.CrewSelectedUserIds = out
+    -- Prune any previously tracked crewmates who are no longer selected
+    if Config.CrewFilterMode == "Seleccionados" then
+        Crew.PruneIneligibleTracking()
+    end
+end
+
+function Crew.PruneIneligibleTracking()
+    for _, known in pairs(State.Crew.KnownCrew) do
+        if type(known) == "table" then
+            for uid in pairs(known) do
+                local pl = Players:GetPlayerByUserId(uid)
+                if not pl or not Crew.IsEligibleCompanion(pl) then
+                    known[uid] = nil
+                end
+            end
+        end
+    end
+    local snap = State.Crew.PendingSnapshot
+    if snap and type(snap.members) == "table" then
+        for uid in pairs(snap.members) do
+            local pl = Players:GetPlayerByUserId(uid)
+            if not pl or not Crew.IsEligibleCompanion(pl) then
+                snap.members[uid] = nil
+            end
+        end
+        if next(snap.members) == nil then
+            State.Crew.PendingSnapshot = nil
+        end
+    end
+    State.Crew.AboardUpdatedAt = 0
+end
+
+function Crew.GetAboardPlayers(boat, includeIneligible)
     local res = {}
     if not boat or not boat.Parent then return res end
     local okP, piv = pcall(boat.GetPivot, boat)
@@ -1730,21 +2713,26 @@ function Crew.GetAboardPlayers(boat)
     local drv = Boat.GetBoatDriverInfo(boat)
 
     for _, pl in ipairs(Players:GetPlayers()) do
-        if not Crew.IsPlayerIgnored(pl) then
-            local isOn, role, seated = Crew.IsPlayerOnBoat(pl, boat, boatPivot, boatSize)
-            if isOn then
-                local hrp = pl.Character and pl.Character:FindFirstChild("HumanoidRootPart")
-                local d = (hrp and boatPivot) and (hrp.Position - boatPivot.Position).Magnitude or 0
-                local pName = (pl.DisplayName ~= "" and pl.DisplayName) or pl.Name
-                table.insert(res, {
-                    player = pl,
-                    userId = pl.UserId,
-                    name = pName,
-                    seated = seated,
-                    seatRole = role,
-                    isDriver = (drv.userId == pl.UserId),
-                    dist = d,
-                })
+        if pl ~= LocalPlayer and not Crew.IsPlayerIgnored(pl) then
+            local eligible, relation = Crew.IsEligibleCompanion(pl)
+            if eligible or includeIneligible then
+                local isOn, role, seated = Crew.IsPlayerOnBoat(pl, boat, boatPivot, boatSize)
+                if isOn then
+                    local hrp = pl.Character and pl.Character:FindFirstChild("HumanoidRootPart")
+                    local d = (hrp and boatPivot) and (hrp.Position - boatPivot.Position).Magnitude or 0
+                    local pName = (pl.DisplayName ~= "" and pl.DisplayName) or pl.Name
+                    table.insert(res, {
+                        player = pl,
+                        userId = pl.UserId,
+                        name = pName,
+                        seated = seated,
+                        seatRole = role,
+                        isDriver = (drv.userId == pl.UserId),
+                        dist = d,
+                        eligible = eligible,
+                        relation = relation,
+                    })
+                end
             end
         end
     end
@@ -1843,7 +2831,7 @@ function Crew.ShouldYieldToDriver(boat)
         local lockReq = tonumber(Config.CrewDriverLockSec) or 4
         local relWait = tonumber(Config.CrewDriverReleaseSec) or 3
         local driverPl = Players:GetPlayerByUserId(rec.lastDriverUid)
-        if driverPl and not Crew.IsPlayerIgnored(driverPl) and (rec.heldSec or 0) >= lockReq then
+        if driverPl and Crew.IsEligibleCompanion(driverPl) and (rec.heldSec or 0) >= lockReq then
             if (os.clock() - rec.vacatedAt) < relWait then
                 State.Crew.YieldingToDriver = true
                 State.Crew.YieldReason = "driver_lock"
@@ -1884,31 +2872,34 @@ function Crew.SyncKnownCrew(boat, aboardList)
     local deckConfirmSec = boatMoving and math.min(confirmSec, 0.4) or confirmSec
 
     for _, m in ipairs(aboard) do
-        aboardSet[m.userId] = m
-        local rec = known[m.userId]
-        if not rec then
-            rec = {
-                userId = m.userId,
-                name = m.name,
-                firstSeenAt = now,
-                lastOnBoatAt = now,
-                confirmed = false,
-                wasSeated = m.seated == true,
-                wasDriver = m.isDriver == true,
-                leftAt = nil,
-            }
-            known[m.userId] = rec
-        else
-            rec.name = m.name
-            rec.lastOnBoatAt = now
-            rec.leftAt = nil
-            if m.seated then rec.wasSeated = true end
-            if m.isDriver then rec.wasDriver = true end
-        end
+        if m.eligible ~= false then
+            aboardSet[m.userId] = m
+            local rec = known[m.userId]
+            if not rec then
+                rec = {
+                    userId = m.userId,
+                    name = m.name,
+                    firstSeenAt = now,
+                    lastOnBoatAt = now,
+                    confirmed = false,
+                    wasSeated = m.seated == true,
+                    wasDriver = m.isDriver == true,
+                    leftAt = nil,
+                }
+                known[m.userId] = rec
+            else
+                rec.name = m.name
+                rec.lastOnBoatAt = now
+                rec.leftAt = nil
+                if m.seated then rec.wasSeated = true end
+                if m.isDriver then rec.wasDriver = true end
+            end
 
-        if not rec.confirmed then
-            if m.seated or m.isDriver or rec.wasSeated or rec.wasDriver or (now - (rec.firstSeenAt or now)) >= deckConfirmSec then
-                rec.confirmed = true
+            if not rec.confirmed then
+                local filterImmediate = (Config.CrewFilterMode ~= "Cercania (Todos)")
+                if filterImmediate or m.seated or m.isDriver or rec.wasSeated or rec.wasDriver or (now - (rec.firstSeenAt or now)) >= deckConfirmSec then
+                    rec.confirmed = true
+                end
             end
         end
     end
@@ -1919,7 +2910,7 @@ function Crew.SyncKnownCrew(boat, aboardList)
     for uid, rec in pairs(known) do
         if not aboardSet[uid] then
             local pl = Players:GetPlayerByUserId(uid)
-            if not pl or Crew.IsPlayerIgnored(pl) then
+            if not pl or not Crew.IsEligibleCompanion(pl) then
                 known[uid] = nil
             elseif not rec.confirmed then
                 if (now - (rec.lastOnBoatAt or 0)) > 1.5 then
@@ -1968,7 +2959,7 @@ function Crew.CapturePreCombatSnapshot(boat)
     for uid, rec in pairs(known) do
         if rec.confirmed and not seen[uid] then
             local pl = Players:GetPlayerByUserId(uid)
-            if pl and not Crew.IsPlayerIgnored(pl) then
+            if pl and Crew.IsEligibleCompanion(pl) then
                 seen[uid] = true
                 snap[uid] = {
                     userId = uid,
@@ -1979,11 +2970,11 @@ function Crew.CapturePreCombatSnapshot(boat)
             end
         end
     end
-    -- Also capture anyone who held the helm just before dismounting (even if they stepped off 1s before us)
+    -- Also capture anyone eligible who held the helm just before dismounting (even if they stepped off 1s before us)
     local drvRec = State.Crew.DriverHistory[boat]
     if drvRec and drvRec.lastDriverUid and drvRec.lastDriverUid ~= LocalPlayer.UserId and not seen[drvRec.lastDriverUid] then
         local pl = Players:GetPlayerByUserId(drvRec.lastDriverUid)
-        if pl and not Crew.IsPlayerIgnored(pl) and (now - (drvRec.lastSeenAt or 0)) <= 12 then
+        if pl and Crew.IsEligibleCompanion(pl) and (now - (drvRec.lastSeenAt or 0)) <= 12 then
             snap[drvRec.lastDriverUid] = {
                 userId = drvRec.lastDriverUid,
                 name = drvRec.lastDriverName or pl.Name,
@@ -2098,10 +3089,10 @@ function Crew.EvaluateMissingCrew(boat)
 
     for uid, info in pairs(trackCandidates) do
         local pl = Players:GetPlayerByUserId(uid)
-        if not pl or Crew.IsPlayerIgnored(pl) then
+        if not pl or not Crew.IsEligibleCompanion(pl) then
             known[uid] = nil
             if snap and snap.members then snap.members[uid] = nil end
-            departedCount = departedCount + 1
+            if not pl then departedCount = departedCount + 1 end
         elseif not aboardMap[uid] then
             local leftAt = info.leftAt
             if not leftAt then
@@ -2216,6 +3207,7 @@ function Crew.Update(boat)
     State.Crew.TrackedBoat = boat
     if not boat or not boat.Parent then
         State.Crew.AboardList = {}
+        State.Crew.AboardAllList = {}
         State.Crew.AboardBoat = nil
         State.Crew.DriverName = nil
         State.Crew.DriverHeldSec = 0
@@ -2228,7 +3220,14 @@ function Crew.Update(boat)
     end
 
     local now = os.clock()
-    local aboard = Crew.GetAboardPlayers(boat)
+    local aboardAll = Crew.GetAboardPlayers(boat, true)
+    local aboard = {}
+    for _, m in ipairs(aboardAll) do
+        if m.eligible then
+            table.insert(aboard, m)
+        end
+    end
+    State.Crew.AboardAllList = aboardAll
     State.Crew.AboardList = aboard
     State.Crew.AboardBoat = boat
     State.Crew.AboardUpdatedAt = now
@@ -2238,13 +3237,15 @@ function Crew.Update(boat)
     local waiting, missing, rem = Crew.EvaluateMissingCrew(boat)
 
     local mySeated = Boat.GetAnySeatedBoat() == boat
+    local myStanding = (not mySeated) and Boat.IsStandingOnDeck(boat)
     local amDriver = Boat.GetDrivenBoat() == boat
+    local rideTag = mySeated and " [Sentado]" or (myStanding and " [De Pie]" or "")
     if waiting then
         local prefix = State.Crew.Braking and "Frenando | Esperando a" or "Esperando a"
         State.Crew.Status = string.format("%s %s (%ds)", prefix, table.concat(missing, ", "), math.ceil(rem))
     elseif yield then
         if yReason == "driving_now" then
-            State.Crew.Status = string.format("Conduce %s (%.0fs)%s", tostring(yName), ySec, mySeated and " [Pasajero]" or "")
+            State.Crew.Status = string.format("Conduce %s (%.0fs)%s", tostring(yName), ySec, rideTag)
         else
             State.Crew.Status = string.format("Cedido a %s (%.0fs)", tostring(yName), ySec)
         end
@@ -2253,7 +3254,10 @@ function Crew.Update(boat)
             and string.format("Conduces tu (+%d)", #aboard)
             or "Conduces tu (Solo)"
     elseif mySeated then
-        State.Crew.Status = "Abordo (Pasajero)"
+        local _, _, myRole = Boat.GetConfirmedSeatPart()
+        State.Crew.Status = "Abordo (" .. tostring(myRole or "Pasajero") .. ")"
+    elseif myStanding then
+        State.Crew.Status = "Abordo (De Pie en Cubierta)"
     else
         State.Crew.Status = (#aboard > 0)
             and string.format("Tripulacion: %d", #aboard)
@@ -2263,10 +3267,21 @@ end
 
 function Crew.FormatStatusCard()
     local boat = State.Crew.TrackedBoat or Boat.GetActiveTargetBoat()
+    local fMode = tostring(Config.CrewFilterMode or "Cercania (Todos)")
+    if fMode == "Seleccionados" then
+        local selCount = 0
+        for _, v in pairs(Config.CrewSelectedUserIds or {}) do
+            if v == true then selCount = selCount + 1 end
+        end
+        fMode = string.format("Seleccionados (%d)", selCount)
+    elseif fMode == "Solo Marines" and (LocalPlayer.Team and LocalPlayer.Team.Name ~= "Marines") then
+        fMode = "Solo Marines (Eres Pirata!)"
+    end
     if not boat or not boat.Parent then
-        return string.format("Modo: %s\nBarco: Ninguno\nEstado: Sin barco activo", tostring(Config.BoatTargetMode))
+        return string.format("Modo: %s | Aliado: %s\nBarco: Ninguno\nEstado: Sin barco activo", tostring(Config.BoatTargetMode), fMode)
     end
     local owner = Boat.ResolveBoatOwner(boat)
+    local struct = Boat.ScanBoatStructure(boat, false)
     local disp = Boat.GetBoatDisplayName(boat)
     local names = {}
     for _, m in ipairs(State.Crew.AboardList or {}) do
@@ -2282,24 +3297,34 @@ function Crew.FormatStatusCard()
     end
     local crewLine = (#names > 0) and table.concat(names, ", ") or "Ninguno"
     local modeLine = Config.BoatTargetMode == "Seleccionado"
-        and ("Seleccionado: " .. disp)
+        and ("Sel: " .. disp)
         or tostring(Config.BoatTargetMode)
-    local lockInfo = Config.CrewRespectDriver
-        and (Config.CrewAllowTakeover and "Tomar: ON" or string.format("Lock: %ds/%ds", tonumber(Config.CrewDriverLockSec) or 4, tonumber(Config.CrewDriverReleaseSec) or 3))
-        or "Respetar: OFF"
+    local seatSummary = struct
+        and string.format("%s | H:%d P:%d C:%d D:%d", struct.sizeTier, #struct.helms, #struct.passengers, #struct.gunners, #struct.deckSpots)
+        or "?"
+    local lastSeat = State.LastSeatResult
+    local seatDiag = (lastSeat and lastSeat.boat == boat)
+        and string.format("%s:%s", lastSeat.ok and "OK" or "ERR", tostring(lastSeat.reason))
+        or "-"
     return string.format(
-        "%s | Dueno: %s\nEstado: %s\nAbordo: %s (Confirm: %d) | %s",
+        "%s | Dueno: %s\nCasco: %s | Ult: %s\nAliado: %s\nEstado: %s\nAbordo: %s (Confirm: %d)",
         modeLine,
         tostring(owner.ownerName or "Libre"),
+        seatSummary,
+        seatDiag,
+        fMode,
         tostring(State.Crew.Status),
         crewLine,
-        knownCount,
-        lockInfo
+        knownCount
     )
 end
 
 function Boat.GetHelm(model)
     if not model then return nil end
+    local struct = Boat.ScanBoatStructure(model, false)
+    if struct and struct.helms and struct.helms[1] and struct.helms[1].part and struct.helms[1].part.Parent then
+        return struct.helms[1].part
+    end
     local bu = Boat.GetBoatUtil()
     if bu and type(bu.getHelm) == "function" then
         local ok, helm = pcall(bu.getHelm, model)
@@ -2309,149 +3334,57 @@ function Boat.GetHelm(model)
 end
 
 function Boat.SitOnHelm(model)
-    if not model or not model.Parent then return false end
-    if Boat.GetDrivenBoat() == model then return true end
-    local char, hrp, hum = Util.GetCharacter()
-    if not char or not hrp or not hum then return false end
-
-    local helm = Boat.GetHelm(model)
-    if not helm or not helm:IsA("BasePart") then return false end
-
-    local ssu = Boat.GetServerSeatUtil()
-    local isServerSeat = false
-    if ssu and type(ssu.isSeatPart) == "function" then
-        local ok, res = pcall(ssu.isSeatPart, helm)
-        isServerSeat = ok and res == true
+    if not model or not model.Parent then return false, "no_boat" end
+    if Boat.GetDrivenBoat() == model then return true, "already_driving" end
+    local struct = Boat.ScanBoatStructure(model, false)
+    if not struct or #struct.helms == 0 then
+        struct = Boat.ScanBoatStructure(model, true)
     end
-
-    if isServerSeat then
-        -- Abort immediately if another player already sits at the helm
-        if ssu and type(ssu.getOccupantUserId) == "function" then
-            local okOcc, occId = pcall(ssu.getOccupantUserId, helm)
-            if okOcc and occId ~= nil and occId ~= LocalPlayer.UserId then
-                return false
-            end
-        end
-        -- Respect server-reported cooldown instead of spamming sit requests
-        local cdUntil = State.SeatCooldownUntil[helm] or 0
-        if os.clock() < cdUntil then
-            return false
-        end
-        Boat.EnsureSeatWatcher()
-    end
-
-    local function computeLiveSitCF()
-        local cf = helm.CFrame * CFrame.new(0, 3.2, 0)
-        if ssu and isServerSeat and type(ssu.getSitCFrame) == "function" then
-            local ok, scf = pcall(ssu.getSitCFrame, helm, char)
-            if ok and typeof(scf) == "CFrame" then
-                cf = scf
-            end
-        end
-        return cf
-    end
-
-    local function snapToHelm(cf)
-        Util.CancelMovement()
-        Boat.StripBodyMovers(hrp)
-        pcall(function()
-            hrp.CFrame = cf
-            hrp.AssemblyLinearVelocity = Vector3.zero
-            hrp.AssemblyAngularVelocity = Vector3.zero
-        end)
-    end
-
-    -- Always strip movers BEFORE boarding ServerSeat (or legacy VehicleSeat)
-    Util.CancelMovement()
-    Boat.StripBodyMovers(hrp)
-
-    if not isServerSeat then
-        local targetCF = computeLiveSitCF()
-        if (hrp.Position - helm.Position).Magnitude > 14 then
-            Util.SafeMoveTo(targetCF)
-            task.wait(0.2)
-            Boat.StripBodyMovers(hrp)
-        else
-            snapToHelm(targetCF)
-        end
-        if helm:IsA("VehicleSeat") or helm:IsA("Seat") then
-            pcall(function() helm:Sit(hum) end)
-            task.wait(0.2)
-            return hum.SeatPart == helm
-        end
-        return false
-    end
-
-    local seatEv = Util.GetRemoteEvent("ServerSeat")
-    if not seatEv then return false end
-
-    for attempt = 1, 3 do
-        if not Util.IsAlive() or not model.Parent or not helm.Parent then
-            return false
-        end
-        char, hrp, hum = Util.GetCharacter()
-        if not char or not hrp or not hum then
-            return false
-        end
-
-        local targetCF = computeLiveSitCF()
-        if (hrp.Position - helm.Position).Magnitude > 16 then
-            Util.SafeMoveTo(targetCF)
-            if not Util.IsAlive() or not helm.Parent then return false end
-            -- Re-snap onto live wave-shifted helm CFrame after travel so server doesn't reject TooFar
-            snapToHelm(computeLiveSitCF())
-        else
-            snapToHelm(targetCF)
-        end
-
-        local sentAt = os.clock()
-        pcall(function() seatEv:FireServer("Sit", helm) end)
-
-        -- Poll fast for approval (usually 0.06-0.12s) or immediate server rejection
-        local waitDeadline = sentAt + 0.30
-        local retryImmediate = false
-        while Util.IsAlive() and os.clock() < waitDeadline do
-            if Boat.GetDrivenBoat() == model then
-                return true
-            end
-            local rej = State.SeatReject
-            if rej and rej.at >= sentAt and (rej.seat == nil or rej.seat == helm) then
-                local lr = string.lower(rej.reason or "")
-                if string.find(lr, "toofar", 1, true) then
-                    retryImmediate = true
+    if struct and #struct.helms > 0 then
+        local lastWhy = "no_helm"
+        for _, helmEntry in ipairs(struct.helms) do
+            if not helmEntry.disabled then
+                local ok, why = Boat.AttemptSitOnEntry(model, helmEntry, true)
+                if ok then return true, why end
+                lastWhy = why or lastWhy
+                if why == "occupied" or why == "cooldown" or why == "sit_blocked" or why == "seated_disabled" then
                     break
-                elseif string.find(lr, "cooldown", 1, true) then
-                    State.SeatCooldownUntil[helm] = math.max(State.SeatCooldownUntil[helm] or 0, os.clock() + 1.1)
-                    return false
-                elseif string.find(lr, "occupied", 1, true)
-                    or string.find(lr, "disabled", 1, true)
-                    or string.find(lr, "blocked", 1, true) then
-                    return false
                 end
-                break
             end
-            task.wait(0.035)
         end
-
-        if Boat.GetDrivenBoat() == model then
-            return true
-        end
-        if not retryImmediate and attempt >= 2 then
-            break
-        end
+        return false, lastWhy
     end
-    return Boat.GetDrivenBoat() == model
+    -- Ultra-fallback if boat had no tagged helm part yet
+    local fallbackHelm = Boat.GetHelm(model)
+    if not fallbackHelm or not fallbackHelm:IsA("BasePart") then return false, "no_helm" end
+    local ssu = Boat.GetServerSeatUtil()
+    local isSrv = false
+    if ssu and type(ssu.isSeatPart) == "function" then
+        local okS, res = pcall(ssu.isSeatPart, fallbackHelm)
+        isSrv = okS and res == true
+    end
+    return Boat.AttemptSitOnEntry(model, {
+        part = fallbackHelm,
+        role = "Helm",
+        kind = "Vehicle",
+        isServerSeat = isSrv,
+        isLegacy = fallbackHelm:IsA("VehicleSeat") or fallbackHelm:IsA("Seat"),
+        disabled = false,
+        occupied = false,
+    }, true)
 end
 
 function Boat.Dismount()
     local char, _, hum = Util.GetCharacter()
     if not char or not hum then return end
+    local curSeat, isSrv = Boat.GetConfirmedSeatPart(char)
     local ssu = Boat.GetServerSeatUtil()
-    if ssu and type(ssu.isServerSeated) == "function" then
-        local ok, seated = pcall(ssu.isServerSeated, char)
-        if ok and seated then
-            local seatEv = Util.GetRemoteEvent("ServerSeat")
-            if seatEv then pcall(function() seatEv:FireServer("Stand", nil) end) end
+    if isSrv or (ssu and type(ssu.isServerSeated) == "function" and ssu.isServerSeated(char)) then
+        local seatEv = Util.GetRemoteEvent("ServerSeat")
+        if seatEv then pcall(function() seatEv:FireServer("Stand", nil) end) end
+        if curSeat then
+            local cd = (ssu and tonumber(ssu.RESIT_COOLDOWN)) or 3.0
+            State.SeatCooldownUntil[curSeat] = math.max(State.SeatCooldownUntil[curSeat] or 0, os.clock() + cd)
         end
     end
     pcall(function() hum.Sit = false end)
@@ -10662,8 +11595,13 @@ task.spawn(function()
                 if targetBoat then
                     if Crew.ShouldYieldToDriver(targetBoat) then
                         yieldingToCompanion = true
-                        if Config.AutoSitPassengerWhenDriven and Boat.GetAnySeatedBoat() ~= targetBoat then
-                            Boat.SitOnPassengerSeat(targetBoat)
+                        if Config.AutoSitPassengerWhenDriven then
+                            local needStand = (Config.PassengerRideMode == "De Pie (Barcos Grandes)") and Boat.IsLargeBoat(targetBoat)
+                            local alreadyOk = needStand and Boat.IsStandingOnDeck(targetBoat)
+                                or (not needStand and (Boat.GetAnySeatedBoat() == targetBoat or Boat.IsStandingOnDeck(targetBoat)))
+                            if not alreadyOk then
+                                Boat.BoardAsCompanion(targetBoat)
+                            end
                         end
                     else
                         Boat.SitOnHelm(targetBoat)
@@ -10813,8 +11751,13 @@ task.spawn(function()
                     if returnBoat then
                         Crew.Update(returnBoat)
                         if Crew.ShouldYieldToDriver(returnBoat) then
-                            if Config.AutoSitPassengerWhenDriven and Boat.GetAnySeatedBoat() ~= returnBoat then
-                                Boat.SitOnPassengerSeat(returnBoat)
+                            if Config.AutoSitPassengerWhenDriven then
+                                local needStand = (Config.PassengerRideMode == "De Pie (Barcos Grandes)") and Boat.IsLargeBoat(returnBoat)
+                                local alreadyOk = needStand and Boat.IsStandingOnDeck(returnBoat)
+                                    or (not needStand and (Boat.GetAnySeatedBoat() == returnBoat or Boat.IsStandingOnDeck(returnBoat)))
+                                if not alreadyOk then
+                                    Boat.BoardAsCompanion(returnBoat)
+                                end
                             end
                         else
                             Boat.SitOnHelm(returnBoat)
@@ -10976,6 +11919,14 @@ task.spawn(function()
                     if sig ~= State.LastMapBoatsDropdownSig then
                         State.LastMapBoatsDropdownSig = sig
                         pcall(UI.MapBoatsDropdown.SetValues, UI.MapBoatsDropdown, optsList)
+                    end
+                end
+                if UI.CrewPlayersDropdown and type(UI.CrewPlayersDropdown.SetValues) == "function" then
+                    local pOpts = Crew.BuildPlayerOptions()
+                    local pSig = table.concat(pOpts, "\n")
+                    if pSig ~= State.Crew.LastPlayerListSig then
+                        State.Crew.LastPlayerListSig = pSig
+                        pcall(UI.CrewPlayersDropdown.SetValues, UI.CrewPlayersDropdown, pOpts)
                     end
                 end
             end
@@ -11496,11 +12447,94 @@ local function BuildUI()
         Callback = function()
             local b = Boat.GetSelectedBoatModel() or Boat.FindOwnBoat()
             if b then
-                local ok = Boat.SitOnPassengerSeat(b)
-                Util.Notify("Tripulacion", ok and ("Pasajero en " .. Boat.GetBoatDisplayName(b)) or "Sin asiento libre de pasajero.", 3)
+                local ok, why = Boat.BoardAsCompanion(b)
+                local disp = Boat.GetBoatDisplayName(b)
+                Util.Notify("Tripulacion", ok and ("Abordo en " .. disp .. " (" .. tostring(why) .. ")") or ("No se pudo abordar: " .. tostring(why)), 3)
             else
                 Util.Notify("Tripulacion", "No hay barco seleccionado/cercano.", 3)
             end
+        end,
+    })
+    SecCrew:AddButton({
+        Name = "De Pie en Cubierta",
+        Callback = function()
+            local b = Boat.GetSelectedBoatModel() or Boat.GetActiveTargetBoat()
+            if not b then
+                Util.Notify("Tripulacion", "Sin barco activo.", 3)
+                return
+            end
+            local isLarge, struct = Boat.IsLargeBoat(b)
+            if not isLarge then
+                Util.Notify("Tripulacion", string.format("%s es %s; de pie solo aplica en barcos grandes.", Boat.GetBoatDisplayName(b), struct and struct.sizeTier or "pequeno"), 4)
+                return
+            end
+            local ok, why = Boat.StandOnDeck(b)
+            Util.Notify("Tripulacion", ok and ("De pie confirmado en " .. Boat.GetBoatDisplayName(b)) or ("No se pudo confirmar cubierta: " .. tostring(why)), 3)
+        end,
+    })
+    SecCrew:AddDropdown({
+        Name = "Modo Abordaje",
+        Options = PASSENGER_RIDE_MODES,
+        Default = Config.PassengerRideMode,
+        Callback = function(v)
+            Config.PassengerRideMode = v
+            Crew.Update(Boat.GetActiveTargetBoat())
+            if UI.ParaCrew then Util.SetPara(UI.ParaCrew, "Tripulacion y Barcos", Crew.FormatStatusCard()) end
+        end,
+    })
+    SecCrew:AddButton({
+        Name = "Escanear Asientos Barco",
+        Callback = function()
+            local b = Boat.GetSelectedBoatModel() or Boat.GetActiveTargetBoat()
+            if not b then
+                Util.Notify("Escaner Barco", "Sin barco activo para escanear.", 3)
+                return
+            end
+            local st = Boat.ScanBoatStructure(b, true)
+            if st then
+                Util.Notify("Escaner Barco", st.summaryText, 6)
+            else
+                Util.Notify("Escaner Barco", "No se pudo escanear el modelo.", 3)
+            end
+            Crew.Update(b)
+            if UI.ParaCrew then Util.SetPara(UI.ParaCrew, "Tripulacion y Barcos", Crew.FormatStatusCard()) end
+        end,
+    })
+    SecCrew:AddDropdown({
+        Name = "Modo Aliado",
+        Options = CREW_FILTER_MODES,
+        Default = Config.CrewFilterMode,
+        Callback = function(v)
+            Config.CrewFilterMode = v
+            Crew.PruneIneligibleTracking()
+            Crew.Update(Boat.GetActiveTargetBoat())
+            if UI.ParaCrew then Util.SetPara(UI.ParaCrew, "Tripulacion y Barcos", Crew.FormatStatusCard()) end
+            Util.Notify("Modo Aliado", tostring(v), 2)
+        end,
+    })
+    local initPlayerOpts = Crew.BuildPlayerOptions()
+    State.Crew.LastPlayerListSig = table.concat(initPlayerOpts, "\n")
+    UI.CrewPlayersDropdown = SecCrew:AddDropdown({
+        Name = "Jugadores Companeros",
+        Multi = true,
+        Options = initPlayerOpts,
+        Default = {},
+        Callback = function(selMap)
+            Crew.ApplySelectedPlayerLabels(selMap)
+            Crew.Update(Boat.GetActiveTargetBoat())
+            if UI.ParaCrew then Util.SetPara(UI.ParaCrew, "Tripulacion y Barcos", Crew.FormatStatusCard()) end
+        end,
+    })
+    SecCrew:AddButton({
+        Name = "Actualizar Jugadores",
+        Callback = function()
+            local pOpts = Crew.BuildPlayerOptions()
+            State.Crew.LastPlayerListSig = table.concat(pOpts, "\n")
+            if UI.CrewPlayersDropdown and type(UI.CrewPlayersDropdown.SetValues) == "function" then
+                pcall(UI.CrewPlayersDropdown.SetValues, UI.CrewPlayersDropdown, pOpts)
+            end
+            local realCount = (#pOpts == 1 and pOpts[1] == "Sin otros jugadores") and 0 or #pOpts
+            Util.Notify("Jugadores", string.format("%d jugador(es) detectados en el servidor.", realCount), 2)
         end,
     })
     SecCrew:AddToggle({
@@ -11561,8 +12595,8 @@ local function BuildUI()
                 if drv.isOther then
                     Util.Notify("Tripulacion", tostring(drv.name) .. " aun esta en el timon.", 3)
                 else
-                    local ok = Boat.SitOnHelm(b)
-                    Util.Notify("Tripulacion", ok and "Tomaste el timon." or "No se pudo abordar el timon.", 3)
+                local ok, why = Boat.SitOnHelm(b)
+                Util.Notify("Tripulacion", ok and ("Tomaste el timon (" .. tostring(why) .. ").") or ("No se pudo abordar el timon: " .. tostring(why)), 3)
                 end
             else
                 Util.Notify("Tripulacion", "Sin barco activo.", 2)
