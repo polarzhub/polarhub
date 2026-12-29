@@ -171,6 +171,11 @@ local RAID_BOSS_SET = {
     ["dapper jack"] = true,
 }
 
+local RAID_BOSS_NORM = {}
+for k in pairs(RAID_BOSS_SET) do
+    RAID_BOSS_NORM[string.lower((string.gsub(k, "[^%w]", "")))] = true
+end
+
 local BOAT_DISPLAY_FALLBACK = {
     Dinghy = "Dinghy",
     HarborDinghy = "Dinghy",
@@ -257,14 +262,22 @@ local State = {
     DynamicTargets = {},         -- Lookup [key] -> target con .inst / .hrp para lectura suave cada frame
     DrawingSlots = {},           -- Pool Drawing por indice
     TracerLines = {},            -- Pool Line por indice
-    HighlightMap = {},           -- [Instance] = Highlight en gethui()
+    HighlightMap = {},           -- [Instance] = Highlight en CurrentCamera
     HighlightFolder = nil,
-    FallbackBillboards = {},     -- [Instance] = BillboardGui en gethui() si no existe Drawing
+    FallbackBillboards = {},     -- [targetKey] = BillboardGui en gethui()
+    AnchorParts = {},            -- [targetKey] = Part invisible anclada en CurrentCamera para BillboardGui sin BasePart en Workspace
+    AnchorFolder = nil,
 
     CachedIslands = {},
     LastIslandScan = 0,
     Nearest3Islands = {},
     Nearest6Islands = {},
+
+    BossSpawnCache = {},         -- [normName] = { name, norm, pos, part }
+    LastBossSpawnScan = 0,
+    WasAliveBosses = {},         -- [normName] = { name, pos, cd, isRaid, lastSeenAt }
+    TrackedBossTimers = {},      -- [normName] = { name, expiresAt, cd, pos, isRaid }
+    BossTrackerInited = false,
 
     CachedRSNPCs = {},
     LastRSNPCScan = 0,
@@ -781,12 +794,29 @@ local function ResolveBoatInfo(boat)
     }
 end
 
+local function StripRichTextTags(str)
+    if type(str) ~= "string" then return "" end
+    local s = string.gsub(str, "<[^>]->", "")
+    s = string.gsub(s, "^%s+", "")
+    s = string.gsub(s, "%s+$", "")
+    return s
+end
+
+local function NormalizeBossKey(rawName)
+    if type(rawName) ~= "string" then return "" end
+    local s = StripRichTextTags(rawName)
+    s = string.gsub(s, "%s*%[.-%]", "")
+    s = string.gsub(s, "[^%w]", "")
+    return string.lower(s)
+end
+
 local function IsRaidBossModel(mob)
     if not mob then return false end
     if mob:GetAttribute("RaidBoss") == true then return true end
     if mob.Parent == Workspace:FindFirstChild("SeaBeasts") then return true end
     local low = string.lower(mob.Name)
-    if RAID_BOSS_SET[low] then return true end
+    local norm = NormalizeBossKey(mob.Name)
+    if RAID_BOSS_SET[low] or RAID_BOSS_NORM[norm] then return true end
     if string.find(low, "rip_indra", 1, true)
         or string.find(low, "leviathan", 1, true)
         or string.find(low, "terrorshark", 1, true)
@@ -798,12 +828,110 @@ local function IsRaidBossModel(mob)
     return false
 end
 
+local function FormatSecondsMMSS(secs)
+    local s = math.max(0, math.floor(tonumber(secs) or 0))
+    local h = math.floor(s / 3600)
+    local m = math.floor((s % 3600) / 60)
+    local rem = s % 60
+    if h > 0 then
+        return string.format("%d:%02d:%02d", h, m, rem)
+    end
+    return string.format("%02d:%02d", m, rem)
+end
+
+local function ParseTimerTextSeconds(txt)
+    local clean = StripRichTextTags(tostring(txt or ""))
+    local h, m, s = string.match(clean, "(%d+):(%d+):(%d+)")
+    if h then
+        return tonumber(h) * 3600 + tonumber(m) * 60 + tonumber(s)
+    end
+    local m2, s2 = string.match(clean, "(%d+):(%d+)")
+    if m2 then
+        return tonumber(m2) * 60 + tonumber(s2)
+    end
+    local low = string.lower(clean)
+    if string.find(low, "almost", 1, true) or string.find(low, "any second", 1, true) then
+        return 8
+    end
+    return nil
+end
+
+local function FindRegisteredBossMeta(rawName)
+    local norm = NormalizeBossKey(rawName)
+    if Polar and Polar.BossSystem and type(Polar.BossSystem.FindBossData) == "function" then
+        local ok, bd = pcall(Polar.BossSystem.FindBossData, rawName)
+        if ok and type(bd) == "table" then
+            return bd, NormalizeBossKey(bd.name)
+        end
+    end
+    if Polar and Polar.Data and type(Polar.Data.Bosses) == "table" then
+        for _, bd in ipairs(Polar.Data.Bosses) do
+            if NormalizeBossKey(bd.name) == norm then
+                return bd, norm
+            end
+        end
+    end
+    return nil, norm
+end
+
+local function RefreshBossSpawnCache(force)
+    local now = os.clock()
+    if not force and next(State.BossSpawnCache) ~= nil and (now - (State.LastBossSpawnScan or 0)) < 10 then
+        return State.BossSpawnCache
+    end
+    State.LastBossSpawnScan = now
+    local wo = Workspace:FindFirstChild("_WorldOrigin")
+    local es = wo and wo:FindFirstChild("EnemySpawns")
+    if not es then
+        return State.BossSpawnCache
+    end
+    local map = {}
+    for _, sp in ipairs(es:GetChildren()) do
+        local nLow = string.lower(sp.Name)
+        local norm = NormalizeBossKey(sp.Name)
+        local hasBossTag = string.find(nLow, "[boss]", 1, true) ~= nil
+        local regMeta = (Polar and Polar.Data and Polar.Data.Bosses) and select(1, FindRegisteredBossMeta(sp.Name)) or nil
+        if hasBossTag or regMeta or RAID_BOSS_NORM[norm] then
+            local pos = nil
+            if sp:IsA("BasePart") then
+                pos = sp.Position
+            elseif sp:IsA("Model") then
+                local okP, piv = pcall(sp.GetPivot, sp)
+                if okP and typeof(piv) == "CFrame" then
+                    pos = piv.Position
+                end
+            end
+            if pos and pos.Magnitude > 5 and norm ~= "" then
+                map[norm] = {
+                    name = (regMeta and regMeta.name) or StripRichTextTags(string.gsub(sp.Name, "%s*%[.-%]", "")),
+                    norm = norm,
+                    pos = pos,
+                    part = sp:IsA("BasePart") and sp or nil,
+                }
+            end
+        end
+    end
+    if next(map) ~= nil then
+        State.BossSpawnCache = map
+    end
+    return State.BossSpawnCache
+end
+
 local function IsNormalBossModel(mob)
     if not mob or IsRaidBossModel(mob) then return false end
     if mob:GetAttribute("IsBoss") == true then return true end
+    local norm = NormalizeBossKey(mob.Name)
+    if RAID_BOSS_NORM[norm] then return false end
     if Polar and Polar.BossSystem and type(Polar.BossSystem.FindBossData) == "function" then
         local ok, bd = pcall(Polar.BossSystem.FindBossData, mob.Name)
         if ok and bd then return true end
+    end
+    if Polar and Polar.Data and type(Polar.Data.Bosses) == "table" then
+        for _, bd in ipairs(Polar.Data.Bosses) do
+            if NormalizeBossKey(bd.name) == norm then
+                return true
+            end
+        end
     end
     return false
 end
@@ -930,8 +1058,94 @@ local function CollectAllTargets()
         end
     end
 
-    -- 2. BOSSES SPAWN + RAID BOSSES (Enemies + Characters + SeaBeasts + Respawn Markers)
+    -- 2. BOSSES SPAWN + RAID BOSSES (Enemies + Characters + SeaBeasts + ReplicatedStorage Streaming + Respawn Markers + Polar.Data.Bosses)
     local seenBossModels = {}
+    local aliveBossByNorm = {}
+    local seenMarkerByNorm = {}
+    local nowClock = os.clock()
+
+    if (Config.Bosses or Config.RaidBosses) and not State.BossTrackerInited then
+        if Polar and Polar.BossSystem and type(Polar.BossSystem.InitTracker) == "function" then
+            pcall(Polar.BossSystem.InitTracker)
+        end
+        State.BossTrackerInited = true
+    end
+
+    local function registerLiveBoss(mob, keyPrefix, inWorkspace, hpRatio, hum, pos, part)
+        local d = distOf(pos)
+        local isRaid = IsRaidBossModel(mob) or (mob.Parent and mob.Parent.Name == "SeaBeasts")
+        local norm = NormalizeBossKey(mob.Name)
+        local meta = select(1, FindRegisteredBossMeta(mob.Name))
+        local cleanName = (meta and meta.name) or mob.Name
+
+        if isRaid then
+            if mob:FindFirstChild("SegmentOf") then return end
+            aliveBossByNorm[norm] = true
+            State.TrackedBossTimers[norm] = nil
+            State.WasAliveBosses[norm] = {
+                name = cleanName,
+                pos = pos,
+                cd = (meta and meta.cd) or 600,
+                isRaid = true,
+                lastSeenAt = nowClock,
+            }
+            if Config.RaidBosses then
+                stats.raidBosses = stats.raidBosses + 1
+                local sub = string.format("HP %d%%%s", math.floor(hpRatio * 100 + 0.5), inWorkspace and "" or " | Fuera de Stream")
+                addTarget({
+                    key = keyPrefix .. mob:GetFullName(),
+                    category = "RaidBosses",
+                    inst = inWorkspace and mob or nil,
+                    part = part,
+                    hum = hum,
+                    pos = pos,
+                    dist = d,
+                    prio = 1,
+                    dynamic = true,
+                    showBox = inWorkspace and Config.ShowBoxes2D,
+                    showHP = inWorkspace and Config.ShowHealthBars,
+                    hpRatio = hpRatio,
+                    tracer = Config.ShowTracers,
+                    color = COLORS.RaidBoss,
+                    label = string.format("[RAID BOSS] %s (%s)", cleanName, FormatDistanceMeters(d)),
+                    subLabel = sub,
+                })
+            end
+        elseif IsNormalBossModel(mob) then
+            aliveBossByNorm[norm] = true
+            State.TrackedBossTimers[norm] = nil
+            State.WasAliveBosses[norm] = {
+                name = cleanName,
+                pos = pos,
+                cd = (meta and meta.cd) or 300,
+                isRaid = false,
+                lastSeenAt = nowClock,
+            }
+            if Config.Bosses then
+                stats.bosses = stats.bosses + 1
+                local sub = string.format("HP %d%%%s", math.floor(hpRatio * 100 + 0.5), inWorkspace and "" or " | Fuera de Stream")
+                addTarget({
+                    key = keyPrefix .. mob:GetFullName(),
+                    category = "Bosses",
+                    inst = inWorkspace and mob or nil,
+                    part = part,
+                    hum = hum,
+                    pos = pos,
+                    dist = d,
+                    prio = 1,
+                    dynamic = true,
+                    showBox = inWorkspace and Config.ShowBoxes2D,
+                    showHP = inWorkspace and Config.ShowHealthBars,
+                    hpRatio = hpRatio,
+                    tracer = Config.ShowTracers,
+                    color = COLORS.Boss,
+                    label = string.format("[BOSS VIVO] %s (%s)", cleanName, FormatDistanceMeters(d)),
+                    subLabel = sub,
+                })
+            end
+        end
+    end
+
     if Config.Bosses or Config.RaidBosses or Config.Mobs then
         local enemies = Workspace:FindFirstChild("Enemies")
         if enemies then
@@ -940,59 +1154,15 @@ local function CollectAllTargets()
                     local hum = mob:FindFirstChildOfClass("Humanoid")
                     local pos, part = GetEntityPosAndPart(mob)
                     if pos and part and hum and hum.Health > 0 then
-                        local d = distOf(pos)
-                        if d <= maxDist then
-                            local isRaid = IsRaidBossModel(mob)
-                            local isBoss = (not isRaid) and IsNormalBossModel(mob)
-                            if isRaid then
-                                seenBossModels[mob] = true
-                                if Config.RaidBosses and not mob:FindFirstChild("SegmentOf") then
-                                    local hpRatio = (hum.MaxHealth > 0) and math.clamp(hum.Health / hum.MaxHealth, 0, 1) or 1
-                                    stats.raidBosses = stats.raidBosses + 1
-                                    addTarget({
-                                        key = "raid:" .. mob:GetFullName(),
-                                        category = "RaidBosses",
-                                        inst = mob,
-                                        part = part,
-                                        hum = hum,
-                                        pos = pos,
-                                        dist = d,
-                                        prio = 1,
-                                        dynamic = true,
-                                        showBox = Config.ShowBoxes2D,
-                                        showHP = Config.ShowHealthBars,
-                                        hpRatio = hpRatio,
-                                        tracer = Config.ShowTracers,
-                                        color = COLORS.RaidBoss,
-                                        label = string.format("[RAID BOSS] %s (%s)", mob.Name, FormatDistanceMeters(d)),
-                                        subLabel = string.format("HP %d%%", math.floor(hpRatio * 100 + 0.5)),
-                                    })
-                                end
-                            elseif isBoss then
-                                seenBossModels[mob] = true
-                                if Config.Bosses then
-                                    local hpRatio = (hum.MaxHealth > 0) and math.clamp(hum.Health / hum.MaxHealth, 0, 1) or 1
-                                    stats.bosses = stats.bosses + 1
-                                    addTarget({
-                                        key = "boss:" .. mob:GetFullName(),
-                                        category = "Bosses",
-                                        inst = mob,
-                                        part = part,
-                                        hum = hum,
-                                        pos = pos,
-                                        dist = d,
-                                        prio = 1,
-                                        dynamic = true,
-                                        showBox = Config.ShowBoxes2D,
-                                        showHP = Config.ShowHealthBars,
-                                        hpRatio = hpRatio,
-                                        tracer = Config.ShowTracers,
-                                        color = COLORS.Boss,
-                                        label = string.format("[BOSS] %s (%s)", mob.Name, FormatDistanceMeters(d)),
-                                        subLabel = string.format("HP %d%%", math.floor(hpRatio * 100 + 0.5)),
-                                    })
-                                end
-                            elseif Config.Mobs then
+                        local isRaid = IsRaidBossModel(mob)
+                        local isBoss = (not isRaid) and IsNormalBossModel(mob)
+                        if isRaid or isBoss then
+                            seenBossModels[mob] = true
+                            local hpRatio = (hum.MaxHealth > 0) and math.clamp(hum.Health / hum.MaxHealth, 0, 1) or 1
+                            registerLiveBoss(mob, "boss_ws:", true, hpRatio, hum, pos, part)
+                        elseif Config.Mobs then
+                            local d = distOf(pos)
+                            if d <= maxDist then
                                 local okTag, isGiftMob = pcall(CollectionService.HasTag, CollectionService, mob, "ChristmasGiftMob")
                                 if not (okTag and isGiftMob) then
                                     local isl, islDist = FindClosestIsland(pos, 2600)
@@ -1028,69 +1198,37 @@ local function CollectAllTargets()
         end
     end
 
-    -- Bosses o SeaBeasts adicionales en Workspace.Characters / Workspace.SeaBeasts
+    -- Bosses o SeaBeasts adicionales en Workspace.Characters, Workspace.SeaBeasts y ReplicatedStorage (NPCStreaming los estaciona ahi lejos)
     if Config.Bosses or Config.RaidBosses then
-        local extraContainers = { Workspace:FindFirstChild("Characters"), Workspace:FindFirstChild("SeaBeasts") }
-        for _, folder in ipairs(extraContainers) do
+        local extraContainers = {
+            { folder = Workspace:FindFirstChild("Characters"), inWs = true },
+            { folder = Workspace:FindFirstChild("SeaBeasts"),  inWs = true },
+            { folder = ReplicatedStorage,                      inWs = false },
+        }
+        for _, bucket in ipairs(extraContainers) do
+            local folder = bucket.folder
             if folder then
                 for _, mob in ipairs(folder:GetChildren()) do
                     if mob:IsA("Model") and not seenBossModels[mob] and not Players:GetPlayerFromCharacter(mob) then
-                        local hum = mob:FindFirstChildOfClass("Humanoid") or mob:FindFirstChild("Humanoid")
-                        local alive = false
-                        local hpRatio = 1
-                        if hum and hum:IsA("Humanoid") and hum.Health > 0 then
-                            alive = true
-                            hpRatio = hum.MaxHealth > 0 and math.clamp(hum.Health / hum.MaxHealth, 0, 1) or 1
-                        elseif folder.Name == "SeaBeasts" then
-                            alive = true
-                        end
-                        if alive then
-                            local pos, part = GetEntityPosAndPart(mob)
-                            if pos and part then
-                                local d = distOf(pos)
-                                if d <= maxDist then
-                                    local isRaid = IsRaidBossModel(mob) or (folder.Name == "SeaBeasts")
-                                    if isRaid and Config.RaidBosses and not mob:FindFirstChild("SegmentOf") then
-                                        stats.raidBosses = stats.raidBosses + 1
-                                        addTarget({
-                                            key = "raid2:" .. mob:GetFullName(),
-                                            category = "RaidBosses",
-                                            inst = mob,
-                                            part = part,
-                                            hum = hum,
-                                            pos = pos,
-                                            dist = d,
-                                            prio = 1,
-                                            dynamic = true,
-                                            showBox = Config.ShowBoxes2D,
-                                            showHP = Config.ShowHealthBars,
-                                            hpRatio = hpRatio,
-                                            tracer = Config.ShowTracers,
-                                            color = COLORS.RaidBoss,
-                                            label = string.format("[RAID BOSS] %s (%s)", mob.Name, FormatDistanceMeters(d)),
-                                            subLabel = string.format("HP %d%%", math.floor(hpRatio * 100 + 0.5)),
-                                        })
-                                    elseif (not isRaid) and Config.Bosses and IsNormalBossModel(mob) then
-                                        stats.bosses = stats.bosses + 1
-                                        addTarget({
-                                            key = "boss2:" .. mob:GetFullName(),
-                                            category = "Bosses",
-                                            inst = mob,
-                                            part = part,
-                                            hum = hum,
-                                            pos = pos,
-                                            dist = d,
-                                            prio = 1,
-                                            dynamic = true,
-                                            showBox = Config.ShowBoxes2D,
-                                            showHP = Config.ShowHealthBars,
-                                            hpRatio = hpRatio,
-                                            tracer = Config.ShowTracers,
-                                            color = COLORS.Boss,
-                                            label = string.format("[BOSS] %s (%s)", mob.Name, FormatDistanceMeters(d)),
-                                            subLabel = string.format("HP %d%%", math.floor(hpRatio * 100 + 0.5)),
-                                        })
-                                    end
+                        local isStreamerBoss = bucket.inWs
+                            or (mob:GetAttribute("IsBoss") == true)
+                            or (mob:GetAttribute("RaidBoss") == true)
+                            or IsRaidBossModel(mob)
+                        if isStreamerBoss then
+                            local hum = mob:FindFirstChildOfClass("Humanoid") or mob:FindFirstChild("Humanoid")
+                            local alive = false
+                            local hpRatio = 1
+                            if hum and hum:IsA("Humanoid") and hum.Health > 0 then
+                                alive = true
+                                hpRatio = hum.MaxHealth > 0 and math.clamp(hum.Health / hum.MaxHealth, 0, 1) or 1
+                            elseif folder.Name == "SeaBeasts" then
+                                alive = true
+                            end
+                            if alive then
+                                local pos, part = GetEntityPosAndPart(mob)
+                                if pos and part and pos.Magnitude > 5 then
+                                    seenBossModels[mob] = true
+                                    registerLiveBoss(mob, bucket.inWs and "boss_ex:" or "boss_rs:", bucket.inWs, hpRatio, hum, pos, part)
                                 end
                             end
                         end
@@ -1100,49 +1238,225 @@ local function CollectAllTargets()
         end
     end
 
-    -- Boss & Raid Boss Respawn Markers oficiales (_WorldOrigin.* Respawn Marker)
+    -- Boss & Raid Boss Respawn Markers oficiales (_WorldOrigin.* Respawn Marker) + React PlayerGui Portal + Tracker local + Polar.Data.Bosses
     if (Config.Bosses or Config.RaidBosses) and Config.ShowBossTimers then
-        local markers = (Polar and Polar.BossSystem and type(Polar.BossSystem.GetAllActiveMarkers) == "function")
-            and Polar.BossSystem.GetAllActiveMarkers() or nil
-        if not markers then
-            markers = {}
-            local origin = Workspace:FindFirstChild("_WorldOrigin")
-            if origin then
-                for _, c in ipairs(origin:GetChildren()) do
-                    if string.find(c.Name, "Respawn Marker", 1, true) then
-                        local gui = c:FindFirstChild("RespawnTimer")
-                        local tLbl = gui and (gui:FindFirstChild("Timer", true) or gui:FindFirstChildWhichIsA("TextLabel", true))
-                        local nLbl = gui and gui:FindFirstChild("Name", true)
-                        local nm = nLbl and string.gsub(nLbl.Text, "<[^>]->", "") or string.gsub(c.Name, " Respawn Marker", "")
-                        local tm = tLbl and string.gsub(tLbl.Text, "<[^>]->", "") or "[00:00]"
-                        markers[#markers + 1] = { name = nm, timer = tm, part = c }
+        local spawnCache = RefreshBossSpawnCache(false)
+        local origin = Workspace:FindFirstChild("_WorldOrigin")
+        local rawMarkers = {}
+        local seenMkPart = {}
+
+        local function resolveMarkerTexts(part, curName, curTimer)
+            local nm = StripRichTextTags(tostring(curName or ""))
+            local tm = StripRichTextTags(tostring(curTimer or ""))
+            local gui = part:FindFirstChild("RespawnTimer") or part:FindFirstChildWhichIsA("BillboardGui", true)
+            if gui then
+                local nLbl = gui:FindFirstChild("Name", true)
+                local tLbl = gui:FindFirstChild("Timer", true) or gui:FindFirstChildWhichIsA("TextLabel", true)
+                if nLbl and nLbl:IsA("TextLabel") and nLbl.Text ~= "" then
+                    nm = StripRichTextTags(nLbl.Text)
+                end
+                if tLbl and tLbl:IsA("TextLabel") and tLbl.Text ~= "" then
+                    tm = StripRichTextTags(tLbl.Text)
+                end
+            end
+            if tm == "" or tm == "[00:00]" or tm == "00:00" then
+                local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+                if pg then
+                    for _, ch in ipairs(pg:GetDescendants()) do
+                        if ch:IsA("BillboardGui") and ch.Adornee and (ch.Adornee == part or ch.Adornee:IsDescendantOf(part)) then
+                            local nLbl = ch:FindFirstChild("Name", true)
+                            local tLbl = ch:FindFirstChild("Timer", true) or ch:FindFirstChildWhichIsA("TextLabel", true)
+                            if nLbl and nLbl:IsA("TextLabel") and nLbl.Text ~= "" then
+                                nm = StripRichTextTags(nLbl.Text)
+                            end
+                            if tLbl and tLbl:IsA("TextLabel") and tLbl.Text ~= "" then
+                                tm = StripRichTextTags(tLbl.Text)
+                            end
+                            break
+                        end
+                    end
+                end
+            end
+            if nm == "" then
+                nm = StripRichTextTags(string.gsub(part.Name, "%s*Respawn Marker", ""))
+            end
+            if tm == "" then
+                tm = "[00:00]"
+            end
+            return nm, tm
+        end
+
+        if Polar and Polar.BossSystem and type(Polar.BossSystem.GetAllActiveMarkers) == "function" then
+            local okM, resM = pcall(Polar.BossSystem.GetAllActiveMarkers)
+            if okM and type(resM) == "table" then
+                for _, mk in ipairs(resM) do
+                    if mk and mk.part and mk.part:IsA("BasePart") then
+                        seenMkPart[mk.part] = true
+                        local nm, tm = resolveMarkerTexts(mk.part, mk.name, mk.timer)
+                        rawMarkers[#rawMarkers + 1] = { name = nm, timer = tm, part = mk.part }
                     end
                 end
             end
         end
 
-        for _, mk in ipairs(markers) do
-            if mk.part and mk.part:IsA("BasePart") then
-                local d = distOf(mk.part.Position)
-                if d <= maxDist then
-                    local isRaidMk = RAID_BOSS_SET[string.lower(mk.name)] == true
-                    if (isRaidMk and Config.RaidBosses) or (not isRaidMk and Config.Bosses) then
-                        if isRaidMk then stats.raidBosses = stats.raidBosses + 1 else stats.bosses = stats.bosses + 1 end
-                        addTarget({
-                            key = "mk:" .. mk.name,
-                            category = isRaidMk and "RaidBosses" or "Bosses",
-                            inst = nil,
-                            pos = mk.part.Position,
-                            dist = d,
-                            prio = 3,
-                            dynamic = false,
-                            tracer = false,
-                            color = isRaidMk and COLORS.RaidBossTimer or COLORS.BossTimer,
-                            label = string.format("[%s RESPAWN] %s (%s)", isRaidMk and "RAID" or "BOSS", mk.name, FormatDistanceMeters(d)),
-                            subLabel = tostring(mk.timer),
-                        })
+        if origin then
+            local scanRoots = { origin, origin:FindFirstChild("EnemySpawns") }
+            for _, sr in ipairs(scanRoots) do
+                if sr then
+                    for _, c in ipairs(sr:GetChildren()) do
+                        if c:IsA("BasePart") and not seenMkPart[c] and string.find(c.Name, "Respawn Marker", 1, true) then
+                            seenMkPart[c] = true
+                            local nm, tm = resolveMarkerTexts(c, string.gsub(c.Name, "%s*Respawn Marker", ""), "[00:00]")
+                            rawMarkers[#rawMarkers + 1] = { name = nm, timer = tm, part = c }
+                        end
                     end
                 end
+            end
+        end
+
+        for _, mk in ipairs(rawMarkers) do
+            local mkName = StripRichTextTags(tostring(mk.name or ""))
+            local norm = NormalizeBossKey(mkName)
+            if norm ~= "" and not aliveBossByNorm[norm] then
+                seenMarkerByNorm[norm] = true
+                local mkMeta = select(1, FindRegisteredBossMeta(mkName))
+                local displayName = (mkMeta and mkMeta.name) or mkName
+                local isRaidMk = (RAID_BOSS_NORM[norm] == true)
+                local timerClean = StripRichTextTags(tostring(mk.timer or "[00:00]"))
+                local parsedRem = ParseTimerTextSeconds(timerClean)
+                if parsedRem and parsedRem > 0 then
+                    State.TrackedBossTimers[norm] = {
+                        name = displayName,
+                        expiresAt = nowClock + parsedRem,
+                        cd = parsedRem,
+                        pos = mk.part.Position,
+                        isRaid = isRaidMk,
+                    }
+                end
+
+                if (isRaidMk and Config.RaidBosses) or (not isRaidMk and Config.Bosses) then
+                    local d = distOf(mk.part.Position)
+                    if isRaidMk then stats.raidBosses = stats.raidBosses + 1 else stats.bosses = stats.bosses + 1 end
+                    addTarget({
+                        key = "mk:" .. norm,
+                        category = isRaidMk and "RaidBosses" or "Bosses",
+                        inst = mk.part,
+                        part = mk.part,
+                        pos = mk.part.Position,
+                        dist = d,
+                        prio = 2,
+                        dynamic = false,
+                        tracer = false,
+                        color = isRaidMk and COLORS.RaidBossTimer or COLORS.BossTimer,
+                        label = string.format("[%s RESPAWN] %s (%s)", isRaidMk and "RAID" or "BOSS", displayName, FormatDistanceMeters(d)),
+                        subLabel = "Timer: " .. timerClean,
+                    })
+                end
+            end
+        end
+
+        -- Detectar bosses que estaban vivos y acaban de morir sin dejar marker en streaming
+        for norm, prev in pairs(State.WasAliveBosses) do
+            if not aliveBossByNorm[norm] and not seenMarkerByNorm[norm] then
+                if (nowClock - (prev.lastSeenAt or 0)) < 15 and not State.TrackedBossTimers[norm] then
+                    State.TrackedBossTimers[norm] = {
+                        name = prev.name,
+                        expiresAt = nowClock + (prev.cd or 300),
+                        cd = prev.cd or 300,
+                        pos = prev.pos,
+                        isRaid = prev.isRaid,
+                    }
+                end
+                State.WasAliveBosses[norm] = nil
+            end
+        end
+
+        -- Recorrer todos los bosses del Sea actual (Polar.Data.Bosses + EnemySpawns [Boss]) para mostrar MUERTOS (timer) o SPAWN listo
+        local renderedBossNorms = {}
+        local function processCatalogBoss(bossName, islandName, defaultCd, fallbackPos)
+            local norm = NormalizeBossKey(bossName)
+            if norm == "" or renderedBossNorms[norm] or aliveBossByNorm[norm] or seenMarkerByNorm[norm] then
+                return
+            end
+            renderedBossNorms[norm] = true
+
+            local isRaid = (RAID_BOSS_NORM[norm] == true)
+            if (isRaid and not Config.RaidBosses) or ((not isRaid) and not Config.Bosses) then
+                return
+            end
+
+            local spEntry = spawnCache[norm]
+            local pos = (spEntry and spEntry.pos) or fallbackPos
+            if not pos then return end
+            local d = distOf(pos)
+
+            local remSecs = 0
+            local statusStr = "READY"
+            if Polar and Polar.BossSystem and type(Polar.BossSystem.GetBossStatusInfo) == "function" then
+                local okS, st = pcall(Polar.BossSystem.GetBossStatusInfo, bossName)
+                if okS and type(st) == "table" then
+                    statusStr = st.status or "READY"
+                    if statusStr == "DEAD" and tonumber(st.remainingSeconds) and st.remainingSeconds > 0 then
+                        remSecs = st.remainingSeconds
+                    end
+                end
+            end
+
+            local tracked = State.TrackedBossTimers[norm]
+            if tracked then
+                local left = tracked.expiresAt - nowClock
+                if left > 0 then
+                    if left > remSecs then remSecs = left end
+                    statusStr = "DEAD"
+                else
+                    State.TrackedBossTimers[norm] = nil
+                end
+            end
+
+            if statusStr == "DEAD" and remSecs > 0 then
+                if isRaid then stats.raidBosses = stats.raidBosses + 1 else stats.bosses = stats.bosses + 1 end
+                addTarget({
+                    key = "boss_dead:" .. norm,
+                    category = isRaid and "RaidBosses" or "Bosses",
+                    inst = spEntry and spEntry.part or nil,
+                    part = spEntry and spEntry.part or nil,
+                    pos = pos,
+                    dist = d,
+                    prio = 2,
+                    dynamic = false,
+                    tracer = false,
+                    color = isRaid and COLORS.RaidBossTimer or COLORS.BossTimer,
+                    label = string.format("[%s MUERTO] %s (%s)", isRaid and "RAID" or "BOSS", bossName, FormatDistanceMeters(d)),
+                    subLabel = string.format("%s | Respawn: %s", islandName or "Mar", FormatSecondsMMSS(remSecs)),
+                })
+            elseif not isRaid then
+                stats.bosses = stats.bosses + 1
+                local cdMins = math.max(1, math.floor((tonumber(defaultCd) or 300) / 60 + 0.5))
+                addTarget({
+                    key = "boss_spawn:" .. norm,
+                    category = "Bosses",
+                    inst = spEntry and spEntry.part or nil,
+                    part = spEntry and spEntry.part or nil,
+                    pos = pos,
+                    dist = d,
+                    prio = 3,
+                    dynamic = false,
+                    tracer = false,
+                    color = COLORS.BossTimer,
+                    label = string.format("[BOSS SPAWN] %s (%s)", bossName, FormatDistanceMeters(d)),
+                    subLabel = string.format("%s | Spawn / CD %dm", islandName or "Mapa", cdMins),
+                })
+            end
+        end
+
+        if Polar and Polar.Data and type(Polar.Data.Bosses) == "table" then
+            for _, bd in ipairs(Polar.Data.Bosses) do
+                processCatalogBoss(bd.name, bd.island, bd.cd, bd.pos)
+            end
+        end
+        for norm, spEntry in pairs(spawnCache) do
+            if not renderedBossNorms[norm] then
+                processCatalogBoss(spEntry.name, "Spawn", 300, spEntry.pos)
             end
         end
     end
@@ -1673,6 +1987,71 @@ local function EnsureBillboardFolder()
     return f
 end
 
+local function EnsureAnchorFolder()
+    local cam = Workspace.CurrentCamera
+    local parentRoot = cam or Workspace
+    if State.AnchorFolder and State.AnchorFolder.Parent == parentRoot then
+        return State.AnchorFolder
+    end
+    if State.AnchorFolder then
+        pcall(State.AnchorFolder.Destroy, State.AnchorFolder)
+        State.AnchorFolder = nil
+    end
+    local existing = parentRoot:FindFirstChild("PolarGlobalESP_Anchors")
+    if existing then
+        State.AnchorFolder = existing
+        return existing
+    end
+    local f = Instance.new("Folder")
+    f.Name = "PolarGlobalESP_Anchors"
+    f.Parent = parentRoot
+    State.AnchorFolder = f
+    return f
+end
+
+local function EnsureAnchorPart(key, pos)
+    local folder = EnsureAnchorFolder()
+    local p = State.AnchorParts[key]
+    if not p or not p.Parent then
+        p = Instance.new("Part")
+        p.Name = "PolarESPAnchor"
+        p.Size = Vector3.new(0.2, 0.2, 0.2)
+        p.Transparency = 1
+        p.Anchored = true
+        p.CanCollide = false
+        p.CanQuery = false
+        p.CanTouch = false
+        p.CastShadow = false
+        p.Parent = folder
+        State.AnchorParts[key] = p
+    end
+    p.Position = pos
+    return p
+end
+
+local function ClearFallbackBillboards()
+    for _, bb in pairs(State.FallbackBillboards) do
+        if bb then pcall(bb.Destroy, bb) end
+    end
+    table.clear(State.FallbackBillboards)
+    for _, ap in pairs(State.AnchorParts) do
+        if ap then pcall(ap.Destroy, ap) end
+    end
+    table.clear(State.AnchorParts)
+    if State.AnchorFolder then
+        pcall(State.AnchorFolder.Destroy, State.AnchorFolder)
+        State.AnchorFolder = nil
+    end
+    local root = GetHUI()
+    local staleBB = root and root:FindFirstChild("PolarGlobalESP_Billboards")
+    if staleBB then pcall(staleBB.Destroy, staleBB) end
+    local cam = Workspace.CurrentCamera
+    if cam then
+        local staleA = cam:FindFirstChild("PolarGlobalESP_Anchors")
+        if staleA then pcall(staleA.Destroy, staleA) end
+    end
+end
+
 local function ClearHighlights()
     for _, hl in pairs(State.HighlightMap) do
         if hl then pcall(hl.Destroy, hl) end
@@ -1687,13 +2066,7 @@ local function ClearHighlights()
         local stale = cam:FindFirstChild("PolarGlobalESP_Highlights")
         if stale then pcall(stale.Destroy, stale) end
     end
-    for _, bb in pairs(State.FallbackBillboards) do
-        if bb then pcall(bb.Destroy, bb) end
-    end
-    table.clear(State.FallbackBillboards)
-    local root = GetHUI()
-    local staleBB = root and root:FindFirstChild("PolarGlobalESP_Billboards")
-    if staleBB then pcall(staleBB.Destroy, staleBB) end
+    ClearFallbackBillboards()
 end
 
 local function HideDrawingPools()
@@ -1812,7 +2185,7 @@ local function SyncHighlights(targets)
 
     local cands = {}
     for _, t in ipairs(targets) do
-        if t.inst and t.inst.Parent then
+        if t.inst and t.inst.Parent and t.inst:IsDescendantOf(Workspace) then
             cands[#cands + 1] = t
         end
     end
@@ -1864,61 +2237,75 @@ end
 local function SyncFallbackBillboards(targets)
     local useBB = (not HAS_DRAWING) or (Config.UseRobloxBillboards == true)
     if not useBB or not IsESPEffectivelyActive() then
-        if next(State.FallbackBillboards) ~= nil then
-            for _, bb in pairs(State.FallbackBillboards) do
-                if bb then pcall(bb.Destroy, bb) end
-            end
-            table.clear(State.FallbackBillboards)
+        if next(State.FallbackBillboards) ~= nil or next(State.AnchorParts) ~= nil then
+            ClearFallbackBillboards()
         end
         return
     end
     local folder = EnsureBillboardFolder()
     local keep = {}
-    for _, t in ipairs(targets) do
-        if t.inst and t.inst.Parent then
-            local part = t.part or (t.inst:IsA("BasePart") and t.inst or t.inst:FindFirstChildWhichIsA("BasePart", true))
-            if part then
-                keep[t.inst] = true
-                local bb = State.FallbackBillboards[t.inst]
-                local fullText = t.subLabel and (t.label .. "\n" .. t.subLabel) or t.label
-                if not bb or not bb.Parent then
-                    bb = Instance.new("BillboardGui")
-                    bb.Name = "PolarESPFallbackBB"
-                    bb.Size = UDim2.new(0, 195, 0, 44)
-                    bb.StudsOffset = Vector3.new(0, 4.5, 0)
-                    bb.MaxDistance = math.huge
-                    bb.AlwaysOnTop = true
-                    bb.LightInfluence = 0
-                    bb.Adornee = part
-                    bb.Parent = folder
+    local keepAnchors = {}
+    for idx, t in ipairs(targets) do
+        local key = t.key or ("idx:" .. tostring(idx))
+        local adornee = nil
+        if t.part and t.part.Parent and t.part:IsDescendantOf(Workspace) then
+            adornee = t.part
+        elseif t.inst and t.inst.Parent and t.inst:IsDescendantOf(Workspace) then
+            adornee = t.inst:IsA("BasePart") and t.inst or t.inst:FindFirstChildWhichIsA("BasePart", true)
+        end
+        if not adornee and t.pos then
+            adornee = EnsureAnchorPart(key, t.pos)
+            keepAnchors[key] = true
+        end
+        if adornee and adornee.Parent then
+            keep[key] = true
+            local bb = State.FallbackBillboards[key]
+            local fullText = t.subLabel and (t.label .. "\n" .. t.subLabel) or t.label
+            if not bb or not bb.Parent then
+                bb = Instance.new("BillboardGui")
+                bb.Name = "PolarESPFallbackBB"
+                bb.Size = UDim2.new(0, 240, 0, 48)
+                bb.StudsOffset = Vector3.new(0, 4.5, 0)
+                bb.MaxDistance = math.huge
+                bb.AlwaysOnTop = true
+                bb.LightInfluence = 0
+                bb.Adornee = adornee
+                bb.Parent = folder
 
-                    local lbl = Instance.new("TextLabel")
-                    lbl.Name = "Txt"
-                    lbl.Size = UDim2.new(1, 0, 1, 0)
-                    lbl.BackgroundTransparency = 1
-                    lbl.Font = Enum.Font.GothamBold
-                    lbl.TextSize = Config.TextSize or 14
-                    lbl.TextColor3 = t.color
-                    lbl.TextStrokeTransparency = 0.15
+                local lbl = Instance.new("TextLabel")
+                lbl.Name = "Txt"
+                lbl.Size = UDim2.new(1, 0, 1, 0)
+                lbl.BackgroundTransparency = 1
+                lbl.Font = Enum.Font.GothamBold
+                lbl.TextSize = Config.TextSize or 14
+                lbl.TextColor3 = t.color
+                lbl.TextStrokeTransparency = 0.1
+                lbl.Text = fullText
+                lbl.Parent = bb
+                State.FallbackBillboards[key] = bb
+            else
+                if bb.Adornee ~= adornee then
+                    bb.Adornee = adornee
+                end
+                local lbl = bb:FindFirstChild("Txt")
+                if lbl then
                     lbl.Text = fullText
-                    lbl.Parent = bb
-                    State.FallbackBillboards[t.inst] = bb
-                else
-                    bb.Adornee = part
-                    local lbl = bb:FindFirstChild("Txt")
-                    if lbl then
-                        lbl.Text = fullText
-                        lbl.TextColor3 = t.color
-                        lbl.TextSize = Config.TextSize or 14
-                    end
+                    lbl.TextColor3 = t.color
+                    lbl.TextSize = Config.TextSize or 14
                 end
             end
         end
     end
-    for inst, bb in pairs(State.FallbackBillboards) do
-        if not keep[inst] or not inst.Parent then
+    for key, bb in pairs(State.FallbackBillboards) do
+        if not keep[key] then
             if bb then pcall(bb.Destroy, bb) end
-            State.FallbackBillboards[inst] = nil
+            State.FallbackBillboards[key] = nil
+        end
+    end
+    for key, ap in pairs(State.AnchorParts) do
+        if not keepAnchors[key] then
+            if ap then pcall(ap.Destroy, ap) end
+            State.AnchorParts[key] = nil
         end
     end
 end
@@ -2255,6 +2642,22 @@ local function UpdateStatsParagraph()
 end
 
 local function DestroyOldESPSections(TabStats)
+    if Polar and Polar.Registry then
+        if type(Polar.Registry.Controls) == "table" then
+            for k in pairs(Polar.Registry.Controls) do
+                if k == "ESPEnabled" or string.sub(k, 1, 10) == "Polar.ESP." then
+                    Polar.Registry.Controls[k] = nil
+                end
+            end
+        end
+        if type(Polar.Registry.Bindings) == "table" then
+            for k in pairs(Polar.Registry.Bindings) do
+                if k == "ESPEnabled" or string.sub(k, 1, 10) == "Polar.ESP." then
+                    Polar.Registry.Bindings[k] = nil
+                end
+            end
+        end
+    end
     if not TabStats then return end
     for _, col in ipairs({ TabStats.Col1, TabStats.Col2 }) do
         if col and typeof(col) == "Instance" then
