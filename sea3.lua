@@ -10,6 +10,66 @@ local RunService = game:GetService("RunService")
 
 local CommF = ReplicatedStorage:WaitForChild("Remotes", 5) and ReplicatedStorage.Remotes:WaitForChild("CommF_", 5)
 
+-- Session token para limpiar bucles previos al recargar sea3.lua en caliente
+local mySea3Session = (tonumber(getgenv()._PolarSea3SessionId) or 0) + 1
+getgenv()._PolarSea3SessionId = mySea3Session
+
+local function isSea3SessionAlive()
+    return getgenv()._PolarSea3SessionId == mySea3Session
+end
+
+local function clearTabSections(tab)
+    if not tab then return end
+    for _, col in ipairs({ tab.Col1, tab.Col2 }) do
+        if col and typeof(col) == "Instance" then
+            for _, ch in ipairs(col:GetChildren()) do
+                if ch:IsA("GuiObject") then
+                    pcall(function() ch:Destroy() end)
+                end
+            end
+        end
+    end
+    tab.SectionCount = 0
+    tab.CurrentSection = nil
+end
+
+local function findLiveMobAnywhere(names)
+    local nameList = type(names) == "table" and names or { names }
+    local containers = {
+        { inst = workspace:FindFirstChild("Enemies"), tag = "Enemies" },
+        { inst = workspace:FindFirstChild("Characters"), tag = "Characters" },
+        { inst = ReplicatedStorage, tag = "ReplicatedStorage" },
+    }
+    for _, entry in ipairs(containers) do
+        local cont = entry.inst
+        if cont then
+            for _, child in ipairs(cont:GetChildren()) do
+                if child:IsA("Model") then
+                    for _, wanted in ipairs(nameList) do
+                        if child.Name == wanted or string.find(child.Name, wanted, 1, true) then
+                            local hum = child:FindFirstChildOfClass("Humanoid")
+                            local hp = hum and hum.Health or nil
+                            local maxHp = hum and hum.MaxHealth or nil
+                            if not hum or hp > 0 then
+                                local okP, cf = pcall(function() return child:GetPivot() end)
+                                local pos = okP and cf and cf.Position or nil
+                                local hrp = child:FindFirstChild("HumanoidRootPart")
+                                if hrp and hrp:IsA("BasePart") then
+                                    pos = hrp.Position
+                                end
+                                if pos then
+                                    return child, entry.tag, pos, hp, maxHp
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil, nil, nil, nil, nil
+end
+
 local Polar = getgenv().Polar or {}
 getgenv().Polar = Polar
 Polar.Data = Polar.Data or {}
@@ -61,7 +121,7 @@ Polar.Data.QuestInfo = {
     {lvl = 1800, q = "DeepForestIsland3", ql = 2, name = "Fishman Captain", giver = "Turtle Adventure Quest Giver", island = "Floating Turtle", pos = CFrame.new(-10581.7, 330.8, -8761.2)},
     {lvl = 1825, q = "DeepForestIsland", ql = 1, name = "Forest Pirate", giver = "Deep Forest Quest Giver", island = "Floating Turtle", pos = CFrame.new(-13234.1, 331.4, -7625.5)},
     {lvl = 1850, q = "DeepForestIsland", ql = 2, name = "Mythological Pirate", giver = "Deep Forest Quest Giver", island = "Floating Turtle", pos = CFrame.new(-13234.1, 331.4, -7625.5)},
-    {lvl = 1875, q = "DeepForestIsland", ql = 3, name = "Captain Elephant", giver = "Deep Forest Quest Giver", island = "Floating Turtle", isBoss = true, pos = CFrame.new(-13373.2, 331.7, -9832.2)},
+    {lvl = 1875, q = "DeepForestIsland", ql = 3, name = "Captain Elephant", giver = "Deep Forest Quest Giver", island = "Floating Turtle", isBoss = true, pos = CFrame.new(-13366.0, 321.0, -8485.0)},
     {lvl = 1900, q = "DeepForestIsland2", ql = 1, name = "Jungle Pirate", giver = "Deep Forest Area 2 Quest Giver", island = "Floating Turtle", pos = CFrame.new(-12680.4, 389.9, -9902.1)},
     {lvl = 1925, q = "DeepForestIsland2", ql = 2, name = "Musketeer Pirate", giver = "Deep Forest Area 2 Quest Giver", island = "Floating Turtle", pos = CFrame.new(-12680.4, 389.9, -9902.1)},
     {lvl = 1950, q = "DeepForestIsland2", ql = 3, name = "Beautiful Pirate", giver = "Deep Forest Area 2 Quest Giver", island = "Floating Turtle", isBoss = true, pos = CFrame.new(5366.5, 71.1, -225.9)},
@@ -118,7 +178,7 @@ Polar.Data.Bosses = {
     {name = "Stone", q = "PiratePortQuest", ql = 3, giver = "Pirate Port Quest Giver", island = "Port Town", lvl = 1550, cd = 300, pos = Vector3.new(-1109.9, 53.4, 6811.7)},
     {name = "Hydra Leader", q = "VenomCrewQuest", ql = 3, giver = "Hydra Town Quest Giver", island = "Hydra Island", lvl = 1675, cd = 300, pos = Vector3.new(5888.8, 1020.1, -117.8)},
     {name = "Kilo Admiral", q = "MarineTreeIsland", ql = 3, giver = "Marine Tree Quest Giver", island = "Great Tree", lvl = 1750, cd = 300, pos = Vector3.new(2998.3, 508.8, -7344.3)},
-    {name = "Captain Elephant", q = "DeepForestIsland", ql = 3, giver = "Deep Forest Quest Giver", island = "Floating Turtle", lvl = 1875, cd = 300, pos = Vector3.new(-13373.2, 331.7, -9832.2)},
+    {name = "Captain Elephant", q = "DeepForestIsland", ql = 3, giver = "Deep Forest Quest Giver", island = "Floating Turtle", lvl = 1875, cd = 300, pos = Vector3.new(-13366.0, 321.0, -8485.0)},
     {name = "Beautiful Pirate", q = "DeepForestIsland2", ql = 3, giver = "Deep Forest Area 2 Quest Giver", island = "Floating Turtle", lvl = 1950, cd = 600, pos = Vector3.new(5366.5, 71.1, -225.9)},
     {name = "Cake Queen", q = "IceCreamIslandQuest", ql = 3, giver = "Ice Cream Quest Giver", island = "Sea of Treats", lvl = 2175, cd = 600, pos = Vector3.new(-678.5, 381.9, -11114.3)},
     {name = "Longma", q = nil, ql = nil, giver = nil, island = "Floating Turtle", lvl = 2000, cd = 900, pos = Vector3.new(-10156.2, 337.8, -9445.9)},
@@ -234,7 +294,7 @@ end
 
 -- Only run legacy quest loop if PolarMastery is not loaded
 task.spawn(function()
-    while true do
+    while isSea3SessionAlive() do
         task.wait(1)
         if not getgenv().PolarMastery and getgenv().PolarAutoQuestEnabled and getgenv().PolarAutoFarmEnabled then
             pcall(function()
@@ -442,12 +502,12 @@ local function ExtractActiveEliteInfo(text)
 end
 
 task.spawn(function()
-    while true do
+    while isSea3SessionAlive() do
         task.wait(1)
         if getgenv().PolarAutoElitePiratesEnabled and not AutoEliteRunning then
             AutoEliteRunning = true
             task.spawn(function()
-                while getgenv().PolarAutoElitePiratesEnabled do
+                while isSea3SessionAlive() and getgenv().PolarAutoElitePiratesEnabled do
                     pcall(function()
                         if not CommF then return end
 
@@ -541,7 +601,7 @@ end)
 local RipIndraRunning = false
 
 task.spawn(function()
-    while true do
+    while isSea3SessionAlive() do
         task.wait(1)
         if getgenv().PolarAutoRipIndraEnabled and not RipIndraRunning then
             local lvl = Polar.Player and Polar.Player:GetLevel() or 1
@@ -551,7 +611,7 @@ task.spawn(function()
             else
                 RipIndraRunning = true
                 task.spawn(function()
-                    while getgenv().PolarAutoRipIndraEnabled do
+                    while isSea3SessionAlive() and getgenv().PolarAutoRipIndraEnabled do
                         pcall(function()
                             local char = LocalPlayer.Character
                             local myHrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -638,12 +698,12 @@ local lastCakeStatusCheck = 0
 local lastSweetCraftTry = 0
 
 task.spawn(function()
-    while true do
+    while isSea3SessionAlive() do
         task.wait(1)
         if (getgenv().PolarAutoDoughKingEnabled or getgenv().PolarAutoCakePrinceEnabled) and not DoughKingRunning then
             DoughKingRunning = true
             task.spawn(function()
-                while (getgenv().PolarAutoDoughKingEnabled or getgenv().PolarAutoCakePrinceEnabled) do
+                while isSea3SessionAlive() and (getgenv().PolarAutoDoughKingEnabled or getgenv().PolarAutoCakePrinceEnabled) do
                     pcall(function()
                         local char = LocalPlayer.Character
                         local myHrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -843,7 +903,7 @@ end
 
 -- Bucle Independiente de Auto Spin Huesos (Death King) - Verifica saldo antes de girar
 task.spawn(function()
-    while true do
+    while isSea3SessionAlive() do
         task.wait(2.5)
         if getgenv().PolarAutoSpinBones then
             pcall(function()
@@ -869,12 +929,12 @@ end)
 
 -- Bucle fallback de Auto Farm Huesos si PolarMastery no esta activo
 task.spawn(function()
-    while true do
+    while isSea3SessionAlive() do
         task.wait(0.5)
         if getgenv().PolarAutoBonesEnabled and not AutoBonesRunning then
             AutoBonesRunning = true
             task.spawn(function()
-                while getgenv().PolarAutoBonesEnabled do
+                while isSea3SessionAlive() and getgenv().PolarAutoBonesEnabled do
                     pcall(function()
                         local pm = getgenv().PolarMastery
                         if pm and pm.AutoBones then
@@ -1108,6 +1168,671 @@ function Polar.Functions:AutoKillLongma()
     end)
 end
 
+-- ==================== 5.5 HORNED MAN (RAINBOW SAVIOR) & CITIZEN (MUSKETEER HAT) ====================
+-- Verified against Update 31 DialoguesList.HornedMan, DialoguesList.Citizen,
+-- PlayerScripts.CitizenQuestPro, ReplicatedStorage.Quests.CitizenQuest, and live NPC coordinates.
+local HORNED_MAN_FALLBACK = Vector3.new(-11893.66, 929.66, -8760.6)
+local CITIZEN_FALLBACK = Vector3.new(-12441.6, 330.77, -7676.2)
+local CITIZEN_TREASURE_POS = Vector3.new(-12513.28, 334.00, -9871.69)
+
+local HORNED_MAN_STAGES = {
+    { idx = 1, name = "Stone", island = "Port Town", pos = Vector3.new(-1109.9, 53.4, 6811.7), patterns = { "stone" } },
+    { idx = 2, name = "Hydra Leader", island = "Hydra Island", pos = Vector3.new(5888.8, 1020.1, -117.8), patterns = { "hydra leader", "island empress", "empress" } },
+    { idx = 3, name = "Kilo Admiral", island = "Great Tree", pos = Vector3.new(2998.3, 508.8, -7344.3), patterns = { "kilo admiral", "kilo" } },
+    { idx = 4, name = "Captain Elephant", island = "Floating Turtle", pos = Vector3.new(-13366.0, 321.0, -8485.0), patterns = { "captain elephant", "elephant" } },
+    { idx = 5, name = "Beautiful Pirate", island = "Floating Turtle", pos = Vector3.new(5366.5, 71.1, -225.9), patterns = { "beautiful pirate", "beautiful" } },
+}
+
+local FOREST_PIRATE_SPAWNS = {
+    Vector3.new(-13601, 332, -7742),
+    Vector3.new(-13280, 332, -7898),
+    Vector3.new(-13652, 332, -7895),
+    Vector3.new(-13514, 332, -8009),
+    Vector3.new(-13106, 332, -7706),
+    Vector3.new(-13346, 332, -7631),
+}
+
+local function notifySea3(msg, dur)
+    if Polar and type(Polar.Notify) == "function" then
+        Polar.Notify("Polar Hub", msg, dur or 3)
+    elseif PolarUI and PolarUI.Notify then
+        PolarUI:Notify({ Title = "Polar Hub", Content = msg, Duration = dur or 3 })
+    end
+end
+
+local function formatMMSS(sec)
+    sec = math.max(0, math.floor(tonumber(sec) or 0))
+    return string.format("%02d:%02d", math.floor(sec / 60), sec % 60)
+end
+
+local function getNPCPos(npcName, fallbackPos)
+    if Polar.World and Polar.World.FindNPC then
+        local ok, cf = pcall(function() return Polar.World:FindNPC(npcName) end)
+        if ok and cf then
+            if typeof(cf) == "CFrame" then return cf.Position end
+            if typeof(cf) == "Vector3" then return cf end
+        end
+    end
+    for _, root in ipairs({ workspace:FindFirstChild("NPCs"), ReplicatedStorage:FindFirstChild("NPCs") }) do
+        local npc = root and root:FindFirstChild(npcName)
+        if npc then
+            local ok, cf = pcall(function() return npc:GetPivot() end)
+            if ok and cf then return cf.Position end
+        end
+    end
+    return fallbackPos
+end
+
+local function releaseQuestHover()
+    local char = LocalPlayer and LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if Polar.Combat and type(Polar.Combat.ReleaseHover) == "function" then
+        pcall(function() Polar.Combat:ReleaseHover("sea3_quest") end)
+    end
+    if hrp then
+        local bv = hrp:FindFirstChild("Polar_PlayerHover")
+        if bv then bv:Destroy() end
+    end
+end
+
+local function engageQuestTarget(targetMob, hoverY)
+    local char = LocalPlayer and LocalPlayer.Character
+    local myHrp = char and char:FindFirstChild("HumanoidRootPart")
+    local myHum = char and char:FindFirstChildOfClass("Humanoid")
+    if not myHrp or not myHum or myHum.Health <= 0 then return false end
+    local tHrp = targetMob and (targetMob:FindFirstChild("HumanoidRootPart") or targetMob:FindFirstChild("Head") or targetMob.PrimaryPart)
+    if not tHrp then return false end
+
+    hoverY = hoverY or 14
+    local hoverCF = CFrame.new(tHrp.Position + Vector3.new(0, hoverY, 0))
+    if Polar.Combat and type(Polar.Combat.AcquireHover) == "function" then
+        pcall(function() Polar.Combat:AcquireHover(myHrp, { owner = "sea3_quest" }) end)
+    else
+        local bv = myHrp:FindFirstChild("Polar_PlayerHover")
+        if not bv then
+            bv = Instance.new("BodyVelocity")
+            bv.Name = "Polar_PlayerHover"
+            bv.MaxForce = Vector3.new(1e9, 1e9, 1e9)
+            bv.Velocity = Vector3.zero
+            bv.Parent = myHrp
+        else
+            bv.Velocity = Vector3.zero
+        end
+    end
+
+    if (myHrp.Position - hoverCF.Position).Magnitude > 18 then
+        if Polar.Teleport and Polar.Teleport.To then
+            Polar.Teleport:To(hoverCF)
+        else
+            myHrp.CFrame = CFrame.lookAt(hoverCF.Position, tHrp.Position)
+        end
+    else
+        myHrp.CFrame = CFrame.lookAt(hoverCF.Position, tHrp.Position)
+        myHrp.AssemblyLinearVelocity = Vector3.zero
+        myHrp.AssemblyAngularVelocity = Vector3.zero
+    end
+
+    EquipWeaponLocal()
+    if Polar.Combat and type(Polar.Combat.ExecuteAttack) == "function" then
+        local hitPart = (type(Polar.Combat.GetValidHitPart) == "function" and Polar.Combat:GetValidHitPart(targetMob)) or tHrp
+        pcall(function() Polar.Combat:ExecuteAttack(targetMob, hitPart, { range = 65 }) end)
+    else
+        getgenv().PolarFastAttackEnabled = true
+        pcall(function()
+            VirtualUser:CaptureController()
+            VirtualUser:ClickButton1(Vector2.new(0, 0))
+        end)
+    end
+    return true
+end
+
+local function parseHornedManResponse(res)
+    if res == 1 then
+        return {
+            ok = true,
+            done = true,
+            raw = res,
+            stage = nil,
+            summary = "Completada (Rainbow Savior desbloqueado)",
+        }
+    end
+    if type(res) ~= "string" or res == "" then
+        return {
+            ok = false,
+            done = false,
+            raw = res,
+            stage = nil,
+            summary = "Sin respuesta de Horned Man (" .. tostring(res) .. ")",
+        }
+    end
+    local lower = string.lower(res)
+    local matched = nil
+    for _, st in ipairs(HORNED_MAN_STAGES) do
+        for _, pat in ipairs(st.patterns) do
+            if string.find(lower, pat, 1, true) then
+                matched = st
+                break
+            end
+        end
+        if matched then break end
+    end
+    if matched then
+        return {
+            ok = true,
+            done = false,
+            raw = res,
+            stage = matched,
+            summary = string.format("Etapa %d/5: %s (%s)", matched.idx, matched.name, matched.island),
+        }
+    end
+    return {
+        ok = true,
+        done = false,
+        raw = res,
+        stage = nil,
+        summary = res,
+    }
+end
+
+local function describeBossState(bossName)
+    local mob, container, _, hp, maxHp = findLiveMobAnywhere(bossName)
+    if mob then
+        local pct = (hp and maxHp and maxHp > 0) and math.floor((hp / maxHp) * 100) or nil
+        if container == "ReplicatedStorage" then
+            return pct and string.format("Vivo (Streaming, %d%%)", pct) or "Vivo (Streaming)"
+        end
+        return pct and string.format("Vivo (%d%%)", pct) or "Vivo"
+    end
+    local BS = Polar.BossSystem
+    if BS and BS.GetBossStatusInfo then
+        local ok, info = pcall(function() return BS.GetBossStatusInfo(bossName) end)
+        if ok and type(info) == "table" then
+            local rem = tonumber(info.remaining or info.Remaining or info.secondsLeft or info.timer)
+            if rem and rem > 0 then
+                return "Respawn en " .. formatMMSS(rem)
+            end
+            if type(info.status) == "string" and info.status ~= "" then
+                return info.status
+            end
+        end
+    end
+    return "No detectado / Esperando respawn"
+end
+
+function Polar.Functions:GetHornedManStatus()
+    if not CommF then
+        return { ok = false, done = false, summary = "CommF_ no disponible" }
+    end
+    local ok, res = pcall(function() return CommF:InvokeServer("HornedMan") end)
+    if not ok then
+        return { ok = false, done = false, summary = "Error consultando Horned Man" }
+    end
+    local info = parseHornedManResponse(res)
+    if info.stage then
+        info.bossState = describeBossState(info.stage.name)
+    end
+    Polar.LastHornedManStatus = info
+    return info
+end
+
+function Polar.Functions:GetCitizenStatus()
+    if not CommF then
+        return { ok = false, done = false, summary = "CommF_ no disponible" }
+    end
+    local ok1, prog = pcall(function() return CommF:InvokeServer("CitizenQuestProgress") end)
+    local ok2, step = pcall(function() return CommF:InvokeServer("CitizenQuestProgress", "Citizen") end)
+    if not ok1 or type(prog) ~= "table" then
+        return { ok = false, done = false, summary = "Error consultando Citizen" }
+    end
+    local kb = prog.KilledBandits == true
+    local ko = prog.KilledBoss == true
+    local ft = prog.FoundTreasure == true
+    local stepNum = (ok2 and type(step) == "number") and step or nil
+    local done = kb and ko and ft
+    local info = {
+        ok = true,
+        done = done,
+        step = stepNum,
+        prog = { KilledBandits = kb, KilledBoss = ko, FoundTreasure = ft },
+    }
+    if done then
+        info.stage = 3
+        info.summary = (stepNum == 4)
+            and "Completada (Musketeer Hat + Instinct V2)"
+            or "Completada (Musketeer Hat obtenida)"
+    elseif not kb then
+        info.stage = 0
+        info.summary = "Etapa 1/3: Derrotar 50 Forest Pirates (Lv. 1800+)"
+    elseif not ko then
+        info.stage = 1
+        info.bossState = describeBossState("Captain Elephant")
+        info.summary = "Etapa 2/3: Captain Elephant (" .. info.bossState .. ")"
+    else
+        info.stage = 2
+        info.summary = "Etapa 3/3: Recoger tesoro oculto en Floating Turtle"
+    end
+    Polar.LastCitizenStatus = info
+    return info
+end
+
+function Polar.Functions:TravelToHornedMan()
+    local pos = getNPCPos("Horned Man", HORNED_MAN_FALLBACK)
+    if Polar.Teleport and Polar.Teleport.To then
+        Polar.Teleport:To(CFrame.new(pos + Vector3.new(0, 3, 4)))
+    end
+end
+
+function Polar.Functions:TravelToCitizen()
+    local pos = getNPCPos("Citizen", CITIZEN_FALLBACK)
+    if Polar.Teleport and Polar.Teleport.To then
+        Polar.Teleport:To(CFrame.new(pos + Vector3.new(0, 3, 4)))
+    end
+end
+
+function Polar.Functions:TravelToCitizenTreasure()
+    if Polar.Teleport and Polar.Teleport.To then
+        Polar.Teleport:To(CFrame.new(CITIZEN_TREASURE_POS + Vector3.new(0, 3, 0)))
+    end
+end
+
+local function hasForestPirateQuestActive()
+    local activeTitle = Polar.Functions:GetActiveQuest()
+    if type(activeTitle) == "string" and string.find(string.lower(activeTitle), "forest pirate", 1, true) then
+        return true
+    end
+    local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local tq = pgui and pgui:FindFirstChild("TrackedQuestFrame")
+    if tq then
+        for _, inst in ipairs(tq:GetDescendants()) do
+            if inst:IsA("TextLabel") and type(inst.Text) == "string" and string.find(string.lower(inst.Text), "forest pirate", 1, true) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function formatHornedManCard(info)
+    if not info then return "Sin datos" end
+    if info.done then
+        return "Estado: Completada\nRecompensa: Rainbow Savior Aura"
+    end
+    local lines = { info.summary or "Sin datos" }
+    if info.stage then
+        lines[#lines + 1] = "Jefe: " .. info.stage.name .. " | " .. (info.bossState or describeBossState(info.stage.name))
+    end
+    if type(info.raw) == "string" and info.raw ~= "" and info.raw ~= info.summary then
+        lines[#lines + 1] = "NPC: " .. info.raw
+    end
+    return table.concat(lines, "\n")
+end
+
+local function formatCitizenCard(info)
+    if not info then return "Sin datos" end
+    if not info.ok then return info.summary or "Sin datos" end
+    local p = info.prog or {}
+    return string.format(
+        "%s\nBandidos (50): %s | Jefe: %s | Tesoro: %s",
+        info.summary or "",
+        p.KilledBandits and "Listo" or "Pendiente",
+        p.KilledBoss and "Listo" or "Pendiente",
+        p.FoundTreasure and "Listo" or "Pendiente"
+    )
+end
+
+local function UpdateSea3Para(para, text)
+    if not para then return end
+    if para.SetDesc then para:SetDesc(text)
+    elseif para.Set then para:Set(text)
+    elseif type(para) == "table" and para.Desc then para.Desc.Text = text end
+end
+
+local HornedManStatusPara = nil
+local CitizenStatusPara = nil
+local HornedManToggleObj = nil
+local CitizenToggleObj = nil
+local HornedManRunning = false
+local CitizenRunning = false
+
+local function startHornedManLoop()
+    if HornedManRunning then return end
+    HornedManRunning = true
+    task.spawn(function()
+        local acceptedStage = nil
+        local sawAliveStage = nil
+        local lastQueryAt = 0
+        local currentInfo = nil
+        local lastUiText = ""
+        local function setCard(txt)
+            if txt ~= lastUiText then
+                lastUiText = txt
+                UpdateSea3Para(HornedManStatusPara, txt)
+            end
+        end
+
+        while isSea3SessionAlive() and getgenv().PolarAutoHornedManEnabled do
+            local okStep, errStep = pcall(function()
+                local char = LocalPlayer and LocalPlayer.Character
+                local myHrp = char and char:FindFirstChild("HumanoidRootPart")
+                local myHum = char and char:FindFirstChildOfClass("Humanoid")
+                if not myHrp or not myHum or myHum.Health <= 0 then
+                    task.wait(0.8)
+                    return
+                end
+
+                if not currentInfo or (os.clock() - lastQueryAt) >= 4 then
+                    currentInfo = Polar.Functions:GetHornedManStatus()
+                    lastQueryAt = os.clock()
+                end
+
+                if currentInfo.done then
+                    setCard(formatHornedManCard(currentInfo))
+                    getgenv().PolarAutoHornedManEnabled = false
+                    if HornedManToggleObj and HornedManToggleObj.Set then
+                        pcall(function() HornedManToggleObj:Set(false) end)
+                    end
+                    notifySea3("Horned Man completada (Rainbow Savior)", 4)
+                    return
+                end
+
+                local stage = currentInfo.stage
+                if not stage then
+                    setCard(formatHornedManCard(currentInfo) .. "\nAccion: Yendo a Horned Man...")
+                    local hPos = getNPCPos("Horned Man", HORNED_MAN_FALLBACK)
+                    if (myHrp.Position - hPos).Magnitude > 22 then
+                        if Polar.Teleport and Polar.Teleport.To then
+                            Polar.Teleport:To(CFrame.new(hPos + Vector3.new(0, 3, 4)))
+                        end
+                    end
+                    if CommF then
+                        pcall(function() CommF:InvokeServer("HornedMan", "Bet") end)
+                    end
+                    task.wait(1.0)
+                    currentInfo = Polar.Functions:GetHornedManStatus()
+                    lastQueryAt = os.clock()
+                    return
+                end
+
+                -- Ensure current stage prompt is accepted via CommF_("HornedMan", "Bet") once per stage
+                if acceptedStage ~= stage.idx then
+                    setCard(formatHornedManCard(currentInfo) .. "\nAccion: Aceptando etapa en Horned Man...")
+                    local hPos = getNPCPos("Horned Man", HORNED_MAN_FALLBACK)
+                    if (myHrp.Position - hPos).Magnitude > 22 then
+                        if Polar.Teleport and Polar.Teleport.To then
+                            Polar.Teleport:To(CFrame.new(hPos + Vector3.new(0, 3, 4)))
+                        end
+                    end
+                    if CommF then
+                        pcall(function() CommF:InvokeServer("HornedMan", "Bet") end)
+                    end
+                    acceptedStage = stage.idx
+                    task.wait(0.5)
+                    currentInfo = Polar.Functions:GetHornedManStatus()
+                    lastQueryAt = os.clock()
+                    if currentInfo.done then return end
+                    if currentInfo.stage and currentInfo.stage.idx ~= stage.idx then
+                        acceptedStage = nil
+                        return
+                    end
+                end
+
+                -- Hunt stage boss (checks Enemies, Characters, and ReplicatedStorage)
+                local boss, container, bossPos = findLiveMobAnywhere(stage.name)
+                if boss and container == "ReplicatedStorage" and bossPos then
+                    releaseQuestHover()
+                    setCard(formatHornedManCard(currentInfo) .. "\nAccion: Acercando para cargar " .. stage.name)
+                    if Polar.Teleport and Polar.Teleport.To then
+                        Polar.Teleport:To(CFrame.new(bossPos + Vector3.new(0, 18, 0)))
+                    end
+                    task.wait(0.8)
+                    return
+                elseif boss then
+                    sawAliveStage = stage.idx
+                    local bState = describeBossState(stage.name)
+                    currentInfo.bossState = bState
+                    setCard(formatHornedManCard(currentInfo) .. "\nAccion: Atacando " .. stage.name)
+                    engageQuestTarget(boss, 14)
+                    task.wait(0.08)
+                    return
+                end
+
+                -- Boss disappeared after being alive -> verify progression immediately
+                releaseQuestHover()
+                if sawAliveStage == stage.idx then
+                    sawAliveStage = nil
+                    acceptedStage = nil
+                    task.wait(0.8)
+                    currentInfo = Polar.Functions:GetHornedManStatus()
+                    lastQueryAt = os.clock()
+                    setCard(formatHornedManCard(currentInfo))
+                    return
+                end
+
+                local bState = describeBossState(stage.name)
+                currentInfo.bossState = bState
+                setCard(formatHornedManCard(currentInfo) .. "\nAccion: Esperando en spawn")
+                local spawnCF = CFrame.new(stage.pos + Vector3.new(0, 22, 0))
+                if (myHrp.Position - spawnCF.Position).Magnitude > 35 then
+                    if Polar.Teleport and Polar.Teleport.To then
+                        Polar.Teleport:To(spawnCF)
+                    end
+                end
+                task.wait(1.0)
+            end)
+            if not okStep then
+                warn("[Polar Hub] Horned Man error: " .. tostring(errStep))
+                task.wait(1.0)
+            end
+        end
+
+        releaseQuestHover()
+        getgenv().PolarFastAttackEnabled = false
+        if Polar.Teleport and Polar.Teleport.Cancel then pcall(function() Polar.Teleport:Cancel() end) end
+        HornedManRunning = false
+    end)
+end
+
+local function startCitizenLoop()
+    if CitizenRunning then return end
+    CitizenRunning = true
+    task.spawn(function()
+        local lastProgAt = 0
+        local currentInfo = nil
+        local spawnIdx = 1
+        local lastUiText = ""
+        local function setCard(txt)
+            if txt ~= lastUiText then
+                lastUiText = txt
+                UpdateSea3Para(CitizenStatusPara, txt)
+            end
+        end
+
+        while isSea3SessionAlive() and getgenv().PolarAutoCitizenEnabled do
+            local okStep, errStep = pcall(function()
+                local char = LocalPlayer and LocalPlayer.Character
+                local myHrp = char and char:FindFirstChild("HumanoidRootPart")
+                local myHum = char and char:FindFirstChildOfClass("Humanoid")
+                if not myHrp or not myHum or myHum.Health <= 0 then
+                    task.wait(0.8)
+                    return
+                end
+
+                if not currentInfo or (os.clock() - lastProgAt) >= 1.5 then
+                    currentInfo = Polar.Functions:GetCitizenStatus()
+                    lastProgAt = os.clock()
+                end
+
+                if currentInfo.done then
+                    setCard(formatCitizenCard(currentInfo))
+                    getgenv().PolarAutoCitizenEnabled = false
+                    if CitizenToggleObj and CitizenToggleObj.Set then
+                        pcall(function() CitizenToggleObj:Set(false) end)
+                    end
+                    notifySea3("Citizen Quest completada (Musketeer Hat)", 4)
+                    return
+                end
+
+                local p = currentInfo.prog or {}
+
+                -- Stage 0: 50 Forest Pirates (CitizenQuest, 1)
+                if not p.KilledBandits then
+                    local lvl = (Polar.Player and Polar.Player.GetLevel and Polar.Player:GetLevel()) or 1
+                    if lvl < 1800 then
+                        setCard("Requiere nivel 1800+ (actual: " .. tostring(lvl) .. ")")
+                        getgenv().PolarAutoCitizenEnabled = false
+                        if CitizenToggleObj and CitizenToggleObj.Set then
+                            pcall(function() CitizenToggleObj:Set(false) end)
+                        end
+                        return
+                    end
+
+                    if not hasForestPirateQuestActive() then
+                        releaseQuestHover()
+                        setCard(formatCitizenCard(currentInfo) .. "\nAccion: Aceptando CitizenQuest...")
+                        local cPos = getNPCPos("Citizen", CITIZEN_FALLBACK)
+                        if (myHrp.Position - cPos).Magnitude > 22 then
+                            if Polar.Teleport and Polar.Teleport.To then
+                                Polar.Teleport:To(CFrame.new(cPos + Vector3.new(0, 3, 4)))
+                            end
+                        end
+                        local hasAny = Polar.QuestEngine and Polar.QuestEngine.HasActiveQuest and Polar.QuestEngine:HasActiveQuest()
+                        if hasAny and CommF then
+                            pcall(function() CommF:InvokeServer("AbandonQuest") end)
+                            task.wait(0.25)
+                        end
+                        if CommF then
+                            pcall(function() CommF:InvokeServer("StartQuest", "CitizenQuest", 1) end)
+                        end
+                        task.wait(0.5)
+                        return
+                    end
+
+                    local enemies = workspace:FindFirstChild("Enemies")
+                    local targetMob, bestDist = nil, math.huge
+                    if enemies then
+                        for _, mob in ipairs(enemies:GetChildren()) do
+                            if mob.Name == "Forest Pirate" then
+                                local mHrp = mob:FindFirstChild("HumanoidRootPart")
+                                local mHum = mob:FindFirstChildOfClass("Humanoid")
+                                if mHrp and mHum and mHum.Health > 0 then
+                                    local d = (myHrp.Position - mHrp.Position).Magnitude
+                                    if d < bestDist then
+                                        bestDist = d
+                                        targetMob = mob
+                                    end
+                                end
+                            end
+                        end
+                    end
+
+                    if targetMob then
+                        setCard(formatCitizenCard(currentInfo) .. "\nAccion: Atacando Forest Pirate")
+                        local tHrp = targetMob:FindFirstChild("HumanoidRootPart")
+                        if enemies and tHrp then
+                            local brought = 1
+                            for _, other in ipairs(enemies:GetChildren()) do
+                                if other ~= targetMob and other.Name == "Forest Pirate" and brought < 4 then
+                                    local oHrp = other:FindFirstChild("HumanoidRootPart")
+                                    local oHum = other:FindFirstChildOfClass("Humanoid")
+                                    if oHrp and oHum and oHum.Health > 0 and (oHrp.Position - tHrp.Position).Magnitude <= 220 then
+                                        brought = brought + 1
+                                        for _, bp in ipairs(other:GetDescendants()) do
+                                            if bp:IsA("BasePart") then bp.CanCollide = false end
+                                        end
+                                        local ang = brought * (2 * math.pi / 4)
+                                        oHrp.CFrame = tHrp.CFrame * CFrame.new(math.cos(ang) * 2.5, 0, math.sin(ang) * 2.5)
+                                        oHrp.AssemblyLinearVelocity = Vector3.zero
+                                        oHum.WalkSpeed = 0
+                                    end
+                                end
+                            end
+                        end
+                        engageQuestTarget(targetMob, 15)
+                        task.wait(0.08)
+                    else
+                        releaseQuestHover()
+                        setCard(formatCitizenCard(currentInfo) .. "\nAccion: Buscando Forest Pirate...")
+                        local sp = FOREST_PIRATE_SPAWNS[spawnIdx] or FOREST_PIRATE_SPAWNS[1]
+                        spawnIdx = (spawnIdx % #FOREST_PIRATE_SPAWNS) + 1
+                        if Polar.Teleport and Polar.Teleport.To then
+                            Polar.Teleport:To(CFrame.new(sp + Vector3.new(0, 18, 0)))
+                        end
+                        task.wait(0.8)
+                    end
+                    return
+                end
+
+                -- Stage 1: Captain Elephant
+                if not p.KilledBoss then
+                    local boss, container, bossPos = findLiveMobAnywhere("Captain Elephant")
+                    if boss and container == "ReplicatedStorage" and bossPos then
+                        releaseQuestHover()
+                        setCard(formatCitizenCard(currentInfo) .. "\nAccion: Acercando para cargar Captain Elephant")
+                        if Polar.Teleport and Polar.Teleport.To then
+                            Polar.Teleport:To(CFrame.new(bossPos + Vector3.new(0, 18, 0)))
+                        end
+                        task.wait(0.8)
+                        return
+                    elseif boss then
+                        setCard(formatCitizenCard(currentInfo) .. "\nAccion: Atacando Captain Elephant")
+                        engageQuestTarget(boss, 14)
+                        task.wait(0.08)
+                        return
+                    end
+                    releaseQuestHover()
+                    setCard(formatCitizenCard(currentInfo) .. "\nAccion: Esperando respawn Captain Elephant")
+                    local spawnCF = CFrame.new(Vector3.new(-13366.0, 321.0, -8485.0) + Vector3.new(0, 22, 0))
+                    if (myHrp.Position - spawnCF.Position).Magnitude > 35 then
+                        if Polar.Teleport and Polar.Teleport.To then
+                            Polar.Teleport:To(spawnCF)
+                        end
+                    end
+                    task.wait(1.0)
+                    return
+                end
+
+                -- Stage 2: Hidden Treasure in Floating Turtle
+                releaseQuestHover()
+                setCard(formatCitizenCard(currentInfo) .. "\nAccion: Recogiendo tesoro en Floating Turtle")
+                if (myHrp.Position - CITIZEN_TREASURE_POS).Magnitude > 14 then
+                    if Polar.Teleport and Polar.Teleport.To then
+                        Polar.Teleport:To(CFrame.new(CITIZEN_TREASURE_POS + Vector3.new(0, 2, 0)))
+                    end
+                    task.wait(0.6)
+                end
+
+                local map = workspace:FindFirstChild("Map")
+                local turtle = map and map:FindFirstChild("Turtle")
+                local tr = turtle and turtle:FindFirstChild("Treasure", true)
+                if tr and tr:IsA("BasePart") then
+                    if firetouchinterest then
+                        pcall(firetouchinterest, myHrp, tr, 0)
+                        task.wait(0.05)
+                        pcall(firetouchinterest, myHrp, tr, 1)
+                    end
+                    myHrp.CFrame = tr.CFrame + Vector3.new(0, 1.5, 0)
+                end
+                if CommF then
+                    pcall(function() CommF:InvokeServer("CitizenQuestProgress", "FoundTreasure") end)
+                end
+                task.wait(0.6)
+                currentInfo = Polar.Functions:GetCitizenStatus()
+                lastProgAt = os.clock()
+                setCard(formatCitizenCard(currentInfo))
+            end)
+            if not okStep then
+                warn("[Polar Hub] Citizen error: " .. tostring(errStep))
+                task.wait(1.0)
+            end
+        end
+
+        releaseQuestHover()
+        getgenv().PolarFastAttackEnabled = false
+        if Polar.Teleport and Polar.Teleport.Cancel then pcall(function() Polar.Teleport:Cancel() end) end
+        CitizenRunning = false
+    end)
+end
+
 -- ==================== INTERFAZ Y CONTROLES SEA 3 ====================
 
 local BossNamesList = {}
@@ -1133,6 +1858,165 @@ if Polar.UpdateBossHunterStatus then
 end
 
 if TabQuest then
+    clearTabSections(TabQuest)
+
+    TabQuest:AddSection("Misiones Sea 3")
+
+    HornedManStatusPara = TabQuest:AddParagraph({
+        Title = "Horned Man (Rainbow Haki)",
+        Text = "Cargando estado..."
+    })
+
+    HornedManToggleObj = TabQuest:AddToggle({
+        Name = "Auto Horned Man (Rainbow Haki)",
+        Default = getgenv().PolarAutoHornedManEnabled == true,
+        Callback = function(Value)
+            getgenv().PolarAutoHornedManEnabled = Value
+            if Value then
+                getgenv().PolarAutoCitizenEnabled = false
+                if CitizenToggleObj and CitizenToggleObj.Set then
+                    pcall(function() CitizenToggleObj:Set(false) end)
+                end
+                startHornedManLoop()
+            else
+                releaseQuestHover()
+            end
+        end
+    })
+
+    TabQuest:AddButton({
+        Name = "Ir a Horned Man",
+        Callback = function()
+            Polar.Functions:TravelToHornedMan()
+            notifySea3("Yendo a Horned Man", 2)
+        end
+    })
+
+    CitizenStatusPara = TabQuest:AddParagraph({
+        Title = "Citizen (Musketeer Hat)",
+        Text = "Cargando estado..."
+    })
+
+    CitizenToggleObj = TabQuest:AddToggle({
+        Name = "Auto Citizen Quest (Musketeer Hat)",
+        Default = getgenv().PolarAutoCitizenEnabled == true,
+        Callback = function(Value)
+            getgenv().PolarAutoCitizenEnabled = Value
+            if Value then
+                getgenv().PolarAutoHornedManEnabled = false
+                if HornedManToggleObj and HornedManToggleObj.Set then
+                    pcall(function() HornedManToggleObj:Set(false) end)
+                end
+                startCitizenLoop()
+            else
+                releaseQuestHover()
+            end
+        end
+    })
+
+    TabQuest:AddButton({
+        Name = "Ir a Citizen",
+        Callback = function()
+            Polar.Functions:TravelToCitizen()
+            notifySea3("Yendo a Citizen", 2)
+        end
+    })
+
+    TabQuest:AddButton({
+        Name = "Ir a Tesoro Citizen",
+        Callback = function()
+            Polar.Functions:TravelToCitizenTreasure()
+            notifySea3("Yendo a tesoro en Floating Turtle", 2)
+        end
+    })
+
+    TabQuest:AddButton({
+        Name = "Actualizar Estado Misiones",
+        Callback = function()
+            task.spawn(function()
+                local hInfo = Polar.Functions:GetHornedManStatus()
+                local cInfo = Polar.Functions:GetCitizenStatus()
+                UpdateSea3Para(HornedManStatusPara, formatHornedManCard(hInfo))
+                UpdateSea3Para(CitizenStatusPara, formatCitizenCard(cInfo))
+                notifySea3("Estados de Horned Man y Citizen actualizados", 2)
+            end)
+        end
+    })
+
+    -- Selector de misiones generales Sea 3 (Lv. 1500 - 2700+)
+    local sea3QuestOptions = {}
+    local sea3QuestByLabel = {}
+    for _, q in ipairs(Polar.Data.QuestInfo) do
+        local tag = q.isBoss and " [Boss]" or ""
+        local lbl = string.format("Lv.%d - %s (%s)%s", q.lvl, q.name, q.island, tag)
+        table.insert(sea3QuestOptions, lbl)
+        sea3QuestByLabel[lbl] = q
+    end
+    local selectedSea3Quest = sea3QuestByLabel[sea3QuestOptions[1]]
+
+    local function formatQuestInfo(q)
+        if not q then return "Selecciona una mision." end
+        return string.format(
+            "Enemigo: %s%s\nNivel Req: %d | Isla: %s\nNPC: %s | Quest: %s (#%d)",
+            q.name, q.isBoss and " (Boss)" or "", q.lvl, q.island,
+            tostring(q.giver or "N/A"), tostring(q.q), tonumber(q.ql) or 1
+        )
+    end
+
+    local QuestDetailPara = TabQuest:AddParagraph({
+        Title = "Mision Seleccionada",
+        Text = formatQuestInfo(selectedSea3Quest)
+    })
+
+    TabQuest:AddDropdown({
+        Name = "Seleccionar Mision Sea 3",
+        Options = sea3QuestOptions,
+        Default = sea3QuestOptions[1],
+        Callback = function(val)
+            selectedSea3Quest = sea3QuestByLabel[val] or selectedSea3Quest
+            UpdateSea3Para(QuestDetailPara, formatQuestInfo(selectedSea3Quest))
+        end
+    })
+
+    TabQuest:AddButton({
+        Name = "Ir a NPC de Mision",
+        Callback = function()
+            if not selectedSea3Quest then return end
+            local targetCF = (Polar.World and Polar.World.GetQuestGiverCFrame and Polar.World:GetQuestGiverCFrame(selectedSea3Quest.q, selectedSea3Quest.ql, selectedSea3Quest.name))
+                or (selectedSea3Quest.giver and Polar.World and Polar.World.FindNPC and Polar.World:FindNPC(selectedSea3Quest.giver))
+                or selectedSea3Quest.pos
+            if typeof(targetCF) == "Vector3" then targetCF = CFrame.new(targetCF) end
+            if targetCF and Polar.Teleport and Polar.Teleport.To then
+                Polar.Teleport:To(targetCF * CFrame.new(0, 2, 3))
+                notifySea3("Yendo a " .. tostring(selectedSea3Quest.giver or selectedSea3Quest.island), 2)
+            end
+        end
+    })
+
+    TabQuest:AddButton({
+        Name = "Aceptar Mision Seleccionada",
+        Callback = function()
+            if not selectedSea3Quest or not CommF then return end
+            task.spawn(function()
+                local targetCF = (Polar.World and Polar.World.GetQuestGiverCFrame and Polar.World:GetQuestGiverCFrame(selectedSea3Quest.q, selectedSea3Quest.ql, selectedSea3Quest.name))
+                    or (selectedSea3Quest.giver and Polar.World and Polar.World.FindNPC and Polar.World:FindNPC(selectedSea3Quest.giver))
+                    or selectedSea3Quest.pos
+                if typeof(targetCF) == "Vector3" then targetCF = CFrame.new(targetCF) end
+                if targetCF and Polar.Teleport and Polar.Teleport.To then
+                    Polar.Teleport:To(targetCF * CFrame.new(0, 2, 3))
+                    task.wait(0.35)
+                end
+                local hasAny = Polar.QuestEngine and Polar.QuestEngine.HasActiveQuest and Polar.QuestEngine:HasActiveQuest()
+                if hasAny then
+                    pcall(function() CommF:InvokeServer("AbandonQuest") end)
+                    task.wait(0.2)
+                end
+                local ok, res = pcall(function() return CommF:InvokeServer("StartQuest", selectedSea3Quest.q, selectedSea3Quest.ql) end)
+                notifySea3(ok and ("Mision solicitada: " .. selectedSea3Quest.name) or ("Error: " .. tostring(res)), 3)
+            end)
+        end
+    })
+
     TabQuest:AddSection("Special Events")
 
     TabQuest:AddToggle({
@@ -1205,9 +2089,19 @@ if TabQuest then
             Polar.Functions:AutoKillLongma()
         end
     })
+    -- Refresh inicial asincrono de Horned Man y Citizen en TabQuest
+    task.spawn(function()
+        if not isSea3SessionAlive() then return end
+        local hInfo = Polar.Functions:GetHornedManStatus()
+        local cInfo = Polar.Functions:GetCitizenStatus()
+        UpdateSea3Para(HornedManStatusPara, formatHornedManCard(hInfo))
+        UpdateSea3Para(CitizenStatusPara, formatCitizenCard(cInfo))
+    end)
 end
 
 if TabStatus then
+    clearTabSections(TabStatus)
+
     local BS = Polar.BossSystem
     if BS and BS.InitTracker then
         BS.InitTracker()
@@ -1298,6 +2192,7 @@ if TabStatus then
     local LabelElitePirates = TabStatus:AddParagraph({ Title = "Elite Hunter", Text = "Scanning..." })
     local LabelMirage = TabStatus:AddParagraph({ Title = "Mirage Island", Text = "Scanning ocean..." })
     local LabelSoulReaper = TabStatus:AddParagraph({ Title = "Soul Reaper", Text = "Scanning..." })
+    local LabelSea3Quests = TabStatus:AddParagraph({ Title = "Misiones Sea 3", Text = "Scanning..." })
 
     local function getMoonPhase()
         local lighting = game:GetService("Lighting")
@@ -1312,52 +2207,38 @@ if TabStatus then
     end
 
     local EliteNames = {"Urban", "Deandre", "Diablo"}
+    local lastQuestSummaryAt = 0
+    local lastQuestSummaryText = "Misiones Sea 3: Consultando..."
 
     task.spawn(function()
-        while true do
-            task.wait(4)
+        while isSea3SessionAlive() do
             pcall(function()
-                local enemies = workspace:FindFirstChild("Enemies")
-                local characters = workspace:FindFirstChild("Characters")
                 local map = workspace:FindFirstChild("Map") or workspace
 
-                -- 1. rip_indra
-                local indraMob = (enemies and (enemies:FindFirstChild("rip_indra") or enemies:FindFirstChild("rip_indra True Form"))) or (characters and characters:FindFirstChild("rip_indra True Form"))
-                if indraMob then
-                    local hum = indraMob:FindFirstChildOfClass("Humanoid")
-                    local hp = hum and math.floor(hum.Health) or 0
-                    local maxHp = hum and math.floor(hum.MaxHealth) or 1
-                    local pct = math.floor((hp / math.max(1, maxHp)) * 100)
-                    UpdatePara(LabelRipIndra, string.format("Nombre: rip_indra\nIsla: Castle on Sea\nEstado: Vivo\nVida: %d%%", pct))
-                else
-                    UpdatePara(LabelRipIndra, "Nombre: rip_indra\nIsla: Castle on Sea\nEstado: Muerto")
+                -- Helper de formato con soporte ReplicatedStorage (NPCStreaming)
+                local function formatBossRadar(displayName, islandFallback, names)
+                    local mob, container, _, hp, maxHp = findLiveMobAnywhere(names)
+                    if mob then
+                        local pct = (hp and maxHp and maxHp > 0) and math.floor((hp / maxHp) * 100) or nil
+                        local st = (container == "ReplicatedStorage") and "Vivo (Streaming)" or "Vivo"
+                        if pct then
+                            return string.format("Nombre: %s\nIsla: %s\nEstado: %s\nVida: %d%%", displayName, islandFallback, st, pct)
+                        end
+                        return string.format("Nombre: %s\nIsla: %s\nEstado: %s", displayName, islandFallback, st)
+                    end
+                    return string.format("Nombre: %s\nIsla: %s\nEstado: Muerto", displayName, islandFallback)
                 end
+
+                -- 1. rip_indra
+                UpdatePara(LabelRipIndra, formatBossRadar("rip_indra", "Castle on Sea", {"rip_indra True Form", "rip_indra"}))
 
                 -- 2. Cake Prince
-                local princeMob = enemies and enemies:FindFirstChild("Cake Prince")
-                if princeMob then
-                    local hum = princeMob:FindFirstChildOfClass("Humanoid")
-                    local hp = hum and math.floor(hum.Health) or 0
-                    local maxHp = hum and math.floor(hum.MaxHealth) or 1
-                    local pct = math.floor((hp / math.max(1, maxHp)) * 100)
-                    UpdatePara(LabelCakePrince, string.format("Nombre: Cake Prince\nIsla: Mirror Dimension\nEstado: Vivo\nVida: %d%%", pct))
-                else
-                    UpdatePara(LabelCakePrince, "Nombre: Cake Prince\nIsla: Sea of Treats\nEstado: Muerto")
-                end
+                UpdatePara(LabelCakePrince, formatBossRadar("Cake Prince", "Sea of Treats", "Cake Prince"))
 
                 -- 3. Dough King
-                local doughMob = enemies and enemies:FindFirstChild("Dough King")
-                if doughMob then
-                    local hum = doughMob:FindFirstChildOfClass("Humanoid")
-                    local hp = hum and math.floor(hum.Health) or 0
-                    local maxHp = hum and math.floor(hum.MaxHealth) or 1
-                    local pct = math.floor((hp / math.max(1, maxHp)) * 100)
-                    UpdatePara(LabelDoughKing, string.format("Nombre: Dough King\nIsla: Mirror Dimension\nEstado: Vivo\nVida: %d%%", pct))
-                else
-                    UpdatePara(LabelDoughKing, "Nombre: Dough King\nIsla: Sea of Treats\nEstado: Muerto")
-                end
+                UpdatePara(LabelDoughKing, formatBossRadar("Dough King", "Sea of Treats", "Dough King"))
 
-                -- 4. Elite Hunter (Escaneo seguro local sin sobrescribir misiones activas en servidor)
+                -- 4. Elite Hunter (Escaneo seguro local incluyendo ReplicatedStorage)
                 local eliteInfo = nil
                 local hasQuest = Polar.HasEliteQuest and Polar.HasEliteQuest()
                 pcall(function()
@@ -1374,28 +2255,29 @@ if TabStatus then
                     end
                 end)
 
+                local liveElite, eliteContainer, elitePos, eHp, eMaxHp = findLiveMobAnywhere(EliteNames)
+                if not eliteInfo and liveElite then
+                    eliteInfo = {
+                        name = liveElite.Name,
+                        island = FindNearestSea3IslandName(elitePos),
+                    }
+                    Polar.LastEliteInfo = eliteInfo
+                end
+
                 if not eliteInfo and hasQuest and Polar.LastEliteInfo then
                     eliteInfo = Polar.LastEliteInfo
                 end
 
                 if eliteInfo then
-                    local liveMob = nil
-                    if enemies then
-                        for _, child in ipairs(enemies:GetChildren()) do
-                            if string.find(child.Name, eliteInfo.name) then
-                                liveMob = child
-                                break
-                            end
-                        end
-                    end
-
                     local suffix = hasQuest and " (Misión Activa)" or ""
-                    if liveMob then
-                        local hum = liveMob:FindFirstChildOfClass("Humanoid")
-                        local hp = hum and math.floor(hum.Health) or 0
-                        local maxHp = hum and math.floor(hum.MaxHealth) or 1
-                        local pct = math.floor((hp / math.max(1, maxHp)) * 100)
-                        UpdatePara(LabelElitePirates, string.format("Nombre: %s\nIsla: %s\nEstado: Vivo%s\nVida: %d%%", eliteInfo.name, eliteInfo.island, suffix, pct))
+                    if liveElite then
+                        local st = (eliteContainer == "ReplicatedStorage") and "Vivo (Streaming)" or "Vivo"
+                        local pct = (eHp and eMaxHp and eMaxHp > 0) and math.floor((eHp / eMaxHp) * 100) or nil
+                        if pct then
+                            UpdatePara(LabelElitePirates, string.format("Nombre: %s\nIsla: %s\nEstado: %s%s\nVida: %d%%", eliteInfo.name, eliteInfo.island, st, suffix, pct))
+                        else
+                            UpdatePara(LabelElitePirates, string.format("Nombre: %s\nIsla: %s\nEstado: %s%s", eliteInfo.name, eliteInfo.island, st, suffix))
+                        end
                     else
                         UpdatePara(LabelElitePirates, string.format("Nombre: %s\nIsla: %s\nEstado: Vivo%s", eliteInfo.name, eliteInfo.island, suffix))
                     end
@@ -1416,17 +2298,30 @@ if TabStatus then
                 end
 
                 -- 6. Soul Reaper
-                local reaperMob = enemies and enemies:FindFirstChild("Soul Reaper")
-                if reaperMob then
-                    local hum = reaperMob:FindFirstChildOfClass("Humanoid")
-                    local hp = hum and math.floor(hum.Health) or 0
-                    local maxHp = hum and math.floor(hum.MaxHealth) or 1
-                    local pct = math.floor((hp / math.max(1, maxHp)) * 100)
-                    UpdatePara(LabelSoulReaper, string.format("Nombre: Soul Reaper\nIsla: Haunted Castle\nEstado: Vivo\nVida: %d%%", pct))
-                else
-                    UpdatePara(LabelSoulReaper, "Nombre: Soul Reaper\nIsla: Haunted Castle\nEstado: Muerto")
+                UpdatePara(LabelSoulReaper, formatBossRadar("Soul Reaper", "Haunted Castle", "Soul Reaper"))
+
+                -- 7. Live Horned Man / Citizen / Luna resumen
+                if (os.clock() - lastQuestSummaryAt) >= 12 then
+                    lastQuestSummaryAt = os.clock()
+                    local hInfo = Polar.Functions:GetHornedManStatus()
+                    local cInfo = Polar.Functions:GetCitizenStatus()
+                    lastQuestSummaryText = string.format(
+                        "Horned Man: %s\nCitizen: %s\nLuna: %s",
+                        hInfo.summary or "N/A",
+                        cInfo.summary or "N/A",
+                        getMoonPhase()
+                    )
+                    UpdatePara(HornedManStatusPara, formatHornedManCard(hInfo))
+                    UpdatePara(CitizenStatusPara, formatCitizenCard(cInfo))
+                end
+                UpdatePara(LabelSea3Quests, lastQuestSummaryText)
+
+                -- Actualizar tarjeta de boss seleccionado en vivo
+                if LabelSelectedBossInfo then
+                    UpdatePara(LabelSelectedBossInfo, GetBossStatusCard(SelectedStatusBoss))
                 end
             end)
+            task.wait(4)
         end
     end)
 end
@@ -1437,7 +2332,7 @@ print("Sea 3 active: Boss Inspector & World Radar initialized.")
 -- ==================== 6. AUTO TYRANT OF THE SKIES ====================
 local TyrantWasRunning = false
 task.spawn(function()
-    while true do
+    while isSea3SessionAlive() do
         task.wait(0.4)
         if getgenv().PolarAutoTyrant then
             TyrantWasRunning = true
