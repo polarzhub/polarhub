@@ -4170,6 +4170,20 @@ task.spawn(function()
   task.wait(0.5)
   continue
  end
+
+ -- DECONFLICTION: Allow seasonal Events module to temporarily yield Core AutoFarm cleanly
+ if Polar.AutoFarmPaused then
+  if Polar.Combat and type(Polar.Combat.ReleaseHover) == "function" then
+   pcall(Polar.Combat.ReleaseHover, Polar.Combat, "core_farm")
+  end
+  local plat = workspace:FindFirstChild("PolarFarmPlat")
+  if plat then plat:Destroy() end
+  local hoverBv = hrp:FindFirstChild("Polar_PlayerHover")
+  if hoverBv then hoverBv:Destroy() end
+  Polar.Data.CurrentState = "PAUSED_" .. tostring(Polar.AutoFarmPaused)
+  task.wait(0.4)
+  continue
+ end
  
  if not anyFarmActive then
  Polar.Data.CurrentState = "IDLE"
@@ -4542,6 +4556,11 @@ task.spawn(function()
 
 		-- DECONFLICTION: If PolarMastery is active, it handles M1 and skill attacks exclusively
 		if getgenv().PolarMastery and (getgenv().PolarMastery.AutoBones or getgenv().PolarMastery.AutoFarm or getgenv().PolarMastery.AutoFarmBoss or getgenv().PolarMastery.AutoKillAllBosses) then
+			task.wait(0.3)
+			continue
+		end
+
+		if Polar.AutoFarmPaused then
 			task.wait(0.3)
 			continue
 		end

@@ -12,6 +12,7 @@ local CollectionService = game:GetService("CollectionService")
 local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local LocalPlayer = Players.LocalPlayer
@@ -86,6 +87,23 @@ local CONST = {
         Chest = 9,
         Height = 14,
     },
+    SPILL_FLIGHT = {
+        Base = 0.5,
+        PerStud = 1 / 90,
+    },
+    GIFT_MOB_WINDUP = 0.7,
+    GACHA_LOCATIONS = {
+        Sea3 = Vector3.new(-12488.67, 336.26, -7445.76),
+        Sea2 = Vector3.new(-380.5, 73.2, 299.9),
+        Sea1 = Vector3.new(-1461.0, 30.0, -51.0),
+    },
+    DECOY_KEYCODES = {
+        Enum.KeyCode.One,
+        Enum.KeyCode.Two,
+        Enum.KeyCode.Three,
+        Enum.KeyCode.Four,
+        Enum.KeyCode.Five,
+    },
 }
 
 -- ==============================================================================
@@ -106,6 +124,7 @@ local Config = {
     AutoEnterKrampusGate = true,
     AutoBlizzardShelter = true,
     UseSkillsOnKrampus = true,
+    AutoTPFestiveGacha = true,
     ESPEnabled = false,
 
     SelectedDestination = "PresentPad (Regalo Gigante)",
@@ -126,10 +145,32 @@ local State = {
     LastSummonCall = 0,
     LastRestockCall = 0,
     LastBoxHit = 0,
+    LastBrokenBoxPos = nil,
+    LastBrokenBoxAt = 0,
+    LastBrokenHadMob = false,
     LastRingClick = 0,
     LastDlgClick = 0,
+    LastPromptAt = 0,
+    LastSkillAt = 0,
+    SkillCycle = 0,
     IndoorsStartedAt = 0,
+    ChimneyTransitionUntil = 0,
+    SleighBusyUntil = 0,
+    LastEnteredMouth = nil,
+    LastEnteredAt = 0,
+    CurrentHouse = nil,
+    FinishCF = nil,
+    PendingHouse = nil, -- { house, cue, token, args, receivedAt }
+    RichManOrigin = nil,
+    DecoyTrackedModel = nil,
+    DecoyLastModels = nil,
+    DecoyAttemptedTokens = {},
+    SnowballFightUntil = 0,
+    LastSnowballMoveAt = 0,
+    ActiveRings = {}, -- [id] = { id, spotCF, parts, radius, raw }
+    ClaimCooldown = {}, -- [key] = expireClock
     CooldownChimneys = {}, -- [BasePart] = expireServerTime
+    ModuleCache = {},
     Connections = {},
     ESPObjects = {}, -- [Instance] = { Highlight?, Billboard?, Label? }
 }
@@ -239,11 +280,83 @@ local function IsAtNorthPole()
     return false
 end
 
+local function GetChristmasScriptModule(relPath)
+    if State.ModuleCache[relPath] ~= nil then
+        return State.ModuleCache[relPath] or nil
+    end
+    local ok, mod = pcall(function()
+        local cl = LocalPlayer:FindFirstChild("PlayerScripts") and LocalPlayer.PlayerScripts:FindFirstChild("ChristmasLocal")
+        if not cl then return false end
+        local cur = cl
+        for seg in string.gmatch(relPath, "[^%.]+") do
+            cur = cur and cur:FindFirstChild(seg)
+        end
+        if cur and cur:IsA("ModuleScript") then
+            return require(cur)
+        end
+        return false
+    end)
+    if ok and type(mod) == "table" then
+        State.ModuleCache[relPath] = mod
+        return mod
+    end
+    State.ModuleCache[relPath] = false
+    return nil
+end
+
+local function GetDialogueController()
+    if State.ModuleCache._DialogueController ~= nil then
+        return State.ModuleCache._DialogueController or nil
+    end
+    local ok, dc = pcall(function()
+        local m = ReplicatedStorage:FindFirstChild("DialogueController")
+        return m and require(m) or false
+    end)
+    State.ModuleCache._DialogueController = (ok and type(dc) == "table") and dc or false
+    return State.ModuleCache._DialogueController or nil
+end
+
+local function IsSleighBusy()
+    if LocalPlayer:GetAttribute("ChristmasSleighRider") ~= nil then
+        return true
+    end
+    return os.clock() < (State.SleighBusyUntil or 0)
+end
+
 local function IsIndoors()
     local char = LocalPlayer.Character
-    if not char then return false end
-    local ok, res = pcall(CollectionService.HasTag, CollectionService, char, CONST.INDOORS_TAG)
-    return ok and res == true
+    local okLp, resLp = pcall(CollectionService.HasTag, CollectionService, LocalPlayer, CONST.INDOORS_TAG)
+    if okLp and resLp == true then
+        return true
+    end
+    if char then
+        local okCh, resCh = pcall(CollectionService.HasTag, CollectionService, char, CONST.INDOORS_TAG)
+        if okCh and resCh == true then
+            return true
+        end
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        local map = workspace:FindFirstChild("Map")
+        if hrp and hrp:IsA("BasePart") and hrp.Position.Y < -4500 and map and map:FindFirstChild("ChristmasChimneyRooms") then
+            return true
+        end
+    end
+    return false
+end
+
+local function IsSceneCutsceneLocked(char, hrp)
+    if os.clock() < (State.ChimneyTransitionUntil or 0) then
+        return true
+    end
+    if hrp and hrp.Anchored then
+        return true
+    end
+    if char then
+        local dm = char:GetAttribute("DisableMovement")
+        if dm ~= nil and dm ~= false and dm ~= 0 then
+            return true
+        end
+    end
+    return false
 end
 
 local function IsKrampusOpen()
@@ -258,7 +371,7 @@ end
 
 local function MoveToCF(targetCF, opts)
     if not targetCF then return false end
-    if IsIndoors() then
+    if IsIndoors() and not (opts and opts.allowIndoors) then
         CancelMove()
         return false
     end
@@ -291,7 +404,34 @@ end
 
 local function ReleaseCombatHover()
     if Polar and Polar.Combat and type(Polar.Combat.ReleaseHover) == "function" then
-        pcall(Polar.Combat.ReleaseHover, Polar.Combat)
+        pcall(Polar.Combat.ReleaseHover, Polar.Combat, "events")
+    end
+end
+
+local function PrepareCharacterForSleigh()
+    CancelMove()
+    ReleaseCombatHover()
+    local char, hrp, hum = GetCharParts()
+    if not char or not hrp or not hum then return end
+    local legacyBv = hrp:FindFirstChild("Polar_PlayerHover")
+    if legacyBv then pcall(legacyBv.Destroy, legacyBv) end
+    local corePlat = workspace:FindFirstChild("PolarFarmPlat")
+    if corePlat then pcall(corePlat.Destroy, corePlat) end
+
+    if hum.Sit then
+        hum.Sit = false
+        local okTag, seated = pcall(CollectionService.HasTag, CollectionService, char, "ServerSeated")
+        if okTag and seated then
+            local seatRemote = GetNetRemote("ServerSeat", false)
+            if seatRemote and seatRemote:IsA("RemoteEvent") then
+                pcall(seatRemote.FireServer, seatRemote, "Stand", nil)
+            end
+        end
+        task.wait(0.15)
+    end
+    if hrp.Parent then
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
     end
 end
 
@@ -319,6 +459,25 @@ local function FindLiveNPC(npcName)
         if found then return found end
     end
     return nil
+end
+
+local function GetGachaCF()
+    local live = FindLiveNPC(CONST.GACHA_NPC)
+    if live then
+        return CFrame.new(live:GetPivot().Position + Vector3.new(0, 2, 5))
+    end
+    local rsNpcs = ReplicatedStorage:FindFirstChild("NPCs")
+    local template = rsNpcs and rsNpcs:FindFirstChild(CONST.GACHA_NPC)
+    if template then
+        return CFrame.new(template:GetPivot().Position + Vector3.new(0, 2, 5))
+    end
+    local pId = game.PlaceId
+    if pId == 7449423635 or pId == 100117331123089 or pId == 100117331123088 then
+        return CFrame.new(CONST.GACHA_LOCATIONS.Sea3 + Vector3.new(0, 2, 5))
+    elseif pId == 4442272183 or pId == 79091703265657 then
+        return CFrame.new(CONST.GACHA_LOCATIONS.Sea2 + Vector3.new(0, 2, 5))
+    end
+    return CFrame.new(CONST.GACHA_LOCATIONS.Sea1 + Vector3.new(0, 2, 5))
 end
 
 local function GetNPCOrFallbackCF(npcName, fallbackCF)
@@ -407,13 +566,29 @@ function EventsAPI.CallOfficialSleigh(waitForArrival)
         return true
     end
 
-    CancelMove()
+    if IsSleighBusy() then
+        if waitForArrival then
+            local deadline = os.clock() + 14
+            while os.clock() < deadline and IsAlive() do
+                if IsAtNorthPole() then
+                    task.wait(0.4)
+                    return true
+                end
+                task.wait(0.25)
+            end
+            return IsAtNorthPole()
+        end
+        return true
+    end
+
+    PrepareCharacterForSleigh()
     local sleighRemote = GetRemote(CONST.SLEIGH_REMOTE)
     if sleighRemote and sleighRemote:IsA("RemoteEvent") then
-        if now - State.LastSleighCall < 2.0 then
+        if now - State.LastSleighCall < 2.5 then
             return false
         end
         State.LastSleighCall = now
+        State.SleighBusyUntil = now + 10
 
         local char = LocalPlayer.Character
         if char then
@@ -431,14 +606,16 @@ function EventsAPI.CallOfficialSleigh(waitForArrival)
         Notify("Eventos", "Trineo Oficial de Santa activado rumbo a North Pole.", 4)
 
         if waitForArrival then
-            local deadline = os.clock() + 14
+            local deadline = os.clock() + 15
             while os.clock() < deadline and IsAlive() do
                 if IsAtNorthPole() then
+                    State.SleighBusyUntil = 0
                     task.wait(0.4)
                     return true
                 end
                 task.wait(0.25)
             end
+            State.SleighBusyUntil = 0
             return IsAtNorthPole()
         end
         return true
@@ -447,6 +624,23 @@ function EventsAPI.CallOfficialSleigh(waitForArrival)
     Notify("Eventos", "Usando fallback TeleportToSpawn -> Christmas...", 3)
     InvokeCommF("TeleportToSpawn", "Christmas")
     return IsAtNorthPole()
+end
+
+function EventsAPI.TeleportToGacha()
+    if IsIndoors() then
+        Notify("Festive Gacha", "Sal de la casa antes de viajar al Gacha.", 3)
+        return false
+    end
+    local _, hrp = GetCharParts()
+    if not hrp then return false end
+    local targetCF = GetGachaCF()
+    if (hrp.Position - targetCF.Position).Magnitude <= 14 then
+        return true
+    end
+    ReleaseCombatHover()
+    SetStatus("Viajando al Blox Fruit Gacha...")
+    MoveToCF(targetCF, { stopDistance = 7 })
+    return true
 end
 
 function EventsAPI.TeleportDestination(destName)
@@ -737,6 +931,7 @@ local function FindUnclaimedSpills(maxDist)
     if not hrp then return {} end
     local found = {}
     local seenFolder = {}
+    local clkNow = os.clock()
 
     local function scanTag(tagName)
         for _, folder in ipairs(CollectionService:GetTagged(tagName)) do
@@ -744,6 +939,8 @@ local function FindUnclaimedSpills(maxDist)
                 seenFolder[folder] = true
                 local owner = folder:GetAttribute("SpillOwner")
                 if owner == nil or owner == LocalPlayer.UserId then
+                    local origin = folder:GetAttribute("SpillOrigin")
+                    local started = tonumber(folder:GetAttribute("SpillStarted"))
                     for attrName, restPos in pairs(folder:GetAttributes()) do
                         if typeof(restPos) == "Vector3" then
                             local pieceId = nil
@@ -756,16 +953,27 @@ local function FindUnclaimedSpills(maxDist)
                                 isChest = true
                             end
                             if pieceId then
-                                local d = (restPos - hrp.Position).Magnitude
-                                if d <= (maxDist or 350) then
-                                    table.insert(found, {
-                                        folder = folder,
-                                        folderName = folder.Name,
-                                        id = pieceId,
-                                        pos = restPos,
-                                        dist = d,
-                                        isChest = isChest,
-                                    })
+                                local key = folder.Name .. ":" .. tostring(pieceId)
+                                local cd = State.ClaimCooldown[key]
+                                if not cd or clkNow >= cd then
+                                    local d = (restPos - hrp.Position).Magnitude
+                                    if d <= (maxDist or 350) then
+                                        local readyAt = 0
+                                        if started and typeof(origin) == "Vector3" then
+                                            local flatDist = Vector2.new(restPos.X - origin.X, restPos.Z - origin.Z).Magnitude
+                                            readyAt = started + CONST.SPILL_FLIGHT.Base + flatDist * CONST.SPILL_FLIGHT.PerStud + 0.08
+                                        end
+                                        table.insert(found, {
+                                            folder = folder,
+                                            folderName = folder.Name,
+                                            key = key,
+                                            id = pieceId,
+                                            pos = restPos,
+                                            dist = d,
+                                            readyAt = readyAt,
+                                            isChest = isChest,
+                                        })
+                                    end
                                 end
                             end
                         end
@@ -796,11 +1004,21 @@ local function ClaimSpillList(spills)
             if d > reach then
                 MoveToCF(CFrame.new(item.pos + Vector3.new(0, 2, 0)), { stopDistance = math.max(2, reach - 2) })
             end
+            if item.readyAt > 0 then
+                local waitFlight = item.readyAt - GetServerNow()
+                if waitFlight > 0 and waitFlight <= 1.35 then
+                    task.wait(waitFlight)
+                elseif waitFlight > 1.35 then
+                    State.ClaimCooldown[item.key] = os.clock() + 0.35
+                    continue
+                end
+            end
             _, hrp = GetCharParts()
-            if hrp then
+            if hrp and item.folder and item.folder.Parent then
                 local flat = Vector3.new(item.pos.X - hrp.Position.X, 0, item.pos.Z - hrp.Position.Z).Magnitude
                 local dy = math.abs(item.pos.Y - hrp.Position.Y)
                 if flat <= reach + 2 and dy <= CONST.SPILL_REACH.Height then
+                    State.ClaimCooldown[item.key] = os.clock() + 0.45
                     pcall(claimRemote.FireServer, claimRemote, CONST.SPILL_CLAIM_CMD, item.folderName, item.id)
                     claimedAny = true
                     task.wait(0.06)
@@ -843,18 +1061,30 @@ local function FightEnemyModel(model, opts)
     local desiredCF = ePart.CFrame * CFrame.new(0, hoverH, 0)
 
     if (hrp.Position - desiredCF.Position).Magnitude > 22 then
-        MoveToCF(desiredCF, { stopDistance = 8 })
+        MoveToCF(desiredCF, { stopDistance = 8, allowIndoors = opts.allowIndoors == true })
     elseif Polar and Polar.Combat and type(Polar.Combat.MaintainHover) == "function" then
         pcall(Polar.Combat.MaintainHover, Polar.Combat, ePart, hoverH, { owner = "events", preventFallState = true })
     else
         hrp.CFrame = desiredCF
     end
 
+    if opts.useSkills == true and Polar and Polar.Combat and type(Polar.Combat.CastKey) == "function" then
+        local now = os.clock()
+        if now - (State.LastSkillAt or 0) >= 0.95 then
+            State.LastSkillAt = now
+            local keys = { "Z", "X", "C" }
+            State.SkillCycle = (State.SkillCycle % #keys) + 1
+            local key = keys[State.SkillCycle]
+            task.spawn(function()
+                pcall(Polar.Combat.CastKey, Polar.Combat, key, 0.22, ePart, { owner = "events" })
+            end)
+        end
+    end
+
     if Polar and Polar.Combat and type(Polar.Combat.ExecuteAttack) == "function" then
         pcall(Polar.Combat.ExecuteAttack, Polar.Combat, model, ePart, {
             owner = "events",
             hoverHeight = hoverH,
-            useSkills = opts.useSkills == true,
             allowAnyBasePart = true,
         })
         return true
@@ -912,16 +1142,31 @@ local function HitGiftBox(boxModel)
             pcall(tool.Activate, tool)
         end
     end
+
+    -- Registrar si la caja se rompio para esperar el spawn del ladron (MOB_WINDUP = 0.7s)
+    if boxModel:GetAttribute("GiftBoxState") == "Broken" or (tonumber(boxModel:GetAttribute("GiftBoxHits")) or 0) >= 2 then
+        State.LastBrokenBoxPos = boxPos
+        State.LastBrokenBoxAt = now
+        State.LastBrokenHadMob = (boxModel:GetAttribute("GiftBoxMob") == true)
+    end
     return true
 end
 
 -- ==============================================================================
--- 9. CHIMENEAS E INDOORS (Santa + RoomRings + DialogueController)
+-- 9. CHIMENEAS E INDOORS (SOLVER COMPLETO PARA LAS 41 VARIANTES DE HOUSEFX)
 -- ==============================================================================
 local function FindBestOpenChimney(maxDist)
     local _, hrp = GetCharParts()
     if not hrp then return nil, math.huge end
     local now = GetServerNow()
+
+    -- Podar entradas viejas / removidas
+    for mouthPart, cdUntil in pairs(State.CooldownChimneys) do
+        if not mouthPart or not mouthPart.Parent or now >= cdUntil then
+            State.CooldownChimneys[mouthPart] = nil
+        end
+    end
+
     local best, bestDist = nil, maxDist or math.huge
     for _, mouth in ipairs(CollectionService:GetTagged(CONST.CHIMNEY_TAG)) do
         if mouth:IsA("BasePart") and mouth:IsDescendantOf(workspace) and mouth:GetAttribute("Open") == true then
@@ -938,72 +1183,736 @@ local function FindBestOpenChimney(maxDist)
     return best, bestDist
 end
 
-local function AdvanceIndoorsScene()
-    local now = os.clock()
+local function IsCharacterTransformed(char)
+    if not char then return false end
+    local ok, isT = pcall(function()
+        local b = require(ReplicatedStorage.Util.BonusMomentInteraction)
+        return b and type(b.isTransformed) == "function" and b.isTransformed(char)
+    end)
+    return ok and isT == true
+end
 
-    -- 1. Si existe un ChristmasTalkRings activo, moverse al anillo y enviar clic/tap tras entrar
-    local talkFolder = workspace:FindFirstChild("ChristmasTalkRings")
-    if talkFolder then
-        local _, hrp = GetCharParts()
-        for _, child in ipairs(talkFolder:GetChildren()) do
-            if child:IsA("BasePart") and child.Name == "TalkHint" and hrp then
-                local pos = child.Position
-                if (hrp.Position - pos).Magnitude > 6 then
-                    MoveToCF(CFrame.new(pos + Vector3.new(0, 2, 0)), { stopDistance = 3 })
-                    task.wait(0.2)
-                elseif now - State.LastRingClick >= 0.65 then
-                    State.LastRingClick = now
-                    pcall(function()
-                        VirtualInputManager:SendMouseButtonEvent(400, 300, 0, true, game, 1)
-                        task.wait(0.05)
-                        VirtualInputManager:SendMouseButtonEvent(400, 300, 0, false, game, 1)
-                    end)
+local function FireButtonCleanly(btn)
+    if not btn or not btn:IsA("GuiButton") then return false end
+    if firesignal then
+        local fired = false
+        if getconnections then
+            local ok1, c1 = pcall(getconnections, btn.Activated)
+            if ok1 and type(c1) == "table" and #c1 > 0 then
+                pcall(firesignal, btn.Activated)
+                fired = true
+            end
+            local ok2, c2 = pcall(getconnections, btn.MouseButton1Click)
+            if not fired and ok2 and type(c2) == "table" and #c2 > 0 then
+                pcall(firesignal, btn.MouseButton1Click)
+                fired = true
+            end
+            if fired then return true end
+        end
+        pcall(firesignal, btn.Activated)
+        pcall(firesignal, btn.MouseButton1Click)
+        return true
+    end
+    return false
+end
+
+local function AdvanceIndoorsDialogue()
+    local now = os.clock()
+    if now - State.LastDlgClick < 0.28 then return false end
+
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if pg then
+        -- 1. UI React oficial (DialogueGui): Activated en Option* y PageButton
+        local dGui = pg:FindFirstChild("DialogueGui")
+        if dGui and dGui.Enabled then
+            local optList = dGui:FindFirstChild("OptionsList", true)
+            if optList then
+                for _, d in ipairs(optList:GetDescendants()) do
+                    if d:IsA("GuiButton") and d.Visible and d.Active then
+                        local lbl = d:FindFirstChildWhichIsA("TextLabel")
+                        local txt = string.lower((d:IsA("TextButton") and d.Text or "") .. " " .. (lbl and lbl.Text or "") .. " " .. (d.Parent and d.Parent.Name or ""))
+                        if not string.find(txt, "cancel") and not string.find(txt, "nevermind") and not string.find(txt, "close") then
+                            State.LastDlgClick = now
+                            if FireButtonCleanly(d) then return true end
+                        end
+                    end
                 end
-                break
+            end
+
+            local win = dGui:FindFirstChild("DialogueWindow", true)
+            if win then
+                local pageBtn = win:FindFirstChild("PageButton", true)
+                if pageBtn and pageBtn:IsA("GuiButton") and pageBtn.Visible then
+                    State.LastDlgClick = now
+                    if FireButtonCleanly(pageBtn) then return true end
+                end
+                for _, d in ipairs(win:GetDescendants()) do
+                    if d:IsA("GuiButton") and d.Visible then
+                        State.LastDlgClick = now
+                        if FireButtonCleanly(d) then return true end
+                    end
+                end
+            end
+        end
+
+        -- 2. Legacy Dialogue (Main.Dialogue)
+        local main = pg:FindFirstChild("Main")
+        local legacyDlg = main and main:FindFirstChild("Dialogue")
+        if legacyDlg and legacyDlg.Visible then
+            local opt1 = legacyDlg:FindFirstChild("Option1") or legacyDlg:FindFirstChild("Next")
+            if opt1 and opt1:IsA("GuiButton") and opt1.Visible then
+                State.LastDlgClick = now
+                if FireButtonCleanly(opt1) then return true end
             end
         end
     end
 
-    -- 2. Avanzar dialogos / opciones de RoomScene cuando estamos adentro (ChristmasIndoors)
-    if now - State.LastDlgClick < 0.35 then return end
-    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-    if not pg then return end
+    -- 3. Failsafe si RoomHouse Reply/Say con token lleva > 2.4s pendiente
+    local pend = State.PendingHouse
+    if pend and (pend.cue == "Say" or pend.cue == "Reply") and type(pend.token) == "number" then
+        if now - (pend.receivedAt or now) >= 2.4 then
+            local remote = GetRemote(CONST.CHIMNEY_REMOTE)
+            if remote and remote:IsA("RemoteEvent") then
+                State.LastDlgClick = now
+                State.PendingHouse = nil
+                pcall(remote.FireServer, remote, "RoomHouse", pend.token, true)
+                return true
+            end
+        end
+    end
 
-    local main = pg:FindFirstChild("Main")
-    local legacyDlg = main and main:FindFirstChild("Dialogue")
-    if legacyDlg and legacyDlg.Visible then
-        local opt1 = legacyDlg:FindFirstChild("Option1") or legacyDlg:FindFirstChild("Next")
-        if opt1 and opt1:IsA("GuiButton") and opt1.Visible then
-            State.LastDlgClick = now
+    return false
+end
+
+local function GetFootHeight(char, hum, hrp)
+    local hip = (hum and hum.RigType ~= Enum.HumanoidRigType.R6) and (hum.HipHeight or 2) or 2
+    local rootH = (hrp and hrp.Size.Y or 2) * 0.5
+    return hip + rootH
+end
+
+local function ResolveRoomFloorPos(x, yHint, z, char, hum, hrp)
+    local refY = yHint or -5980
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.RespectCanCollide = true
+    params.IgnoreWater = true
+    local filter = {}
+    if char then table.insert(filter, char) end
+    local fx = workspace:FindFirstChild("ChristmasRoomFx")
+    if fx then table.insert(filter, fx) end
+    local tr = workspace:FindFirstChild("ChristmasTalkRings")
+    if tr then table.insert(filter, tr) end
+    params.FilterDescendantsInstances = filter
+
+    -- Iniciar el raycast cerca de yHint (+3.5 st, nunca +18 st) para no golpear techos, lamparas ni cornisas (Mantel/Ledge)
+    local hit = workspace:Raycast(Vector3.new(x, refY + 3.5, z), Vector3.new(0, -16, 0), params)
+    local baseY = (hit and hit.Position.Y <= refY + 2.5) and hit.Position.Y or refY
+    return Vector3.new(x, baseY + GetFootHeight(char, hum, hrp) + 0.4, z)
+end
+
+local function ReadActiveRoomRings()
+    local rings = {}
+    local rrFloorById = {}
+    local rr = GetChristmasScriptModule("RoomRings")
+    if rr and debug and type(debug.getupvalues) == "function" then
+        for _, fn in pairs(rr) do
+            if type(fn) == "function" then
+                local okU, uvs = pcall(debug.getupvalues, fn)
+                if okU and type(uvs) == "table" then
+                    for _, uv in pairs(uvs) do
+                        if type(uv) == "table" then
+                            for _, entry in pairs(uv) do
+                                if type(entry) == "table" and entry.Id and entry.Center and entry.Radius then
+                                    rrFloorById[entry.Id] = entry
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local seenId = {}
+    for id, info in pairs(State.ActiveRings) do
+        if info and info.spotCF then
+            seenId[id] = true
+            local liveEntry = rrFloorById[id]
+            table.insert(rings, {
+                id = id,
+                spotCF = info.spotCF,
+                floorY = (liveEntry and liveEntry.Floor) or info.floorY or info.spotCF.Position.Y,
+                radius = info.radius,
+            })
+        end
+    end
+    for id, entry in pairs(rrFloorById) do
+        if not seenId[id] then
+            table.insert(rings, {
+                id = id,
+                spotCF = CFrame.new(entry.Center),
+                floorY = entry.Floor or entry.Center.Y,
+                radius = entry.Radius,
+            })
+        end
+    end
+    return rings
+end
+
+local function FindClosestDescendantByName(root, name, maxDist, hrpPos)
+    if not root or not hrpPos then return nil, math.huge end
+    local best, bestDist = nil, maxDist or 140
+    for _, d in ipairs(root:GetDescendants()) do
+        if d.Name == name and (d:IsA("BasePart") or d:IsA("Model")) then
+            local pos = d:IsA("BasePart") and d.Position or d:GetPivot().Position
+            local dist = (pos - hrpPos).Magnitude
+            if dist < bestDist then
+                bestDist = dist
+                best = d
+            end
+        end
+    end
+    return best, bestDist
+end
+
+local function FindIndoorEnemy(hrp)
+    local enemies = workspace:FindFirstChild("Enemies")
+    if not enemies or not hrp then return nil end
+    local myPos = hrp.Position
+    local best, bestDist = nil, 85
+    for _, mob in ipairs(enemies:GetChildren()) do
+        if mob:IsA("Model") and mob.Name ~= CONST.BOSS_NAME then
+            local mHum = mob:FindFirstChildOfClass("Humanoid")
+            local mPart = FindBestHitPart(mob)
+            if mHum and mHum.Health > 0 and mPart then
+                local mp = mPart.Position
+                if math.abs(mp.X - myPos.X) <= 75 and math.abs(mp.Z - myPos.Z) <= 75 and math.abs(mp.Y - myPos.Y) <= 30 then
+                    local d = (mp - myPos).Magnitude
+                    if d < bestDist then
+                        bestDist = d
+                        best = mob
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function TriggerIndoorPromptOrClick(hrp)
+    local now = os.clock()
+    if now - (State.LastPromptAt or 0) < 0.35 then return false end
+
+    local containers = {}
+    local map = workspace:FindFirstChild("Map")
+    local rooms = map and map:FindFirstChild("ChristmasChimneyRooms")
+    if rooms then table.insert(containers, rooms) end
+    local roomFx = workspace:FindFirstChild("ChristmasRoomFx")
+    if roomFx then table.insert(containers, roomFx) end
+
+    local bestObj, bestKind, bestPos, bestDist, bestMax = nil, nil, nil, 140, 10
+    for _, root in ipairs(containers) do
+        for _, inst in ipairs(root:GetDescendants()) do
+            if inst:IsA("ProximityPrompt") and inst.Enabled then
+                local p = inst.Parent
+                local pos = p and (p:IsA("BasePart") and p.Position or (p:IsA("Model") and p:GetPivot().Position))
+                if pos then
+                    local d = (pos - hrp.Position).Magnitude
+                    if d < bestDist then
+                        bestDist, bestObj, bestKind, bestPos, bestMax = d, inst, "Prompt", pos, inst.MaxActivationDistance or 10
+                    end
+                end
+            elseif inst:IsA("ClickDetector") and (inst.MaxActivationDistance or 0) > 0 then
+                local p = inst.Parent
+                local pos = p and (p:IsA("BasePart") and p.Position or (p:IsA("Model") and p:GetPivot().Position))
+                if pos then
+                    local d = (pos - hrp.Position).Magnitude
+                    if d < bestDist then
+                        bestDist, bestObj, bestKind, bestPos, bestMax = d, inst, "Click", pos, inst.MaxActivationDistance or 16
+                    end
+                end
+            end
+        end
+    end
+
+    if not bestObj or not bestPos then return false end
+
+    local reach = math.max(3.5, math.min(bestMax * 0.65, 8))
+    if bestDist > reach then
+        local standPos = ResolveRoomFloorPos(bestPos.X, bestPos.Y, bestPos.Z + math.min(4, reach * 0.6), LocalPlayer.Character, LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid"), hrp)
+        hrp.CFrame = CFrame.lookAt(standPos, bestPos)
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        return true
+    end
+
+    State.LastPromptAt = now
+    if bestKind == "Prompt" then
+        local holdDur = bestObj.HoldDuration or 0
+        if fireproximityprompt then
+            pcall(fireproximityprompt, bestObj)
+        end
+        if holdDur > 0 and bestObj.Parent and bestObj.Enabled then
             pcall(function()
-                if firesignal then
-                    firesignal(opt1.MouseButton1Click)
-                    firesignal(opt1.Activated)
+                bestObj:InputHoldBegin()
+                task.wait(holdDur + 0.12)
+                bestObj:InputHoldEnd()
+            end)
+        end
+        return true
+    elseif bestKind == "Click" and fireclickdetector then
+        pcall(fireclickdetector, bestObj)
+        return true
+    end
+    return false
+end
+
+local function ClickScreenWorldPos(worldPos)
+    local cam = workspace.CurrentCamera
+    if not cam or not worldPos then return false end
+    local pt, onScreen = cam:WorldToViewportPoint(worldPos)
+    if not onScreen then
+        cam.CFrame = CFrame.lookAt(cam.CFrame.Position, worldPos)
+        pt, onScreen = cam:WorldToViewportPoint(worldPos)
+    end
+    if not onScreen then return false end
+    local x, y = math.floor(pt.X), math.floor(pt.Y)
+    pcall(function()
+        VirtualInputManager:SendMouseMoveEvent(x, y, game)
+        task.wait(0.02)
+        VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
+        task.wait(0.04)
+        VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
+    end)
+    return true
+end
+
+local function DetectCurrentHouseFallback(hrpPos)
+    if State.CurrentHouse then return State.CurrentHouse end
+    if workspace:FindFirstChild("ShafiDupes") then return "Shafi" end
+    local map = workspace:FindFirstChild("Map")
+    local rooms = map and map:FindFirstChild("ChristmasChimneyRooms")
+    if rooms and hrpPos then
+        if FindClosestDescendantByName(rooms, "RichManMing", 140, hrpPos) then return "RichMan" end
+        if FindClosestDescendantByName(rooms, "InspectorButton", 140, hrpPos) then return "Inspector" end
+        if FindClosestDescendantByName(rooms, "SnowGlobeCannon", 140, hrpPos) then return "SnowGlobe" end
+    end
+    return nil
+end
+
+local function SolveHouseSpecificMinigames(char, hrp, hum)
+    local now = os.clock()
+    local pend = State.PendingHouse
+    local house = DetectCurrentHouseFallback(hrp.Position)
+
+    -- 1. Shafi (Dupes): caminar sobre cada copia en workspace.ShafiDupes
+    local shafiFolder = workspace:FindFirstChild("ShafiDupes")
+    if shafiFolder then
+        local closest, cDist = nil, math.huge
+        for _, child in ipairs(shafiFolder:GetChildren()) do
+            if child:IsA("Model") or child:IsA("BasePart") then
+                local pos = child:IsA("BasePart") and child.Position or child:GetPivot().Position
+                local d = (pos - hrp.Position).Magnitude
+                if d < cDist then
+                    cDist = d
+                    closest = pos
+                end
+            end
+        end
+        if closest then
+            SetStatus("Chimenea [Shafi]: tocando clones...")
+            hrp.CFrame = CFrame.new(closest + Vector3.new(0, 2.2, 0))
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            ClickScreenWorldPos(closest)
+            return true
+        end
+    end
+
+    -- 2. Decoy (Picker): seleccionar caja rastreada / valida
+    if pend and pend.house == "Decoy" and pend.cue == "Pick" and type(pend.token) == "number" and not State.DecoyAttemptedTokens[pend.token] then
+        local elapsed = now - (pend.receivedAt or now)
+        if elapsed >= 0.45 then
+            State.DecoyAttemptedTokens[pend.token] = true
+            local models = (type(pend.args) == "table" and type(pend.args[1]) == "table") and pend.args[1] or State.DecoyLastModels or {}
+            local chosenIdx = 1
+            if State.DecoyTrackedModel and #models > 0 then
+                for idx, m in ipairs(models) do
+                    if m == State.DecoyTrackedModel then
+                        chosenIdx = idx
+                        break
+                    end
+                end
+            end
+            chosenIdx = math.clamp(chosenIdx, 1, math.max(1, #models))
+            -- Mapear a orden visual izquierda->derecha igual que Decoy.Picker.across
+            local cam = workspace.CurrentCamera
+            local order = {}
+            for i, m in ipairs(models) do
+                local pos = typeof(m) == "Instance" and m:IsA("Model") and m:GetBoundingBox().Position
+                local sx = (cam and pos) and cam:WorldToScreenPoint(pos).X or i
+                table.insert(order, { idx = i, x = sx })
+            end
+            table.sort(order, function(a, b) return a.x < b.x end)
+            local visualSlot = 1
+            for slot, entry in ipairs(order) do
+                if entry.idx == chosenIdx then visualSlot = slot; break end
+            end
+            local kc = CONST.DECOY_KEYCODES[visualSlot]
+            if kc then
+                pcall(function()
+                    VirtualInputManager:SendKeyEvent(true, kc, false, game)
+                    task.wait(0.05)
+                    VirtualInputManager:SendKeyEvent(false, kc, false, game)
+                end)
+            end
+            -- Failsafe directo por token si el picker estuviera bloqueado por UI
+            task.delay(2.2, function()
+                if IsAlive() and IsIndoors() and State.PendingHouse and State.PendingHouse.token == pend.token then
+                    local remote = GetRemote(CONST.CHIMNEY_REMOTE)
+                    if remote and remote:IsA("RemoteEvent") then
+                        State.PendingHouse = nil
+                        pcall(remote.FireServer, remote, "RoomHouse", pend.token, chosenIdx)
+                    end
                 end
             end)
+            return true
+        end
+    end
+
+    -- 3. RichMan (Butler + RichManMing vase + Errand):
+    -- Mientras Butler esta en Mode == "Guard", golpea RichManMing.MingVase (M1HitRegistry) para distraerlo;
+    -- una vez en "Errand", entra directo al objetivo Ring/Near para obtener "Passed".
+    if house == "RichMan" then
+        local rm = GetChristmasScriptModule("HouseFx.RichMan")
+        local rmMode = nil
+        if rm and debug and type(debug.getupvalues) == "function" then
+            for _, fn in pairs(rm) do
+                if type(fn) == "function" then
+                    local okU, uvs = pcall(debug.getupvalues, fn)
+                    if okU and type(uvs) == "table" then
+                        for _, uv in pairs(uvs) do
+                            if type(uv) == "table" and type(uv.Show) == "table" and uv.Show.Mode then
+                                rmMode = uv.Show.Mode
+                                break
+                            end
+                        end
+                    end
+                end
+                if rmMode then break end
+            end
+        end
+
+        if rmMode == "Guard" then
+            local map = workspace:FindFirstChild("Map")
+            local rooms = map and map:FindFirstChild("ChristmasChimneyRooms")
+            local ming = FindClosestDescendantByName(rooms, "RichManMing", 140, hrp.Position)
+            local vase = ming and (ming:FindFirstChild("MingVase") or ming:FindFirstChildWhichIsA("BasePart"))
+            if vase then
+                SetStatus("Chimenea [RichMan]: golpeando jarron para distraer al Butler...")
+                local vPos = vase.Position
+                if (hrp.Position - vPos).Magnitude > 10 then
+                    local standPos = ResolveRoomFloorPos(vPos.X, vPos.Y, vPos.Z + 4, char, hum, hrp)
+                    hrp.CFrame = CFrame.lookAt(standPos, vPos)
+                    hrp.AssemblyLinearVelocity = Vector3.zero
+                    task.wait(0.15)
+                end
+                if type(Polar.EquipTool) == "function" then
+                    pcall(Polar.EquipTool, "Melee")
+                end
+                local regAtk = GetNetRemote("RegisterAttack", false)
+                local regHit = GetNetRemote("RegisterHit", false)
+                if regAtk then pcall(regAtk.FireServer, regAtk, 0) end
+                if regHit then pcall(regHit.FireServer, regHit, vase) end
+                task.wait(0.35)
+                return true
+            end
+        elseif (rmMode == "Errand" or (pend and pend.cue == "Errand")) and typeof(State.RichManOrigin) == "CFrame" then
+            SetStatus("Chimenea [RichMan]: Butler distraido, cruzando al objetivo...")
+            local rawGoal = (State.RichManOrigin * CFrame.new(0, 0, 34.95)).Position
+            local safeGoal = ResolveRoomFloorPos(rawGoal.X, rawGoal.Y, rawGoal.Z, char, hum, hrp)
+            hrp.CFrame = CFrame.new(safeGoal)
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            -- Tambien disparar RoomRing si esta listo mientras pasa
+            local rings = ReadActiveRoomRings()
+            if #rings > 0 and os.clock() - (State.LastRingClick or 0) >= 0.45 then
+                State.LastRingClick = os.clock()
+                local remote = GetRemote(CONST.CHIMNEY_REMOTE)
+                if remote and remote:IsA("RemoteEvent") then
+                    pcall(remote.FireServer, remote, "RoomRing", rings[1].id)
+                end
+            end
+            return true
+        end
+    end
+
+    -- 4. Inspector (Course / Swing / Press): acercarse al boton resaltado y pulsarlo (sin tocar Color3.Outline)
+    if house == "Inspector" then
+        local sw = GetChristmasScriptModule("HouseFx.Inspector.Swing")
+        local targetBtn, activeCourse = nil, nil
+        if sw and debug and type(debug.getupvalues) == "function" then
+            for _, fn in pairs(sw) do
+                if type(fn) == "function" then
+                    local okU, uvs = pcall(debug.getupvalues, fn)
+                    if okU and type(uvs) == "table" then
+                        for _, uv in pairs(uvs) do
+                            if type(uv) == "table" then
+                                if type(uv.Course) == "table" and typeof(uv.Course.Button) == "Instance" and not uv.Course.Pressed then
+                                    activeCourse = uv.Course
+                                    targetBtn = uv.Course.Button
+                                    break
+                                elseif not targetBtn and typeof(uv.Outline) == "Instance" and uv.Outline:IsA("Highlight") and typeof(uv.Outline.Adornee) == "Instance" then
+                                    targetBtn = uv.Outline.Adornee
+                                end
+                            end
+                        end
+                    end
+                end
+                if activeCourse and targetBtn then break end
+            end
+        end
+        if targetBtn and targetBtn:IsA("PVInstance") and activeCourse then
+            SetStatus("Chimenea [Inspector]: presionando boton...")
+            local bPos = targetBtn:IsA("BasePart") and targetBtn.Position or targetBtn:GetPivot().Position
+            if (hrp.Position - bPos).Magnitude > 6 then
+                local standPos = ResolveRoomFloorPos(bPos.X, bPos.Y - 1, bPos.Z + 2.5, char, hum, hrp)
+                hrp.CFrame = CFrame.lookAt(standPos, bPos)
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                task.wait(0.1)
+            end
+            ClickScreenWorldPos(bPos)
+            if not activeCourse.Pressed and ((hrp.Position - bPos) * Vector3.new(1, 0, 1)).Magnitude <= (activeCourse.Tap or 12) then
+                activeCourse.Pressed = true
+            end
+            return true
+        end
+    end
+
+    -- 5. Nutcracker (Volley / Tap): colocarse junto a Nut y golpear cuando Open == true
+    if house == "Nutcracker" then
+        local nv = GetChristmasScriptModule("HouseFx.Nutcracker.Volley")
+        local bout = nil
+        if nv and debug and type(debug.getupvalues) == "function" then
+            for _, fn in pairs(nv) do
+                if type(fn) == "function" then
+                    local okU, uvs = pcall(debug.getupvalues, fn)
+                    if okU and type(uvs) == "table" then
+                        for _, uv in pairs(uvs) do
+                            if type(uv) == "table" and type(uv.Bout) == "table" and typeof(uv.Bout.Nut) == "Instance" then
+                                bout = uv.Bout
+                                break
+                            end
+                        end
+                    end
+                end
+                if bout then break end
+            end
+        end
+        if bout and bout.Nut and bout.Nut.Parent and not bout.Whacked then
+            local nutPos = bout.Nut:GetPivot().Position
+            SetStatus(bout.Open and "Chimenea [Nutcracker]: golpeando!" or "Chimenea [Nutcracker]: esperando apertura...")
+            if (hrp.Position - nutPos).Magnitude > 5.5 then
+                local standPos = ResolveRoomFloorPos(nutPos.X, nutPos.Y - 1, nutPos.Z + 3.5, char, hum, hrp)
+                hrp.CFrame = CFrame.lookAt(standPos, nutPos)
+                hrp.AssemblyLinearVelocity = Vector3.zero
+            end
+            if bout.Open then
+                if nv.press then
+                    pcall(nv.press, bout)
+                end
+                local tool = char:FindFirstChildOfClass("Tool")
+                if tool then pcall(tool.Activate, tool) end
+                ClickScreenWorldPos(nutPos)
+            end
+            return true
+        end
+    end
+
+    -- 6. SnowGlobe (Cannon): abordar CannonSeat cuando aparezca la guia y disparar al cristal
+    if house == "SnowGlobe" then
+        local sg = GetChristmasScriptModule("HouseFx.SnowGlobe")
+        local show = nil
+        if sg and debug and type(debug.getupvalues) == "function" then
+            for _, fn in pairs(sg) do
+                if type(fn) == "function" then
+                    local okU, uvs = pcall(debug.getupvalues, fn)
+                    if okU and type(uvs) == "table" then
+                        for _, uv in pairs(uvs) do
+                            if type(uv) == "table" and type(uv.Show) == "table" and type(uv.Show.Deck) == "table" then
+                                show = uv.Show
+                                break
+                            end
+                        end
+                    end
+                end
+                if show then break end
+            end
+        end
+        local deck = show and show.Deck
+        if deck and deck.Running then
+            SetStatus("Chimenea [SnowGlobe]: disparando canon...")
+            if not hum.Sit then
+                local map = workspace:FindFirstChild("Map")
+                local rooms = map and map:FindFirstChild("ChristmasChimneyRooms")
+                local cannonSeat = FindClosestDescendantByName(rooms, "CannonSeat", 140, hrp.Position)
+                local seat = FindClosestDescendantByName(rooms, "Seat", 140, hrp.Position)
+                if cannonSeat and cannonSeat:IsA("BasePart") then
+                    hrp.CFrame = cannonSeat.CFrame * CFrame.new(0, GetFootHeight(char, hum, hrp) * 0.5, 0)
+                    hrp.AssemblyLinearVelocity = Vector3.zero
+                    if firetouchinterest then pcall(firetouchinterest, hrp, cannonSeat, 0); task.wait(0.03); pcall(firetouchinterest, hrp, cannonSeat, 1) end
+                elseif seat and seat:IsA("Seat") then
+                    pcall(seat.Sit, seat, hum)
+                end
+                task.wait(0.15)
+            end
+            local glassMod = GetChristmasScriptModule("HouseFx.SnowGlobe.Glass")
+            if glassMod and type(glassMod.spot) == "function" and deck.Glass then
+                local spotPos = glassMod.spot(deck.Glass, (deck.Hits or 0) + 1)
+                if typeof(spotPos) == "Vector3" then
+                    ClickScreenWorldPos(spotPos)
+                    -- ButtonR2 en SnowGlobe.Cannon ignora gameProcessedEvent incluso si hay UI encima
+                    pcall(function()
+                        VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.ButtonR2, false, game)
+                        task.wait(0.04)
+                        VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.ButtonR2, false, game)
+                    end)
+                    return true
+                end
+            end
+        elseif show and show.Boarding and type(show.Boarding.Glows) == "table" and #show.Boarding.Glows > 0 then
+            local map = workspace:FindFirstChild("Map")
+            local rooms = map and map:FindFirstChild("ChristmasChimneyRooms")
+            local cannonSeat = FindClosestDescendantByName(rooms, "CannonSeat", 140, hrp.Position)
+            if cannonSeat and cannonSeat:IsA("BasePart") then
+                SetStatus("Chimenea [SnowGlobe]: subiendo al canon...")
+                local dist = (hrp.Position - cannonSeat.Position).Magnitude
+                if dist > 6 then
+                    local standPos = ResolveRoomFloorPos(cannonSeat.Position.X, cannonSeat.Position.Y, cannonSeat.Position.Z, char, hum, hrp)
+                    hrp.CFrame = CFrame.new(standPos)
+                    hrp.AssemblyLinearVelocity = Vector3.zero
+                end
+                if firetouchinterest then pcall(firetouchinterest, hrp, cannonSeat, 0); task.wait(0.03); pcall(firetouchinterest, hrp, cannonSeat, 1) end
+                return true
+            end
+        end
+    end
+
+    -- 7. SnowballFight: mantener movimiento suave para esquivar bolas (Hits == 0)
+    if house == "SnowballFight" and now < (State.SnowballFightUntil or 0) then
+        if now - (State.LastSnowballMoveAt or 0) >= 0.45 then
+            State.LastSnowballMoveAt = now
+            SetStatus("Chimenea [SnowballFight]: esquivando...")
+            local dir = (math.floor(now * 2) % 2 == 0) and 8 or -8
+            hum:MoveTo(hrp.Position + Vector3.new(dir, 0, 2))
+        end
+        return true
+    end
+
+    return false
+end
+
+local function AdvanceIndoorsScene()
+    local char, hrp, hum = GetCharParts()
+    if not char or not hrp or not hum then return end
+
+    -- A. Avanzar siempre dialogos React/Legacy (Say y Reply funcionan incluso con DisableMovement)
+    AdvanceIndoorsDialogue()
+
+    -- B. Nunca pelear contra cinemáticas oficiales (Arrive / Give / Walk / Leave)
+    if IsSceneCutsceneLocked(char, hrp) then
+        CancelMove()
+        return
+    end
+
+    -- C. Salir automaticamente apenas se active RoomFinish (ExitZone / ChimneyPointer / FinishCF)
+    -- Prioridad sobre combate para salir al instante cuando la entrega termina.
+    local ptr = workspace:FindFirstChild("ChimneyPointer")
+    if (ptr and ptr:IsA("BasePart")) or (State.FinishCF and typeof(State.FinishCF) == "CFrame") then
+        if Polar._EventsHovering then
+            Polar._EventsHovering = false
+            ReleaseCombatHover()
+        end
+        SetStatus("Entrega lista, saliendo por chimenea...")
+        local map = workspace:FindFirstChild("Map")
+        local rooms = map and map:FindFirstChild("ChristmasChimneyRooms")
+        local exitZone = FindClosestDescendantByName(rooms, "ExitZone", 150, hrp.Position)
+        local targetPos = nil
+        if exitZone and exitZone:IsA("BasePart") then
+            local floorY = exitZone.Position.Y - exitZone.Size.Y * 0.5
+            targetPos = ResolveRoomFloorPos(exitZone.Position.X, floorY, exitZone.Position.Z, char, hum, hrp)
+        elseif State.FinishCF and typeof(State.FinishCF) == "CFrame" then
+            local raw = (State.FinishCF * CFrame.new(0, 0, -4.5)).Position
+            targetPos = ResolveRoomFloorPos(raw.X, State.FinishCF.Position.Y, raw.Z, char, hum, hrp)
+        elseif ptr and ptr:IsA("BasePart") then
+            -- ptr esta a +5.6 st arriba del FinishCF; buscar piso partiendo desde ptr.Y - 5.6
+            targetPos = ResolveRoomFloorPos(ptr.Position.X, ptr.Position.Y - 5.6, ptr.Position.Z, char, hum, hrp)
+        end
+        if targetPos then
+            if (hrp.Position - targetPos).Magnitude > 4 then
+                hrp.CFrame = CFrame.new(targetPos)
+                hrp.AssemblyLinearVelocity = Vector3.zero
+            else
+                hum:MoveTo(targetPos)
+            end
+            if exitZone and exitZone:IsA("BasePart") and firetouchinterest then
+                pcall(firetouchinterest, hrp, exitZone, 0)
+                task.wait(0.03)
+                pcall(firetouchinterest, hrp, exitZone, 1)
+            end
+        end
+        return
+    end
+
+    -- D. Limpiar enemigos vivos dentro de la habitacion (MagmaAdmiral slimes, Snowmen, etc.)
+    local enemy = FindIndoorEnemy(hrp)
+    if enemy then
+        SetStatus("Eliminando enemigo en casa: " .. enemy.Name)
+        Polar._EventsHovering = true
+        FightEnemyModel(enemy, { hoverHeight = 5, useSkills = false, allowIndoors = true })
+        return
+    elseif Polar._EventsHovering then
+        Polar._EventsHovering = false
+        ReleaseCombatHover()
+    end
+
+    -- E. Resolver minijuegos especificos (Shafi, Decoy, RichMan, Inspector, Nutcracker, SnowGlobe, SnowballFight)
+    if SolveHouseSpecificMinigames(char, hrp, hum) then
+        return
+    end
+
+    -- F. Prompts / ClickDetectors dentro de la casa (Ignatius palanca, ToyTrain switches, GiveGift, etc.)
+    if TriggerIndoorPromptOrClick(hrp) then
+        return
+    end
+
+    -- G. Anillos activos (RoomScene Ring -> RoomRing FireServer directo, con piso raycasted seguro)
+    local dc = GetDialogueController()
+    local dlgActive = dc and type(dc.getActiveDialogue) == "function" and dc.getActiveDialogue() ~= nil
+    if not dlgActive then
+        local rings = ReadActiveRoomRings()
+        if #rings > 0 then
+            local ring = rings[1]
+            local cx, cy, cz = ring.spotCF.Position.X, ring.floorY or ring.spotCF.Position.Y, ring.spotCF.Position.Z
+            local targetPos = ResolveRoomFloorPos(cx, cy, cz, char, hum, hrp)
+            local flatDist = Vector2.new(hrp.Position.X - targetPos.X, hrp.Position.Z - targetPos.Z).Magnitude
+            local dy = math.abs(hrp.Position.Y - targetPos.Y)
+            if flatDist > math.max(2, (ring.radius or 6) * 0.6) or dy > 8 then
+                hrp.CFrame = CFrame.new(targetPos)
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                return
+            end
+            local now = os.clock()
+            if now - (State.LastRingClick or 0) >= 0.7 then
+                State.LastRingClick = now
+                SetStatus("Activando punto en casa (" .. tostring(State.CurrentHouse or "...") .. ")...")
+                local remote = GetRemote(CONST.CHIMNEY_REMOTE)
+                if remote and remote:IsA("RemoteEvent") then
+                    pcall(remote.FireServer, remote, "RoomRing", ring.id)
+                end
+            end
             return
         end
     end
 
-    for _, gui in ipairs(pg:GetDescendants()) do
-        if gui:IsA("TextButton") and gui.Visible and gui.Active then
-            local up = gui:FindFirstAncestorWhichIsA("ScreenGui")
-            local upName = up and up.Name:lower() or ""
-            if upName:find("dialogue") then
-                local txt = (gui.Text or ""):lower()
-                if txt ~= "cancel" and txt ~= "close" and txt ~= "x" and txt ~= "no" then
-                    State.LastDlgClick = now
-                    pcall(function()
-                        if firesignal then
-                            firesignal(gui.MouseButton1Click)
-                            firesignal(gui.Activated)
-                        end
-                    end)
-                    break
-                end
-            end
-        end
-    end
+    SetStatus("Dentro de casa (" .. tostring(State.CurrentHouse or "...") .. ")...")
 end
 
 -- ==============================================================================
@@ -1024,7 +1933,8 @@ local function FindBlizzardShelterCF(arena, _center, hrp)
             local owner = val:GetAttribute("Owner")
             if owner == nil or owner == LocalPlayer.UserId then
                 local crystalPos = val.Value
-                local testPos = crystalPos + windUnit * 16 + Vector3.new(0, 2, 0)
+                -- Sheltered check: -44 <= dot(wind) <= +40, lateral <= 34, |dY| <= 26
+                local testPos = crystalPos + windUnit * 16 + Vector3.new(0, 2.5, 0)
                 local d = (testPos - hrp.Position).Magnitude
                 if d < bestDist then
                     bestDist = d
@@ -1232,16 +2142,23 @@ local function FindNearestRegularEnemy(maxDist)
 end
 
 local function StepEventsAutomation()
-    local _, hrp = GetCharParts()
+    local char, hrp, hum = GetCharParts()
     if not hrp then
         SetStatus("Esperando personaje...")
         return
     end
 
-    local anyEnabled = Config.AutoGiftBoxes or Config.AutoChimneys or Config.AutoCandyMobs
-        or Config.AutoGiantPresent or Config.AutoKrampusBoss or Config.AutoCollectSpills
+    if IsSleighBusy() then
+        SetStatus("Viajando en Trineo Oficial...")
+        return
+    end
 
-    if not anyEnabled then
+    local mainEventsEnabled = Config.AutoGiftBoxes or Config.AutoChimneys or Config.AutoCandyMobs
+        or Config.AutoGiantPresent or Config.AutoKrampusBoss
+    local nearbySpills = Config.AutoCollectSpills and FindUnclaimedSpills(260) or nil
+    local hasSpillsToClaim = nearbySpills and #nearbySpills > 0
+
+    if not mainEventsEnabled and not hasSpillsToClaim and not IsIndoors() then
         if Polar._EventsHovering then
             Polar._EventsHovering = false
             ReleaseCombatHover()
@@ -1253,7 +2170,9 @@ local function StepEventsAutomation()
         return
     end
 
-    Polar.AutoFarmPaused = "Events"
+    if mainEventsEnabled or hasSpillsToClaim or IsIndoors() then
+        Polar.AutoFarmPaused = "Events"
+    end
 
     -- 1. Manejo automatico dentro de casas (Chimeneas)
     if IsIndoors() then
@@ -1261,13 +2180,19 @@ local function StepEventsAutomation()
         if State.IndoorsStartedAt == 0 then
             State.IndoorsStartedAt = os.clock()
         end
-        SetStatus("Entregando regalo dentro de casa...")
+        if IsSceneCutsceneLocked(char, hrp) then
+            SetStatus("Cinematica en casa (" .. tostring(State.CurrentHouse or "...") .. ")...")
+        end
         if Config.AutoCompleteIndoors then
             AdvanceIndoorsScene()
         end
         return
     else
         State.IndoorsStartedAt = 0
+        if os.clock() < (State.ChimneyTransitionUntil or 0) or IsSceneCutsceneLocked(char, hrp) then
+            SetStatus("Transicion de chimenea...")
+            return
+        end
     end
 
     -- 2. Regalo Gigante Horario
@@ -1293,13 +2218,10 @@ local function StepEventsAutomation()
     end
 
     -- 3. Auto Recoger Recompensas cercanas (HolidayRewardSpill)
-    if Config.AutoCollectSpills then
-        local spills = FindUnclaimedSpills(260)
-        if #spills > 0 then
-            SetStatus(string.format("Recogiendo recompensas (%d)...", #spills))
-            ClaimSpillList(spills)
-            return
-        end
+    if hasSpillsToClaim then
+        SetStatus(string.format("Recogiendo recompensas (%d)...", #nearbySpills))
+        ClaimSpillList(nearbySpills)
+        return
     end
 
     -- 4. Auto Krampus Boss + Refugio Blizzard
@@ -1365,9 +2287,9 @@ local function StepEventsAutomation()
                 SetStatus("Entrando al Portal de Krampus...")
                 if not IsAtNorthPole() then EventsAPI.CallOfficialSleigh(true) end
                 local gateCF = GetKrampusGateCF()
-                MoveToCF(gateCF, { stopDistance = 5 })
+                MoveToCF(gateCF, { stopDistance = 2 })
                 _, hrp = GetCharParts()
-                if hrp and (hrp.Position - gateCF.Position).Magnitude <= 16 then
+                if hrp and (hrp.Position - gateCF.Position).Magnitude <= 10 then
                     State.LastGateEnter = os.clock()
                     local gateRemote = GetRemote(CONST.KRAMPUS_GATE_REMOTE)
                     if gateRemote and gateRemote:IsA("RemoteEvent") then
@@ -1387,6 +2309,14 @@ local function StepEventsAutomation()
             Polar._EventsHovering = true
             FightEnemyModel(thief, { hoverHeight = 14, useSkills = false })
             return
+        end
+
+        -- Esperar brevemente el spawn de ChristmasGiftMob (MOB_WINDUP = 0.7s) tras romper caja
+        if State.LastBrokenBoxPos and (os.clock() - (State.LastBrokenBoxAt or 0)) <= (State.LastBrokenHadMob and 1.25 or 0.9) then
+            if (hrp.Position - State.LastBrokenBoxPos).Magnitude <= 45 then
+                SetStatus("Esperando ladron / drops de caja...")
+                return
+            end
         end
 
         local box, boxDist = FindNearestGiftBox(Config.OnlyNearBoxes and 1500 or math.huge)
@@ -1435,19 +2365,41 @@ local function StepEventsAutomation()
                 return
             end
             if mouth then
+                if IsCharacterTransformed(char) then
+                    SetStatus("Desactiva transformacion para entrar por chimenea")
+                    return
+                end
                 SetStatus("Entrando en chimenea abierta...")
-                local aboveCF = mouth.CFrame * CFrame.new(0, 7, 0)
-                local dropCF = mouth.CFrame * CFrame.new(0, 1.5, 0)
-                MoveToCF(aboveCF, { stopDistance = 4 })
-                _, hrp = GetCharParts()
-                if hrp and (hrp.Position - aboveCF.Position).Magnitude <= 10 then
-                    hrp.AssemblyLinearVelocity = Vector3.zero
-                    hrp.CFrame = dropCF
+                local edgeCF = mouth.CFrame * CFrame.new(mouth.Size.X * 0.5 + 5.5, 4.5, 0)
+                if (hrp.Position - mouth.Position).Magnitude > 16 then
+                    MoveToCF(edgeCF, { stopDistance = 4 })
+                    return
+                end
+                CancelMove()
+                ReleaseCombatHover()
+                -- Paso 1: colocar fuera del borde para activar u41 en ChimneyWatch
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                hrp.CFrame = edgeCF
+                task.wait(0.22)
+                _, hrp, hum = GetCharParts()
+                if not hrp or not hum or not mouth.Parent or mouth:GetAttribute("Open") ~= true then
+                    return
+                end
+                -- Paso 2: descender por la boca para que ChimneyWatch active la secuencia oficial sin doble Jump
+                local footH = (hum.RigType ~= Enum.HumanoidRigType.R6 and hum.HipHeight or 2) + hrp.Size.Y * 0.5
+                local bottomCF = mouth.CFrame * CFrame.new(0, -mouth.Size.Y * 0.5, 0)
+                State.ChimneyTransitionUntil = os.clock() + 3.8
+                State.LastEnteredMouth = mouth
+                State.LastEnteredAt = os.clock()
+                hrp.CFrame = bottomCF * CFrame.new(0, footH + 0.35, 0)
+                hrp.AssemblyLinearVelocity = Vector3.new(0, -10, 0)
+                task.wait(0.95)
+                if not IsIndoors() and not IsSceneCutsceneLocked(char, hrp) and mouth.Parent and mouth:GetAttribute("Open") == true then
                     local chimeRemote = GetRemote(CONST.CHIMNEY_REMOTE)
                     if chimeRemote and chimeRemote:IsA("RemoteEvent") then
                         pcall(chimeRemote.FireServer, chimeRemote, "ChimneyJump", mouth, GetServerNow())
                     end
-                    task.wait(0.35)
+                    task.wait(0.6)
                 end
                 return
             end
@@ -1532,6 +2484,13 @@ end
 
 function EventsAPI.RollFestiveGacha()
     task.spawn(function()
+        local _, hrp = GetCharParts()
+        local gachaCF = GetGachaCF()
+        if Config.AutoTPFestiveGacha and hrp and (hrp.Position - gachaCF.Position).Magnitude > 22 then
+            Notify("Festive Gacha", "Viajando al Blox Fruit Gacha antes de tirar...", 3)
+            EventsAPI.TeleportToGacha()
+            task.wait(0.35)
+        end
         local rf = GetNetRemote("GachaNetworkRF", true)
         if not rf then
             Notify("Festive Gacha", "Remote GachaNetworkRF no encontrado.", 3)
@@ -1824,6 +2783,17 @@ local function BuildUI()
     -- COLUMNA 2: FESTIVE GACHA (WINTER 2026)
     local SecGacha = Tab:AddSection("Festive Gacha (Winter 2026)")
     UI.ParaGacha = SecGacha:AddParagraph({ Title = "Estado Festive Gacha", Text = "Presiona Consultar para ver estado/pity." })
+    SecGacha:AddToggle({
+        Name = "Auto Ir al Gacha para Tirar",
+        Default = Config.AutoTPFestiveGacha,
+        Callback = function(v) Config.AutoTPFestiveGacha = v end,
+    })
+    SecGacha:AddButton({
+        Name = "Ir a Blox Fruit Gacha",
+        Callback = function()
+            task.spawn(EventsAPI.TeleportToGacha)
+        end,
+    })
     SecGacha:AddButton({
         Name = "Consultar Festive Gacha",
         Callback = function()
@@ -1844,10 +2814,97 @@ end
 local function SetupConnections()
     local chimneyRemote = GetRemote(CONST.CHIMNEY_REMOTE)
     if chimneyRemote and chimneyRemote:IsA("RemoteEvent") then
-        local conn = chimneyRemote.OnClientEvent:Connect(function(cmd, part, untilTime)
+        local conn = chimneyRemote.OnClientEvent:Connect(function(cmd, a1, a2, a3, a4, a5)
             if not IsAlive() then return end
-            if cmd == "ChimneyRest" and typeof(part) == "Instance" and part:IsA("BasePart") then
-                State.CooldownChimneys[part] = (type(untilTime) == "number" and untilTime) or (GetServerNow() + 60)
+            if cmd == "ChimneyRest" and typeof(a1) == "Instance" and a1:IsA("BasePart") then
+                State.CooldownChimneys[a1] = (type(a2) == "number" and a2) or (GetServerNow() + 60)
+            elseif cmd == "ChimneyArrive" then
+                if a1 == "Ride" then
+                    State.ChimneyTransitionUntil = os.clock() + 2.6
+                    State.FinishCF = nil
+                    table.clear(State.ActiveRings)
+                    State.PendingHouse = nil
+                    State.RichManOrigin = nil
+                    State.DecoyTrackedModel = nil
+                    State.DecoyLastModels = nil
+                elseif a1 == "Pop" then
+                    State.ChimneyTransitionUntil = 0
+                    State.CurrentHouse = nil
+                    State.FinishCF = nil
+                    table.clear(State.ActiveRings)
+                    State.PendingHouse = nil
+                end
+            elseif cmd == "ChimneyLeave" then
+                State.ChimneyTransitionUntil = os.clock() + 2.2
+                State.FinishCF = nil
+                table.clear(State.ActiveRings)
+                State.PendingHouse = nil
+            elseif cmd == "ChimneyCancel" then
+                State.ChimneyTransitionUntil = 0
+                if State.LastEnteredMouth and (os.clock() - (State.LastEnteredAt or 0)) < 6 then
+                    State.CooldownChimneys[State.LastEnteredMouth] = GetServerNow() + 20
+                end
+            elseif cmd == "RoomScene" then
+                if a1 == "Ring" and a2 ~= nil then
+                    if type(a3) == "table" and typeof(a3.Spot) == "CFrame" then
+                        State.ActiveRings[a2] = {
+                            id = a2,
+                            spotCF = a3.Spot,
+                            floorY = a3.Spot.Position.Y,
+                            radius = tonumber(a4) or 7,
+                        }
+                    else
+                        State.ActiveRings[a2] = nil
+                    end
+                elseif a1 == "Free" then
+                    State.ChimneyTransitionUntil = 0
+                    if State.PendingHouse and (State.PendingHouse.cue == "Say" or State.PendingHouse.cue == "Reply") then
+                        State.PendingHouse = nil
+                    end
+                elseif a1 == "Give" or a1 == "Unwrap" then
+                    if State.PendingHouse and (State.PendingHouse.cue == "Say" or State.PendingHouse.cue == "Reply") then
+                        State.PendingHouse = nil
+                    end
+                elseif a1 == "Finish" and typeof(a2) == "CFrame" then
+                    State.FinishCF = a2
+                elseif a1 == "End" then
+                    State.CurrentHouse = nil
+                    State.FinishCF = nil
+                    table.clear(State.ActiveRings)
+                    State.PendingHouse = nil
+                    State.RichManOrigin = nil
+                    State.DecoyTrackedModel = nil
+                    State.DecoyLastModels = nil
+                    State.SnowballFightUntil = 0
+                end
+            elseif cmd == "RoomHouse" and type(a1) == "string" then
+                State.CurrentHouse = a1
+                if type(a3) == "number" then
+                    State.PendingHouse = {
+                        house = a1,
+                        cue = a2,
+                        token = a3,
+                        args = { a4, a5 },
+                        receivedAt = os.clock(),
+                    }
+                end
+                if a1 == "RichMan" and a2 == "Open" and typeof(a5) == "CFrame" then
+                    State.RichManOrigin = a5
+                elseif a1 == "Decoy" then
+                    if (a2 == "Take" or a2 == "Put" or a2 == "Squeeze") and typeof(a4) == "Instance" then
+                        State.DecoyTrackedModel = a4
+                    elseif (a2 == "Rob" or a2 == "Spill") and typeof(a4) == "Instance" and State.DecoyTrackedModel == a4 then
+                        State.DecoyTrackedModel = nil
+                    elseif a2 == "Pick" and type(a4) == "table" then
+                        State.DecoyLastModels = a4
+                    end
+                elseif a1 == "SnowballFight" then
+                    if a2 == "Muster" or a2 == "Battle" or a2 == "Hits" then
+                        State.SnowballFightUntil = os.clock() + (tonumber(a4) or 8)
+                    elseif a2 == "Cease" or a2 == "Stop" then
+                        State.SnowballFightUntil = 0
+                    end
+                end
             end
         end)
         table.insert(State.Connections, conn)
@@ -1860,6 +2917,9 @@ getgenv()._PolarEventsCleanup = function()
         pcall(function() conn:Disconnect() end)
     end
     table.clear(State.Connections)
+    table.clear(State.ActiveRings)
+    table.clear(State.ClaimCooldown)
+    table.clear(State.ModuleCache)
     ClearAllESP()
     if Polar._EventsHovering then
         Polar._EventsHovering = false
@@ -1875,7 +2935,7 @@ SetupConnections()
 PollRemoteState(true)
 
 task.spawn(function()
-    local lastUI, lastESP = 0, 0
+    local lastUI, lastESP, lastErrLog = 0, 0, 0
     while IsAlive() and State.Running do
         local now = os.clock()
         if Config.RadarEnabled then
@@ -1889,7 +2949,17 @@ task.spawn(function()
             lastESP = now
             pcall(StepESP)
         end
-        pcall(StepEventsAutomation)
+        local okStep, errStep = pcall(StepEventsAutomation)
+        if not okStep then
+            State.LastStepError = tostring(errStep)
+            if now - lastErrLog >= 5 then
+                lastErrLog = now
+                warn("[Polar Events] Step error: " .. tostring(errStep))
+                if Polar and Polar.Diagnostics and type(Polar.Diagnostics.ErrorLog) == "table" then
+                    table.insert(Polar.Diagnostics.ErrorLog, "[Events] " .. tostring(errStep))
+                end
+            end
+        end
         task.wait(0.2)
     end
 end)
