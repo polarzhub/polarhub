@@ -1347,9 +1347,12 @@ local function describeBossState(bossName)
     if BS and BS.GetBossStatusInfo then
         local ok, info = pcall(function() return BS.GetBossStatusInfo(bossName) end)
         if ok and type(info) == "table" then
-            local rem = tonumber(info.remaining or info.Remaining or info.secondsLeft or info.timer)
+            local rem = tonumber(info.remainingSeconds or info.remaining or info.Remaining or info.secondsLeft or info.timer)
             if rem and rem > 0 then
                 return "Respawn en " .. formatMMSS(rem)
+            end
+            if info.status == "DEAD" and type(info.timerText) == "string" and info.timerText ~= "" and info.timerText ~= "00:00" then
+                return "Respawn en " .. info.timerText
             end
             if type(info.status) == "string" and info.status ~= "" then
                 return info.status
@@ -1436,6 +1439,16 @@ function Polar.Functions:TravelToCitizenTreasure()
 end
 
 local function hasForestPirateQuestActive()
+    if Polar.QuestEngine and Polar.QuestEngine.GetGuideQuestData then
+        local qd = Polar.QuestEngine:GetGuideQuestData()
+        if qd and qd.Info and type(qd.Info.Task) == "table" then
+            for taskKey in pairs(qd.Info.Task) do
+                if type(taskKey) == "string" and string.find(string.lower(taskKey), "forest pirate", 1, true) then
+                    return true
+                end
+            end
+        end
+    end
     local activeTitle = Polar.Functions:GetActiveQuest()
     if type(activeTitle) == "string" and string.find(string.lower(activeTitle), "forest pirate", 1, true) then
         return true
@@ -1499,6 +1512,7 @@ local function startHornedManLoop()
     HornedManRunning = true
     task.spawn(function()
         local acceptedStage = nil
+        local activeStage = nil
         local sawAliveStage = nil
         local lastQueryAt = 0
         local currentInfo = nil
@@ -1536,6 +1550,15 @@ local function startHornedManLoop()
                 end
 
                 local stage = currentInfo.stage
+                if stage then
+                    activeStage = stage
+                elseif activeStage and type(currentInfo.raw) == "string" then
+                    local lowerRaw = string.lower(currentInfo.raw)
+                    if string.find(lowerRaw, "talk to me", 1, true) or string.find(lowerRaw, "when you're done", 1, true) then
+                        stage = activeStage
+                        currentInfo.stage = activeStage
+                    end
+                end
                 if not stage then
                     setCard(formatHornedManCard(currentInfo) .. "\nAccion: Yendo a Horned Man...")
                     local hPos = getNPCPos("Horned Man", HORNED_MAN_FALLBACK)
@@ -1566,12 +1589,14 @@ local function startHornedManLoop()
                         pcall(function() CommF:InvokeServer("HornedMan", "Bet") end)
                     end
                     acceptedStage = stage.idx
+                    activeStage = stage
                     task.wait(0.5)
                     currentInfo = Polar.Functions:GetHornedManStatus()
                     lastQueryAt = os.clock()
                     if currentInfo.done then return end
                     if currentInfo.stage and currentInfo.stage.idx ~= stage.idx then
                         acceptedStage = nil
+                        activeStage = currentInfo.stage
                         return
                     end
                 end
@@ -1601,6 +1626,7 @@ local function startHornedManLoop()
                 if sawAliveStage == stage.idx then
                     sawAliveStage = nil
                     acceptedStage = nil
+                    activeStage = nil
                     task.wait(0.8)
                     currentInfo = Polar.Functions:GetHornedManStatus()
                     lastQueryAt = os.clock()
@@ -1804,13 +1830,14 @@ local function startCitizenLoop()
                 local map = workspace:FindFirstChild("Map")
                 local turtle = map and map:FindFirstChild("Turtle")
                 local tr = turtle and turtle:FindFirstChild("Treasure", true)
-                if tr and tr:IsA("BasePart") then
+                local trPart = tr and (tr:IsA("BasePart") and tr or tr:FindFirstChildWhichIsA("BasePart", true))
+                if trPart then
                     if firetouchinterest then
-                        pcall(firetouchinterest, myHrp, tr, 0)
+                        pcall(firetouchinterest, myHrp, trPart, 0)
                         task.wait(0.05)
-                        pcall(firetouchinterest, myHrp, tr, 1)
+                        pcall(firetouchinterest, myHrp, trPart, 1)
                     end
-                    myHrp.CFrame = tr.CFrame + Vector3.new(0, 1.5, 0)
+                    myHrp.CFrame = trPart.CFrame + Vector3.new(0, 1.5, 0)
                 end
                 if CommF then
                     pcall(function() CommF:InvokeServer("CitizenQuestProgress", "FoundTreasure") end)
