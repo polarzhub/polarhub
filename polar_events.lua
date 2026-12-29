@@ -12,6 +12,7 @@ local CollectionService = game:GetService("CollectionService")
 local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 
@@ -125,7 +126,19 @@ local Config = {
     AutoBlizzardShelter = true,
     UseSkillsOnKrampus = true,
     AutoTPFestiveGacha = true,
+    ESPBoxes = false,
     ESPEnabled = false,
+    ESPTracers = false,
+    ESPLayers = {
+        ["Cajas de Regalo"] = true,
+        ["Chimeneas Abiertas"] = true,
+        ["Ladrones de Regalo"] = true,
+        ["Drops / Candies"] = true,
+        ["Regalo Gigante"] = true,
+        ["Krampus / Portal / Blizzard"] = true,
+        ["NPCs / Tiendas / Gacha"] = true,
+        ["Mobs Navidad"] = true,
+    },
 
     SelectedDestination = "PresentPad (Regalo Gigante)",
     SelectedShopEntry = nil,
@@ -172,7 +185,12 @@ local State = {
     CooldownChimneys = {}, -- [BasePart] = expireServerTime
     ModuleCache = {},
     Connections = {},
-    ESPObjects = {}, -- [Instance] = { Highlight?, Billboard?, Label? }
+    ESPObjects = {}, -- [Instance] = Highlight (hasta 22 cercanos para no romper limite de Roblox)
+    ESPBillboards = {}, -- [key] = BillboardGui (solo fallback si no hay Drawing)
+    ESPTargets = {}, -- Lista recolectada para renderizado 2D sin limites en todo el mapa
+    ESPDrawings = {}, -- Pool de { dot = Circle, text = Text }
+    ESPTracerLines = {}, -- Pool de Line tracers
+    ESPStats = { boxes = 0, nearestBox = nil, chimneys = 0, thieves = 0, spills = 0, shown = 0 },
 }
 
 local UI = {}
@@ -823,11 +841,21 @@ end
 
 local function CountGiftBoxesAndThieves()
     local idleBoxes, openMouths, thieves = 0, 0, 0
+    local nearestBoxDist = math.huge
+    local _, hrp = GetCharParts()
+    local myPos = hrp and hrp.Position
     local boxes = workspace:FindFirstChild(CONST.GIFT_FOLDER)
     if boxes then
         for _, m in ipairs(boxes:GetChildren()) do
             if m:IsA("Model") and m:GetAttribute("GiftBoxState") ~= "Broken" then
                 idleBoxes = idleBoxes + 1
+                if myPos then
+                    local okP, pos = pcall(function() return m:GetPivot().Position end)
+                    if okP and typeof(pos) == "Vector3" then
+                        local d = (pos - myPos).Magnitude
+                        if d < nearestBoxDist then nearestBoxDist = d end
+                    end
+                end
             end
         end
     end
@@ -844,7 +872,7 @@ local function CountGiftBoxesAndThieves()
             openMouths = openMouths + 1
         end
     end
-    return idleBoxes, thieves, openMouths
+    return idleBoxes, thieves, openMouths, (nearestBoxDist < math.huge and nearestBoxDist or nil)
 end
 
 local function UpdateRadarUI()
@@ -901,7 +929,7 @@ local function UpdateRadarUI()
         )
     end
 
-    local boxesCnt, thievesCnt, mouthsCnt = CountGiftBoxesAndThieves()
+    local boxesCnt, thievesCnt, mouthsCnt, nearestBoxDist = CountGiftBoxesAndThieves()
 
     if UI.ParaProgress then
         UI.ParaProgress:Set(string.format(
@@ -913,6 +941,30 @@ local function UpdateRadarUI()
             boxesCnt,
             thievesCnt,
             mouthsCnt
+        ))
+    end
+
+    if UI.ParaESP then
+        local modeText = "Apagado"
+        if Config.ESPEnabled and Config.ESPBoxes then
+            modeText = "Todo + Cajas"
+        elseif Config.ESPEnabled then
+            modeText = "Mapa Completo"
+        elseif Config.ESPBoxes then
+            modeText = "Solo Cajas"
+        end
+        local minText = nearestBoxDist and (tostring(math.floor(nearestBoxDist)) .. "m") or "--"
+        local dropsCnt = (State.ESPStats and State.ESPStats.spills) or 0
+        local shownCnt = (State.ESPStats and State.ESPStats.shown) or 0
+        UI.ParaESP:Set(string.format(
+            "Modo: %s | Marcadores visibles: %d\nCajas Mapa: %d (cercana: %s) | Chimeneas: %d | Ladrones: %d | Drops: %d",
+            modeText,
+            shownCnt,
+            boxesCnt,
+            minText,
+            mouthsCnt,
+            thievesCnt,
+            dropsCnt
         ))
     end
 
@@ -1964,110 +2016,677 @@ local function FindKrampusBoss(arenaCenter)
 end
 
 -- ==============================================================================
--- 11. ESP NAVIDAD 2026
+-- 11. ESP NAVIDAD 2026 (MAPA COMPLETO + CAJAS SIN LIMITE DE DISTANCIA)
 -- ==============================================================================
+local ESP_MAX_HIGHLIGHTS = 22
+local ESP_MAX_TRACERS = 6
+local ESP_TEXT_FONT = (type(Drawing) == "table" and Drawing.Fonts and Drawing.Fonts.Plex) or 2
+local HAS_DRAWING = false
+pcall(function()
+    if Drawing and type(Drawing.new) == "function" then
+        local probe = Drawing.new("Text")
+        if probe then
+            probe:Remove()
+            HAS_DRAWING = true
+        end
+    end
+end)
+
+local ESP_COLORS = {
+    Box = Color3.fromRGB(255, 215, 70),
+    BoxActive = Color3.fromRGB(255, 160, 45),
+    Chimney = Color3.fromRGB(85, 235, 255),
+    ChimneyCD = Color3.fromRGB(115, 165, 200),
+    Thief = Color3.fromRGB(255, 80, 95),
+    SpillCandy = Color3.fromRGB(255, 130, 230),
+    SpillChest = Color3.fromRGB(255, 195, 120),
+    PresentPad = Color3.fromRGB(195, 130, 255),
+    Krampus = Color3.fromRGB(255, 95, 45),
+    KrampusGate = Color3.fromRGB(185, 90, 255),
+    Blizzard = Color3.fromRGB(135, 240, 255),
+    NPC = Color3.fromRGB(115, 255, 170),
+    Mob = Color3.fromRGB(255, 175, 95),
+}
+
+local function IsESPAnyEnabled()
+    return (Config.ESPBoxes == true) or (Config.ESPEnabled == true)
+end
+
+local function IsESPLayerEnabled(layerName)
+    if layerName == "Cajas de Regalo" and Config.ESPBoxes then
+        return true
+    end
+    if not Config.ESPEnabled then
+        return false
+    end
+    if type(Config.ESPLayers) ~= "table" then
+        return true
+    end
+    return Config.ESPLayers[layerName] == true
+end
+
+local function GetESPGuiFolder()
+    local root = (gethui and gethui()) or game:GetService("CoreGui")
+    if not root then return nil end
+    local folder = root:FindFirstChild("PolarEventsESP_Folder")
+    if not folder then
+        folder = Instance.new("Folder")
+        folder.Name = "PolarEventsESP_Folder"
+        folder.Parent = root
+    end
+    return folder
+end
+
+local function GetTargetWorldPos(inst)
+    if not inst or not inst.Parent then return nil end
+    if inst:IsA("BasePart") then
+        return inst.Position
+    end
+    if inst:IsA("Model") then
+        local core = inst.PrimaryPart or inst:FindFirstChild("Core") or inst:FindFirstChild("HumanoidRootPart") or inst:FindFirstChildWhichIsA("BasePart")
+        if core and core:IsA("BasePart") then
+            return core.Position
+        end
+        local okP, pos = pcall(function() return inst:GetPivot().Position end)
+        if okP and typeof(pos) == "Vector3" then
+            return pos
+        end
+    end
+    return nil
+end
+
 local function ClearAllESP()
-    for _, entry in pairs(State.ESPObjects) do
-        if entry.Highlight then pcall(entry.Highlight.Destroy, entry.Highlight) end
-        if entry.Billboard then pcall(entry.Billboard.Destroy, entry.Billboard) end
+    for _, hl in pairs(State.ESPObjects) do
+        if hl then pcall(hl.Destroy, hl) end
     end
     table.clear(State.ESPObjects)
+
+    for _, bb in pairs(State.ESPBillboards) do
+        if bb then pcall(bb.Destroy, bb) end
+    end
+    table.clear(State.ESPBillboards)
+
+    local root = (gethui and gethui()) or game:GetService("CoreGui")
+    local guiFolder = root and root:FindFirstChild("PolarEventsESP_Folder")
+    if guiFolder then pcall(guiFolder.Destroy, guiFolder) end
+
+    for _, pair in ipairs(State.ESPDrawings) do
+        if pair.dot then pcall(function() pair.dot.Visible = false; pair.dot:Remove() end) end
+        if pair.text then pcall(function() pair.text.Visible = false; pair.text:Remove() end) end
+    end
+    table.clear(State.ESPDrawings)
+
+    for _, line in ipairs(State.ESPTracerLines) do
+        if line then pcall(function() line.Visible = false; line:Remove() end) end
+    end
+    table.clear(State.ESPTracerLines)
+
+    table.clear(State.ESPTargets)
+    State.ESPStats.shown = 0
 end
 
-local function EnsureESP(targetInst, titleText, color)
-    if not targetInst or not targetInst.Parent then return end
-    local entry = State.ESPObjects[targetInst]
-    if entry and entry.Highlight and entry.Highlight.Parent then
-        entry.Highlight.FillColor = color
-        entry.Highlight.OutlineColor = color
-        if entry.Label then entry.Label.Text = titleText end
-        return
+local function HideDrawingPool()
+    for _, pair in ipairs(State.ESPDrawings) do
+        if pair.dot and pair.dot.Visible then pair.dot.Visible = false end
+        if pair.text and pair.text.Visible then pair.text.Visible = false end
     end
-
-    local hl = Instance.new("Highlight")
-    hl.Name = "PolarEventESP"
-    hl.FillColor = color
-    hl.OutlineColor = color
-    hl.FillTransparency = 0.65
-    hl.OutlineTransparency = 0
-    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-    hl.Adornee = targetInst
-    hl.Parent = targetInst
-
-    local adorneePart = targetInst:IsA("BasePart") and targetInst
-        or (targetInst:IsA("Model") and (targetInst.PrimaryPart or targetInst:FindFirstChildWhichIsA("BasePart")))
-
-    local bb, lbl
-    if adorneePart then
-        bb = Instance.new("BillboardGui")
-        bb.Name = "PolarEventESPBillboard"
-        bb.Size = UDim2.new(0, 140, 0, 34)
-        bb.StudsOffset = Vector3.new(0, 4.5, 0)
-        bb.AlwaysOnTop = true
-        bb.Adornee = adorneePart
-        bb.Parent = adorneePart
-
-        lbl = Instance.new("TextLabel")
-        lbl.Size = UDim2.new(1, 0, 1, 0)
-        lbl.BackgroundTransparency = 1
-        lbl.Font = Enum.Font.GothamBold
-        lbl.TextSize = 12
-        lbl.TextColor3 = color
-        lbl.TextStrokeTransparency = 0.2
-        lbl.Text = titleText
-        lbl.Parent = bb
+    for _, line in ipairs(State.ESPTracerLines) do
+        if line and line.Visible then line.Visible = false end
     end
-
-    State.ESPObjects[targetInst] = { Highlight = hl, Billboard = bb, Label = lbl }
 end
 
-local function StepESP()
-    if not Config.ESPEnabled then
-        if next(State.ESPObjects) ~= nil then ClearAllESP() end
-        return
-    end
-
-    local _, hrp = GetCharParts()
-    local myPos = hrp and hrp.Position
-    local aliveSet = {}
-
-    local boxes = workspace:FindFirstChild(CONST.GIFT_FOLDER)
-    if boxes then
-        for _, m in ipairs(boxes:GetChildren()) do
-            if m:IsA("Model") and m:GetAttribute("GiftBoxState") ~= "Broken" then
-                aliveSet[m] = true
-                local d = myPos and math.floor((m:GetPivot().Position - myPos).Magnitude) or 0
-                EnsureESP(m, string.format("Caja Regalo (%dm)", d), Color3.fromRGB(255, 200, 75))
-            end
+local function SyncHighlights(targets)
+    local candidates = {}
+    for _, t in ipairs(targets) do
+        if t.inst and t.inst.Parent then
+            table.insert(candidates, t)
         end
     end
+    table.sort(candidates, function(a, b)
+        local pa = (a.prio or 3) * 10000 + (a.dist or 99999)
+        local pb = (b.prio or 3) * 10000 + (b.dist or 99999)
+        return pa < pb
+    end)
 
-    for _, mouth in ipairs(CollectionService:GetTagged(CONST.CHIMNEY_TAG)) do
-        if mouth:IsA("BasePart") and mouth:IsDescendantOf(workspace) and mouth:GetAttribute("Open") == true then
-            aliveSet[mouth] = true
-            local d = myPos and math.floor((mouth.Position - myPos).Magnitude) or 0
-            EnsureESP(mouth, string.format("Chimenea Abierta (%dm)", d), Color3.fromRGB(95, 235, 255))
-        end
+    local keep = {}
+    local limit = math.min(#candidates, ESP_MAX_HIGHLIGHTS)
+    for i = 1, limit do
+        local t = candidates[i]
+        keep[t.inst] = t.color
     end
 
-    for _, thief in ipairs(CollectionService:GetTagged(CONST.GIFT_MOB_TAG)) do
-        if thief:IsDescendantOf(workspace) then
-            local hum = thief:FindFirstChildOfClass("Humanoid")
-            if hum and hum.Health > 0 then
-                aliveSet[thief] = true
-                local d = myPos and math.floor((thief:GetPivot().Position - myPos).Magnitude) or 0
-                EnsureESP(thief, string.format("Ladron Regalo (%dm)", d), Color3.fromRGB(255, 85, 95))
-            end
-        end
-    end
-
-    for inst, entry in pairs(State.ESPObjects) do
-        if not aliveSet[inst] or not inst.Parent then
-            if entry.Highlight then pcall(entry.Highlight.Destroy, entry.Highlight) end
-            if entry.Billboard then pcall(entry.Billboard.Destroy, entry.Billboard) end
+    for inst, hl in pairs(State.ESPObjects) do
+        if not keep[inst] or not inst.Parent or not hl.Parent then
+            if hl then pcall(hl.Destroy, hl) end
             State.ESPObjects[inst] = nil
         end
     end
+
+    for inst, col in pairs(keep) do
+        local hl = State.ESPObjects[inst]
+        if hl and hl.Parent then
+            if hl.FillColor ~= col then hl.FillColor = col end
+            if hl.OutlineColor ~= col then hl.OutlineColor = col end
+        else
+            local newHl = Instance.new("Highlight")
+            newHl.Name = "PolarEventESP"
+            newHl.FillColor = col
+            newHl.OutlineColor = col
+            newHl.FillTransparency = 0.58
+            newHl.OutlineTransparency = 0
+            newHl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            newHl.Adornee = inst
+            newHl.Parent = inst
+            State.ESPObjects[inst] = newHl
+        end
+    end
+end
+
+local function SyncFallbackBillboards(targets)
+    if HAS_DRAWING then
+        if next(State.ESPBillboards) ~= nil then
+            for _, bb in pairs(State.ESPBillboards) do
+                if bb then pcall(bb.Destroy, bb) end
+            end
+            table.clear(State.ESPBillboards)
+        end
+        return
+    end
+
+    local folder = GetESPGuiFolder()
+    local keep = {}
+    for _, t in ipairs(targets) do
+        if t.inst and t.inst.Parent then
+            local adorneePart = t.inst:IsA("BasePart") and t.inst
+                or (t.inst:IsA("Model") and (t.inst.PrimaryPart or t.inst:FindFirstChild("Core") or t.inst:FindFirstChildWhichIsA("BasePart", true)))
+            if adorneePart then
+                keep[t.inst] = true
+                local bb = State.ESPBillboards[t.inst]
+                if not bb or not bb.Parent then
+                    bb = Instance.new("BillboardGui")
+                    bb.Name = "PolarEventESPBillboard"
+                    bb.Size = UDim2.new(0, 175, 0, 34)
+                    bb.StudsOffset = Vector3.new(0, 4.5, 0)
+                    bb.MaxDistance = math.huge
+                    bb.AlwaysOnTop = true
+                    bb.LightInfluence = 0
+                    bb.Adornee = adorneePart
+                    bb.Parent = folder or adorneePart
+
+                    local lbl = Instance.new("TextLabel")
+                    lbl.Name = "Txt"
+                    lbl.Size = UDim2.new(1, 0, 1, 0)
+                    lbl.BackgroundTransparency = 1
+                    lbl.Font = Enum.Font.GothamBold
+                    lbl.TextSize = 12
+                    lbl.TextColor3 = t.color
+                    lbl.TextStrokeTransparency = 0.2
+                    lbl.Text = t.label
+                    lbl.Parent = bb
+
+                    State.ESPBillboards[t.inst] = bb
+                else
+                    bb.Adornee = adorneePart
+                    local lbl = bb:FindFirstChild("Txt")
+                    if lbl and lbl:IsA("TextLabel") then
+                        lbl.Text = t.label
+                        lbl.TextColor3 = t.color
+                    end
+                end
+            end
+        end
+    end
+
+    for inst, bb in pairs(State.ESPBillboards) do
+        if not keep[inst] or not inst.Parent then
+            if bb then pcall(bb.Destroy, bb) end
+            State.ESPBillboards[inst] = nil
+        end
+    end
+end
+
+local function CollectESPTargets()
+    local targets = {}
+    local _, hrp = GetCharParts()
+    local cam = workspace.CurrentCamera
+    local refPos = (hrp and hrp.Position) or (cam and cam.CFrame.Position)
+    local serverNow = GetServerNow()
+
+    local boxCount, nearestBox, chimneyCount, thiefCount, spillCount = 0, nil, 0, 0, 0
+    local wantBoxes = IsESPLayerEnabled("Cajas de Regalo")
+    local wantChimneys = IsESPLayerEnabled("Chimeneas Abiertas")
+    local wantThieves = IsESPLayerEnabled("Ladrones de Regalo")
+    local wantSpills = IsESPLayerEnabled("Drops / Candies")
+    local wantPresent = IsESPLayerEnabled("Regalo Gigante")
+    local wantKrampus = IsESPLayerEnabled("Krampus / Portal / Blizzard")
+    local wantNPCs = IsESPLayerEnabled("NPCs / Tiendas / Gacha")
+    local wantMobs = IsESPLayerEnabled("Mobs Navidad")
+
+    local function getDist(pos)
+        return refPos and (pos - refPos).Magnitude or 0
+    end
+
+    -- 1. Cajas de Regalo (TODO EL MAPA: 0 a 25,000+ st)
+    if wantBoxes then
+        local boxes = workspace:FindFirstChild(CONST.GIFT_FOLDER)
+        if boxes then
+            local boxItems = {}
+            for _, m in ipairs(boxes:GetChildren()) do
+                if m:IsA("Model") and m:GetAttribute("GiftBoxState") ~= "Broken" then
+                    local pos = GetTargetWorldPos(m)
+                    if pos then
+                        boxCount = boxCount + 1
+                        local d = getDist(pos)
+                        if not nearestBox or d < nearestBox then nearestBox = d end
+                        local hits = tonumber(m:GetAttribute("GiftBoxHits")) or 0
+                        local isMobBox = m:GetAttribute("GiftBoxMob") == true
+                        local tagText = "Caja Regalo"
+                        local col = ESP_COLORS.Box
+                        if hits > 0 then
+                            tagText = string.format("Caja Regalo [%d/3]", hits)
+                            col = ESP_COLORS.BoxActive
+                        elseif isMobBox then
+                            tagText = "Caja+Ladron"
+                            col = ESP_COLORS.BoxActive
+                        end
+                        table.insert(boxItems, {
+                            inst = m,
+                            pos = pos,
+                            dist = d,
+                            prio = 3,
+                            dynamic = false,
+                            color = col,
+                            label = string.format("%s (%dm)", tagText, math.floor(d)),
+                            boxRank = d,
+                        })
+                    end
+                end
+            end
+            table.sort(boxItems, function(a, b) return a.dist < b.dist end)
+            for idx, item in ipairs(boxItems) do
+                item.tracer = (idx <= 5)
+                table.insert(targets, item)
+            end
+        end
+    end
+
+    -- 2. Chimeneas Abiertas
+    if wantChimneys then
+        for _, mouth in ipairs(CollectionService:GetTagged(CONST.CHIMNEY_TAG)) do
+            if mouth:IsA("BasePart") and mouth:IsDescendantOf(workspace) and mouth:GetAttribute("Open") == true then
+                chimneyCount = chimneyCount + 1
+                local pos = mouth.Position
+                local d = getDist(pos)
+                local cdUntil = State.CooldownChimneys[mouth]
+                local onCD = cdUntil and serverNow < cdUntil
+                table.insert(targets, {
+                    inst = mouth,
+                    pos = pos,
+                    dist = d,
+                    prio = 2,
+                    dynamic = false,
+                    tracer = false,
+                    color = onCD and ESP_COLORS.ChimneyCD or ESP_COLORS.Chimney,
+                    label = string.format("%s (%dm)", onCD and "Chimenea [CD]" or "Chimenea Abierta", math.floor(d)),
+                })
+            end
+        end
+    end
+
+    -- 3. Ladrones de Regalo (ChristmasGiftMob)
+    if wantThieves then
+        for _, thief in ipairs(CollectionService:GetTagged(CONST.GIFT_MOB_TAG)) do
+            if thief:IsDescendantOf(workspace) then
+                local hum = thief:FindFirstChildOfClass("Humanoid")
+                if hum and hum.Health > 0 then
+                    local pos = GetTargetWorldPos(thief)
+                    if pos then
+                        thiefCount = thiefCount + 1
+                        local d = getDist(pos)
+                        local pct = hum.MaxHealth > 0 and math.clamp(math.floor((hum.Health / hum.MaxHealth) * 100 + 0.5), 0, 100) or 100
+                        table.insert(targets, {
+                            inst = thief,
+                            pos = pos,
+                            dist = d,
+                            prio = 1,
+                            dynamic = true,
+                            tracer = true,
+                            color = ESP_COLORS.Thief,
+                            label = string.format("Ladron [%d%%] (%dm)", pct, math.floor(d)),
+                        })
+                    end
+                end
+            end
+        end
+    end
+
+    -- 4. Drops / Candies / Cofres en suelo (Vector3 attributes en tagged folders)
+    if wantSpills then
+        local seenFolder = {}
+        local function collectTag(tagName)
+            for _, folder in ipairs(CollectionService:GetTagged(tagName)) do
+                if not seenFolder[folder] and folder:IsDescendantOf(workspace) then
+                    seenFolder[folder] = true
+                    local owner = folder:GetAttribute("SpillOwner")
+                    if owner == nil or owner == LocalPlayer.UserId then
+                        for attrName, restPos in pairs(folder:GetAttributes()) do
+                            if typeof(restPos) == "Vector3" then
+                                local isChest = string.sub(attrName, 1, 6) == "Chest_"
+                                local isCandy = string.sub(attrName, 1, 6) == "Candy_"
+                                if isChest or isCandy then
+                                    spillCount = spillCount + 1
+                                    local d = getDist(restPos)
+                                    table.insert(targets, {
+                                        inst = nil,
+                                        pos = restPos,
+                                        dist = d,
+                                        prio = 2,
+                                        dynamic = false,
+                                        tracer = false,
+                                        color = isChest and ESP_COLORS.SpillChest or ESP_COLORS.SpillCandy,
+                                        label = string.format("%s (%dm)", isChest and "Cofre Evento" or "Candy Drop", math.floor(d)),
+                                    })
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        collectTag(CONST.REWARD_SPILL_TAG)
+        collectTag(CONST.CANDY_SPILL_TAG)
+    end
+
+    -- 5. Regalo Gigante (PresentPad + timer)
+    if wantPresent then
+        local pad = workspace:FindFirstChild("PresentPad")
+        local pos = pad and (pad:IsA("BasePart") and pad.Position or pad:GetPivot().Position) or CONST.PRESENT_PAD_FALLBACK
+        local d = getDist(pos)
+        local presentsAt = tonumber(workspace:GetAttribute("ChristmasPresentsAt"))
+        local timerTxt = ""
+        if presentsAt then
+            local rem = presentsAt - serverNow
+            if rem > 0 then
+                timerTxt = " [" .. FormatDuration(rem) .. "]"
+            elseif rem > -12 then
+                timerTxt = " [CAIDA ACTIVA!]"
+            end
+        end
+        table.insert(targets, {
+            inst = pad,
+            pos = pos,
+            dist = d,
+            prio = 2,
+            dynamic = false,
+            tracer = false,
+            color = ESP_COLORS.PresentPad,
+            label = string.format("Regalo Gigante%s (%dm)", timerTxt, math.floor(d)),
+        })
+    end
+
+    -- 6. Krampus Boss + Portal + Refugios Blizzard
+    if wantKrampus then
+        local gatePos = GetKrampusGateCF().Position
+        local gateOpen = IsKrampusOpen()
+        table.insert(targets, {
+            inst = nil,
+            pos = gatePos,
+            dist = getDist(gatePos),
+            prio = 2,
+            dynamic = false,
+            tracer = false,
+            color = ESP_COLORS.KrampusGate,
+            label = string.format("Portal Krampus [%s] (%dm)", gateOpen and "ABIERTO" or "Cerrado", math.floor(getDist(gatePos))),
+        })
+
+        local arena, center = GetKrampusArenaInfo()
+        local boss = FindKrampusBoss(center)
+        if boss then
+            local pos = GetTargetWorldPos(boss)
+            local hum = boss:FindFirstChildOfClass("Humanoid")
+            if pos and hum then
+                local d = getDist(pos)
+                local pct = hum.MaxHealth > 0 and math.clamp(math.floor((hum.Health / hum.MaxHealth) * 100 + 0.5), 0, 100) or 100
+                table.insert(targets, {
+                    inst = boss,
+                    pos = pos,
+                    dist = d,
+                    prio = 1,
+                    dynamic = true,
+                    tracer = true,
+                    color = ESP_COLORS.Krampus,
+                    label = string.format("KRAMPUS BOSS [%d%%] (%dm)", pct, math.floor(d)),
+                })
+            end
+        end
+
+        if arena then
+            local blizzard = arena:FindFirstChild(CONST.STORM.Name)
+            local wind = blizzard and blizzard:GetAttribute("Wind")
+            if blizzard and typeof(wind) == "Vector3" and wind.Magnitude >= 0.05 then
+                for _, val in ipairs(blizzard:GetChildren()) do
+                    if val:IsA("Vector3Value") then
+                        local owner = val:GetAttribute("Owner")
+                        if owner == nil or owner == LocalPlayer.UserId then
+                            local cpos = val.Value
+                            table.insert(targets, {
+                                inst = nil,
+                                pos = cpos,
+                                dist = getDist(cpos),
+                                prio = 2,
+                                dynamic = false,
+                                tracer = false,
+                                color = ESP_COLORS.Blizzard,
+                                label = string.format("Refugio Blizzard (%dm)", math.floor(getDist(cpos))),
+                            })
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- 7. NPCs, Tiendas Candy y Festive Gacha
+    if wantNPCs then
+        local npcDefs = {
+            { name = "Santa Claus", pos = GetNPCOrFallbackCF("Santa Claus", CONST.SANTA_CF).Position },
+            { name = "Tree Elf", pos = GetTreeElfCF().Position },
+            { name = "Magic Elf (Shop)", pos = GetNPCOrFallbackCF("Magic Elf", CONST.MAGIC_ELF_CF).Position },
+            { name = "Greedy Elf (Shop)", pos = GetNPCOrFallbackCF("Greedy Elf", CONST.GREEDY_ELF_CF).Position },
+            { name = "Santa Claws (Shop)", pos = GetNPCOrFallbackCF("Santa Claws", CONST.SANTA_CLAWS_CF).Position },
+            { name = "Winter Gacha", pos = GetGachaCF().Position },
+        }
+        for _, def in ipairs(npcDefs) do
+            local d = getDist(def.pos)
+            table.insert(targets, {
+                inst = nil,
+                pos = def.pos,
+                dist = d,
+                prio = 4,
+                dynamic = false,
+                tracer = false,
+                color = ESP_COLORS.NPC,
+                label = string.format("%s (%dm)", def.name, math.floor(d)),
+            })
+        end
+    end
+
+    -- 8. Mobs de la isla Navidad (North Pole)
+    if wantMobs then
+        local enemies = workspace:FindFirstChild("Enemies")
+        if enemies then
+            local padPos = CONST.PRESENT_PAD_FALLBACK
+            local pad = workspace:FindFirstChild("PresentPad")
+            if pad then
+                padPos = pad:IsA("BasePart") and pad.Position or pad:GetPivot().Position
+            end
+            for _, e in ipairs(enemies:GetChildren()) do
+                if e:IsA("Model") and e.Name ~= CONST.BOSS_NAME then
+                    local okTag, isThief = pcall(CollectionService.HasTag, CollectionService, e, CONST.GIFT_MOB_TAG)
+                    if not (okTag and isThief) then
+                        local hum = e:FindFirstChildOfClass("Humanoid")
+                        local pos = GetTargetWorldPos(e)
+                        if hum and hum.Health > 0 and pos then
+                            local nearEvent = (e.Name == "Snow Demon" or e.Name == "Candy Pirate")
+                                or ((pos - padPos).Magnitude <= 1050)
+                            if nearEvent then
+                                local d = getDist(pos)
+                                local pct = hum.MaxHealth > 0 and math.clamp(math.floor((hum.Health / hum.MaxHealth) * 100 + 0.5), 0, 100) or 100
+                                table.insert(targets, {
+                                    inst = e,
+                                    pos = pos,
+                                    dist = d,
+                                    prio = 3,
+                                    dynamic = true,
+                                    tracer = false,
+                                    color = ESP_COLORS.Mob,
+                                    label = string.format("%s [%d%%] (%dm)", e.Name, pct, math.floor(d)),
+                                })
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    State.ESPStats.boxes = boxCount
+    State.ESPStats.nearestBox = nearestBox
+    State.ESPStats.chimneys = chimneyCount
+    State.ESPStats.thieves = thiefCount
+    State.ESPStats.spills = spillCount
+    State.ESPStats.shown = #targets
+    State.ESPTargets = targets
+
+    return targets
+end
+
+local function EnsureDrawingSlot(idx)
+    local slot = State.ESPDrawings[idx]
+    if slot then return slot end
+    local dot = Drawing.new("Circle")
+    dot.NumSides = 12
+    dot.Filled = true
+    dot.Thickness = 1
+    dot.Transparency = 1
+    dot.Visible = false
+
+    local txt = Drawing.new("Text")
+    txt.Center = true
+    txt.Outline = true
+    txt.OutlineColor = Color3.new(0, 0, 0)
+    txt.Font = ESP_TEXT_FONT
+    txt.Transparency = 1
+    txt.Visible = false
+
+    slot = { dot = dot, text = txt }
+    State.ESPDrawings[idx] = slot
+    return slot
+end
+
+local function EnsureTracerSlot(idx)
+    local line = State.ESPTracerLines[idx]
+    if line then return line end
+    line = Drawing.new("Line")
+    line.Thickness = 1.5
+    line.Transparency = 0.85
+    line.Visible = false
+    State.ESPTracerLines[idx] = line
+    return line
+end
+
+local function RenderESPFrame()
+    if not IsAlive() or not State.Running or not IsESPAnyEnabled() then
+        if #State.ESPDrawings > 0 or #State.ESPTracerLines > 0 then
+            HideDrawingPool()
+        end
+        return
+    end
+    if not HAS_DRAWING then return end
+
+    local cam = workspace.CurrentCamera
+    if not cam then
+        HideDrawingPool()
+        return
+    end
+
+    local targets = State.ESPTargets
+    local count = #targets
+    local vs = cam.ViewportSize
+    local tracerIdx = 0
+    local wantTracers = (Config.ESPTracers == true)
+
+    for i = 1, count do
+        local t = targets[i]
+        local worldPos = (t.dynamic and t.inst and t.inst.Parent) and GetTargetWorldPos(t.inst) or t.pos
+        local slot = EnsureDrawingSlot(i)
+        if worldPos then
+            local vpos, inFront = cam:WorldToViewportPoint(worldPos)
+            local onScreen = inFront and vpos.Z > 0
+                and vpos.X >= -60 and vpos.X <= (vs.X + 60)
+                and vpos.Y >= -40 and vpos.Y <= (vs.Y + 40)
+
+            if onScreen then
+                local isClose = (t.dist or 9999) < 600
+                slot.dot.Position = Vector2.new(vpos.X, vpos.Y)
+                slot.dot.Radius = isClose and 4.5 or 3
+                slot.dot.Color = t.color
+                slot.dot.Visible = true
+
+                slot.text.Position = Vector2.new(vpos.X, vpos.Y - (isClose and 18 or 15))
+                slot.text.Size = isClose and 14 or 12
+                slot.text.Color = t.color
+                slot.text.Text = t.label
+                slot.text.Visible = true
+            else
+                slot.dot.Visible = false
+                slot.text.Visible = false
+            end
+
+            if wantTracers and t.tracer and tracerIdx < ESP_MAX_TRACERS then
+                tracerIdx = tracerIdx + 1
+                local line = EnsureTracerSlot(tracerIdx)
+                local tx, ty = vpos.X, vpos.Y
+                if not inFront or vpos.Z <= 0 then
+                    tx = vs.X - tx
+                    ty = vs.Y - ty
+                end
+                tx = math.clamp(tx, 10, math.max(10, vs.X - 10))
+                ty = math.clamp(ty, 10, math.max(10, vs.Y - 10))
+                line.From = Vector2.new(vs.X * 0.5, vs.Y - 36)
+                line.To = Vector2.new(tx, ty)
+                line.Color = t.color
+                line.Visible = true
+            end
+        else
+            slot.dot.Visible = false
+            slot.text.Visible = false
+        end
+    end
+
+    for i = count + 1, #State.ESPDrawings do
+        local pair = State.ESPDrawings[i]
+        if pair.dot.Visible then pair.dot.Visible = false end
+        if pair.text.Visible then pair.text.Visible = false end
+    end
+
+    for i = tracerIdx + 1, #State.ESPTracerLines do
+        local line = State.ESPTracerLines[i]
+        if line.Visible then line.Visible = false end
+    end
+end
+
+local function StepESP()
+    if not IsESPAnyEnabled() then
+        if next(State.ESPObjects) ~= nil or next(State.ESPBillboards) ~= nil or #State.ESPDrawings > 0 or #State.ESPTracerLines > 0 then
+            ClearAllESP()
+        end
+        return
+    end
+
+    local targets = CollectESPTargets()
+    SyncHighlights(targets)
+    SyncFallbackBillboards(targets)
 end
 
 -- ==============================================================================
@@ -2677,14 +3296,6 @@ local function BuildUI()
             if not v then CancelMove(); ReleaseCombatHover() end
         end,
     })
-    SecFarm:AddToggle({
-        Name = "ESP Cajas / Chimeneas / Ladrones",
-        Default = Config.ESPEnabled,
-        Callback = function(v)
-            Config.ESPEnabled = v
-            if not v then ClearAllESP() end
-        end,
-    })
 
     -- COLUMNA 2: REGALO GIGANTE & KRAMPUS BOSS
     local SecBoss = Tab:AddSection("Regalo Gigante & Krampus Boss")
@@ -2806,6 +3417,67 @@ local function BuildUI()
             EventsAPI.RollFestiveGacha()
         end,
     })
+
+    -- COLUMNA 1: ESP MAPA COMPLETO (NAVIDAD 2026)
+    local SecESP = Tab:AddSection("ESP Mapa Completo (Navidad)")
+    UI.ParaESP = SecESP:AddParagraph({ Title = "Resumen ESP Mapa", Text = "Escaneando todo el mapa..." })
+    SecESP:AddToggle({
+        Name = "ESP Cajas de Regalo (Todo el Mapa)",
+        Default = Config.ESPBoxes,
+        Callback = function(v)
+            Config.ESPBoxes = v
+            StepESP()
+            UpdateRadarUI()
+        end,
+    })
+    SecESP:AddToggle({
+        Name = "ESP Todo (Mapa Completo)",
+        Default = Config.ESPEnabled,
+        Callback = function(v)
+            Config.ESPEnabled = v
+            StepESP()
+            UpdateRadarUI()
+        end,
+    })
+    SecESP:AddDropdown({
+        Name = "Capas ESP Todo",
+        Multi = true,
+        Options = {
+            "Cajas de Regalo",
+            "Chimeneas Abiertas",
+            "Ladrones de Regalo",
+            "Drops / Candies",
+            "Regalo Gigante",
+            "Krampus / Portal / Blizzard",
+            "NPCs / Tiendas / Gacha",
+            "Mobs Navidad",
+        },
+        Default = {
+            "Cajas de Regalo",
+            "Chimeneas Abiertas",
+            "Ladrones de Regalo",
+            "Drops / Candies",
+            "Regalo Gigante",
+            "Krampus / Portal / Blizzard",
+            "NPCs / Tiendas / Gacha",
+            "Mobs Navidad",
+        },
+        Callback = function(selectedMap)
+            Config.ESPLayers = selectedMap
+            if IsESPAnyEnabled() then
+                StepESP()
+                UpdateRadarUI()
+            end
+        end,
+    })
+    SecESP:AddToggle({
+        Name = "Trazadores ESP (Lineas)",
+        Default = Config.ESPTracers,
+        Callback = function(v)
+            Config.ESPTracers = v
+            if IsESPAnyEnabled() then StepESP() end
+        end,
+    })
 end
 
 -- ==============================================================================
@@ -2909,6 +3581,14 @@ local function SetupConnections()
         end)
         table.insert(State.Connections, conn)
     end
+
+    if RunService and RunService.RenderStepped then
+        local renderConn = RunService.RenderStepped:Connect(function()
+            if not IsAlive() or not State.Running then return end
+            RenderESPFrame()
+        end)
+        table.insert(State.Connections, renderConn)
+    end
 end
 
 getgenv()._PolarEventsCleanup = function()
@@ -2945,7 +3625,7 @@ task.spawn(function()
                 pcall(UpdateRadarUI)
             end
         end
-        if now - lastESP >= 0.6 then
+        if now - lastESP >= 0.45 then
             lastESP = now
             pcall(StepESP)
         end
@@ -2966,6 +3646,7 @@ end)
 
 EventsAPI.Config = Config
 EventsAPI.State = State
+EventsAPI.RefreshESP = StepESP
 Polar.Events = EventsAPI
 getgenv().PolarEvents = EventsAPI
 
