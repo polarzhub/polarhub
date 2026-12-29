@@ -1824,9 +1824,9 @@ end
 -- ==================== GLOBAL SMART TRAVEL ROUTER (Polar.Travel) ====================
 -- Unifies:
 --   0. Home Point (CommF_:InvokeServer("TeleportToSpawn"), Level >= 30, fuera de combate/cooldown, Sea 1/2/3)
---   1. Boat Castle MapTeleportA (Castle <-> Hydra/Waterfall, requestEntrance, DefeatedIndraTrueForm)
---   2. Boat Castle MapTeleportB (Castle <-> Mansion/Turtle, requestEntrance, DefeatedIndraTrueForm)
---   3. Boat Castle MapTeleportC (Castle <-> Tiki Outpost, BoatCastleTeleporters RF, isUnlocked)
+--   1. Boat Castle MapTeleportA <-> Turtle.MapTeleportB (Castle <-> Mansion/Turtle, requestEntrance, DefeatedIndraTrueForm)
+--   2. Boat Castle MapTeleportB <-> Waterfall.MapTeleportA (Castle <-> Hydra/Waterfall, requestEntrance, DefeatedIndraTrueForm)
+--   3. Boat Castle MapTeleportC <-> TikiOutpost.MapTeleportC (Castle <-> Tiki Outpost, BoatCastleTeleporters RF, isUnlocked)
 --   4. Submarine Worker (Tiki <-> Submerged Island, AskKilledTikiBoss)
 --   5. Submarine Worker2 (Submerged Island -> 15 Sea 3 islands, SubmarineTransportation RF)
 -- Automatically chains Home + 1-hop / 2-hop portals and submarine rides via shortest-time Dijkstra.
@@ -2385,15 +2385,18 @@ do
    })
   end
 
-  -- Free Castle portal edges (MapTeleportA, MapTeleportB, MapTeleportC)
+  -- Free Castle portal edges verificados en PlayerScripts.AnimateEntrance (Update 31):
+  --   * Boat Castle.MapTeleportA (CastleA) <-> Turtle.MapTeleportB (MansionB)
+  --   * Boat Castle.MapTeleportB (CastleB) <-> Waterfall.MapTeleportA (HydraA)
+  --   * Boat Castle.MapTeleportC (CastleC) <-> TikiOutpost.MapTeleportC (TikiC)
   local pCost = Travel.PortalOverheadSec
-  if unlocks.indra and portalReady("MapTeleportA") then
-   addEdge(3, 6, pCost, 0, "portal_req", { name = "MapTeleportA", dest = anchors.HydraA, srcName = "Boat Castle", destName = "Waterfall", label = "Castle -> Hydra (Portal A)" })
-   addEdge(6, 3, pCost, 0, "portal_req", { name = "MapTeleportA", dest = anchors.CastleA, srcName = "Waterfall", destName = "Boat Castle", label = "Hydra -> Castle (Portal A)" })
+  if unlocks.indra and portalReady("CastleMansion") then
+   addEdge(3, 7, pCost, 0, "portal_req", { name = "CastleMansion", dest = anchors.MansionB, srcName = "Boat Castle", destName = "Turtle", label = "Castle -> Mansion (Portal A->B)" })
+   addEdge(7, 3, pCost, 0, "portal_req", { name = "CastleMansion", dest = anchors.CastleA, srcName = "Turtle", destName = "Boat Castle", label = "Mansion -> Castle (Portal B->A)" })
   end
-  if unlocks.indra and portalReady("MapTeleportB") then
-   addEdge(4, 7, pCost, 0, "portal_req", { name = "MapTeleportB", dest = anchors.MansionB, srcName = "Boat Castle", destName = "Turtle", label = "Castle -> Mansion (Portal B)" })
-   addEdge(7, 4, pCost, 0, "portal_req", { name = "MapTeleportB", dest = anchors.CastleB, srcName = "Turtle", destName = "Boat Castle", label = "Mansion -> Castle (Portal B)" })
+  if unlocks.indra and portalReady("CastleHydra") then
+   addEdge(4, 6, pCost, 0, "portal_req", { name = "CastleHydra", dest = anchors.HydraA, srcName = "Boat Castle", destName = "Waterfall", label = "Castle -> Hydra (Portal B->A)" })
+   addEdge(6, 4, pCost, 0, "portal_req", { name = "CastleHydra", dest = anchors.CastleB, srcName = "Waterfall", destName = "Boat Castle", label = "Hydra -> Castle (Portal A->B)" })
   end
   if unlocks.tikiC and portalReady("MapTeleportC") then
    addEdge(5, 8, pCost, 0, "portal_c", { name = "MapTeleportC", dest = anchors.TikiCPiv, srcName = "Boat Castle", destName = "TikiOutpost", label = "Castle -> Tiki (Portal C)" })
@@ -2628,8 +2631,19 @@ do
    return true
   end
 
-  -- Move to source portal Hitbox first (AnimateEntrance enforces proximity/non-busy/non-seated)
-  if (cHrp.Position - step.fromPos).Magnitude > 14 then
+  -- Acercamiento vertical (+18 st sobre el Hitbox destino) para no rozar portales vecinos en Boat Castle (estan a ~36 st entre si)
+  local distToEntry = (cHrp.Position - step.fromPos).Magnitude
+  if distToEntry > 14 then
+   if distToEntry > 20 then
+    MoveDirectly(CFrame.new(step.fromPos + Vector3.new(0, 18, 0)))
+    cChar = LocalPlayer.Character
+    cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
+    if not cHrp then return false end
+    if (cHrp.Position - destVec).Magnitude <= 260 then
+     waitForPortalIslandLoad(CFrame.new(destVec), meta.destName, Vector3.new(0, 12, 0))
+     return true
+    end
+   end
    MoveDirectly(CFrame.new(step.fromPos))
   end
   cChar = LocalPlayer.Character
@@ -2712,7 +2726,19 @@ do
    return true
   end
 
-  if (cHrp.Position - step.fromPos).Magnitude > 14 then
+  -- Acercamiento vertical (+18 st) para evitar rozar MapTeleportA o MapTeleportB en Boat Castle
+  local distToC = (cHrp.Position - step.fromPos).Magnitude
+  if distToC > 14 then
+   if distToC > 20 then
+    MoveDirectly(CFrame.new(step.fromPos + Vector3.new(0, 18, 0)))
+    cChar = LocalPlayer.Character
+    cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
+    if not cHrp then return false end
+    if (cHrp.Position - destVec).Magnitude <= 260 then
+     waitForPortalIslandLoad(CFrame.new(destVec), meta.destName, nil)
+     return true
+    end
+   end
    MoveDirectly(CFrame.new(step.fromPos))
   end
   cChar = LocalPlayer.Character
