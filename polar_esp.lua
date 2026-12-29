@@ -275,6 +275,10 @@ local State = {
     LastIslandScan = 0,
     Nearest3Islands = {},
     Nearest6Islands = {},
+    Nearest3Names = {},
+    Nearest6Names = {},
+    MobSpawnGroupsCache = {},
+    LastMobSpawnGroupsScan = 0,
 
     LODIndexedIslands = {},      -- [fakeIslandInst] = true (indexado 1 sola vez desde Global.fakeIslandMap)
     LODIndexedBushes = {},       -- { { cfg, bush, island } }
@@ -552,6 +556,8 @@ local function ComputeNearestIslands(refPos)
     if not refPos or #islands == 0 then
         table.clear(State.Nearest3Islands)
         table.clear(State.Nearest6Islands)
+        table.clear(State.Nearest3Names)
+        table.clear(State.Nearest6Names)
         return
     end
 
@@ -564,16 +570,33 @@ local function ComputeNearestIslands(refPos)
     end
     table.sort(sorted, function(a, b) return a.dist < b.dist end)
 
+    local n3Names, n6Names = {}, {}
+    local countDistinct = 0
+    for i = 1, #sorted do
+        local name = sorted[i].island.name
+        if not n6Names[name] then
+            countDistinct = countDistinct + 1
+            n6Names[name] = true
+            if countDistinct <= 3 then
+                n3Names[name] = true
+            end
+            if countDistinct >= 6 then break end
+        end
+    end
+
     local n3, n6 = {}, {}
-    for i = 1, math.min(6, #sorted) do
-        local isl = sorted[i].island
-        n6[isl] = true
-        if i <= 3 then
+    for _, isl in ipairs(islands) do
+        if n6Names[isl.name] then
+            n6[isl] = true
+        end
+        if n3Names[isl.name] then
             n3[isl] = true
         end
     end
     State.Nearest3Islands = n3
     State.Nearest6Islands = n6
+    State.Nearest3Names = n3Names
+    State.Nearest6Names = n6Names
 end
 
 local function FindClosestIsland(pos, maxDist)
@@ -582,7 +605,7 @@ local function FindClosestIsland(pos, maxDist)
     for _, isl in ipairs(State.CachedIslands) do
         local flat = Vector2.new(pos.X - isl.pos.X, pos.Z - isl.pos.Z).Magnitude
         local dy = math.abs(pos.Y - isl.pos.Y)
-        local metric = flat + dy * 0.45
+        local metric = flat + dy * 0.25
         if metric < bestD then
             bestD = metric
             best = isl
@@ -1256,11 +1279,56 @@ local function CollectAllTargets()
         end
     end
 
-    -- 2. BOSSES SPAWN + RAID BOSSES (Enemies + Characters + SeaBeasts + ReplicatedStorage Streaming + Respawn Markers + Polar.Data.Bosses)
+    -- 2. BOSSES SPAWN + RAID BOSSES (Enemies + Characters + SeaBeasts + ReplicatedStorage Streaming + Respawn Markers + Polar.Data.Bosses) + MOBS (3 islas cercanas: Enemies + ReplicatedStorage + EnemySpawns)
     local seenBossModels = {}
+    local seenMobModels = {}
+    local liveMobTypeOnIsland = {}
     local aliveBossByNorm = {}
     local seenMarkerByNorm = {}
     local nowClock = os.clock()
+
+    local function registerLiveMob(mob, inWorkspace, hum, pos, part)
+        if not Config.Mobs or seenMobModels[mob] then return end
+        seenMobModels[mob] = true
+        local d = distOf(pos)
+        if d > maxDist then return end
+        local okTag, isGiftMob = pcall(CollectionService.HasTag, CollectionService, mob, "ChristmasGiftMob")
+        if okTag and isGiftMob then return end
+        local isl, islDist = FindClosestIsland(pos, 4200)
+        if not (isl and State.Nearest3Names[isl.name] and islDist <= 4200) then return end
+
+        local hpRatio = (hum and hum.MaxHealth > 0) and math.clamp(hum.Health / hum.MaxHealth, 0, 1) or 1
+        local disp = (hum and hum.DisplayName ~= "" and hum.DisplayName) or mob.Name
+        local normMob = NormalizeBossKey(disp)
+        if normMob ~= "" then
+            liveMobTypeOnIsland[isl.name .. ":" .. normMob] = true
+        end
+        local normRaw = NormalizeBossKey(mob.Name)
+        if normRaw ~= "" then
+            liveMobTypeOnIsland[isl.name .. ":" .. normRaw] = true
+        end
+
+        stats.mobs = stats.mobs + 1
+        local sub = string.format("%s | HP %d%%%s", isl.name, math.floor(hpRatio * 100 + 0.5), inWorkspace and "" or " | Fuera de Stream")
+        addTarget({
+            key = (inWorkspace and "mob_ws:" or "mob_rs:") .. tostring(mob),
+            category = "Mobs",
+            inst = inWorkspace and mob or nil,
+            part = inWorkspace and part or nil,
+            hum = hum,
+            pos = pos,
+            dist = d,
+            prio = 3,
+            dynamic = inWorkspace,
+            showBox = inWorkspace and Config.ShowBoxes2D,
+            showHP = inWorkspace and Config.ShowHealthBars,
+            hpRatio = hpRatio,
+            tracer = false,
+            color = COLORS.Mob,
+            label = string.format("%s (%s)", disp, FormatDistanceMeters(d)),
+            subLabel = sub,
+        })
+    end
 
     if (Config.Bosses or Config.RaidBosses) and not State.BossTrackerInited then
         if Polar and Polar.BossSystem and type(Polar.BossSystem.InitTracker) == "function" then
@@ -1359,36 +1427,7 @@ local function CollectAllTargets()
                             local hpRatio = (hum.MaxHealth > 0) and math.clamp(hum.Health / hum.MaxHealth, 0, 1) or 1
                             registerLiveBoss(mob, "boss_ws:", true, hpRatio, hum, pos, part)
                         elseif Config.Mobs then
-                            local d = distOf(pos)
-                            if d <= maxDist then
-                                local okTag, isGiftMob = pcall(CollectionService.HasTag, CollectionService, mob, "ChristmasGiftMob")
-                                if not (okTag and isGiftMob) then
-                                    local isl, islDist = FindClosestIsland(pos, 2600)
-                                    if isl and State.Nearest3Islands[isl] and islDist <= 2600 then
-                                        local hpRatio = (hum.MaxHealth > 0) and math.clamp(hum.Health / hum.MaxHealth, 0, 1) or 1
-                                        local disp = (hum.DisplayName ~= "" and hum.DisplayName) or mob.Name
-                                        stats.mobs = stats.mobs + 1
-                                        addTarget({
-                                            key = "mob:" .. tostring(mob),
-                                            category = "Mobs",
-                                            inst = mob,
-                                            part = part,
-                                            hum = hum,
-                                            pos = pos,
-                                            dist = d,
-                                            prio = 3,
-                                            dynamic = true,
-                                            showBox = Config.ShowBoxes2D,
-                                            showHP = Config.ShowHealthBars,
-                                            hpRatio = hpRatio,
-                                            tracer = false,
-                                            color = COLORS.Mob,
-                                            label = string.format("%s (%s)", disp, FormatDistanceMeters(d)),
-                                            subLabel = string.format("%s | HP %d%%", isl.name, math.floor(hpRatio * 100 + 0.5)),
-                                        })
-                                    end
-                                end
-                            end
+                            registerLiveMob(mob, true, hum, pos, part)
                         end
                     end
                 end
@@ -1396,23 +1435,31 @@ local function CollectAllTargets()
         end
     end
 
-    -- Bosses o SeaBeasts adicionales en Workspace.Characters, Workspace.SeaBeasts y ReplicatedStorage (NPCStreaming los estaciona ahi lejos)
-    if Config.Bosses or Config.RaidBosses then
+    -- Bosses, SeaBeasts y Mobs adicionales en Workspace.Characters, Workspace.SeaBeasts y ReplicatedStorage (NPCStreaming los estaciona ahi a >1200 st)
+    if Config.Bosses or Config.RaidBosses or Config.Mobs then
         local extraContainers = {
-            { folder = Workspace:FindFirstChild("Characters"), inWs = true },
-            { folder = Workspace:FindFirstChild("SeaBeasts"),  inWs = true },
-            { folder = ReplicatedStorage,                      inWs = false },
+            { folder = Workspace:FindFirstChild("Characters"), inWs = true,  allowMobs = false },
+            { folder = Workspace:FindFirstChild("SeaBeasts"),  inWs = true,  allowMobs = false },
+            { folder = ReplicatedStorage,                      inWs = false, allowMobs = true },
         }
         for _, bucket in ipairs(extraContainers) do
             local folder = bucket.folder
             if folder then
                 for _, mob in ipairs(folder:GetChildren()) do
                     if mob:IsA("Model") and not seenBossModels[mob] and not Players:GetPlayerFromCharacter(mob) then
-                        local isStreamerBoss = bucket.inWs
-                            or (mob:GetAttribute("IsBoss") == true)
-                            or (mob:GetAttribute("RaidBoss") == true)
-                            or IsRaidBossModel(mob)
-                        if isStreamerBoss then
+                        local isBossAttr = (mob:GetAttribute("IsBoss") == true) or (mob:GetAttribute("RaidBoss") == true)
+                        local isStreamerBoss = bucket.inWs or isBossAttr or IsRaidBossModel(mob)
+                        local isStreamerMob = false
+                        if (not isStreamerBoss) and bucket.allowMobs and Config.Mobs then
+                            local nm = mob.Name
+                            if nm ~= "MenuMarine" and nm ~= "MenuPirate" and nm ~= "MergeSceneRig" then
+                                local okBM, hasBM = pcall(CollectionService.HasTag, CollectionService, mob, "BasicMob")
+                                if (okBM and hasBM) or mob:GetAttribute("Level") ~= nil or mob:GetAttribute("ID") ~= nil then
+                                    isStreamerMob = true
+                                end
+                            end
+                        end
+                        if isStreamerBoss or isStreamerMob then
                             local hum = mob:FindFirstChildOfClass("Humanoid") or mob:FindFirstChild("Humanoid")
                             local alive = false
                             local hpRatio = 1
@@ -1425,12 +1472,104 @@ local function CollectAllTargets()
                             if alive then
                                 local pos, part = GetEntityPosAndPart(mob)
                                 if pos and part and pos.Magnitude > 5 then
-                                    seenBossModels[mob] = true
-                                    registerLiveBoss(mob, bucket.inWs and "boss_ex:" or "boss_rs:", bucket.inWs, hpRatio, hum, pos, part)
+                                    local isRaid = IsRaidBossModel(mob) or (folder.Name == "SeaBeasts")
+                                    local isNormBoss = (not isRaid) and IsNormalBossModel(mob)
+                                    if isRaid or isNormBoss then
+                                        if Config.Bosses or Config.RaidBosses then
+                                            seenBossModels[mob] = true
+                                            registerLiveBoss(mob, bucket.inWs and "boss_ex:" or "boss_rs:", bucket.inWs, hpRatio, hum, pos, part)
+                                        end
+                                    elseif isStreamerMob then
+                                        registerLiveMob(mob, false, hum, pos, part)
+                                    end
                                 end
                             end
                         end
                     end
+                end
+            end
+        end
+    end
+
+    -- Zonas de Spawn de Mobs (_WorldOrigin.EnemySpawns) en las 3 islas cercanas cuando aun no hay modelos vivos de ese mob
+    if Config.Mobs then
+        if #State.MobSpawnGroupsCache == 0 or (nowClock - (State.LastMobSpawnGroupsScan or 0)) >= 15 then
+            State.LastMobSpawnGroupsScan = nowClock
+            local wo = Workspace:FindFirstChild("_WorldOrigin")
+            local es = wo and wo:FindFirstChild("EnemySpawns")
+            if es then
+                local buckets = {}
+                for _, sp in ipairs(es:GetChildren()) do
+                    local low = string.lower(sp.Name)
+                    if not string.find(low, "[boss]", 1, true) and not string.find(low, "raid boss", 1, true) then
+                        local norm = NormalizeBossKey(sp.Name)
+                        if norm ~= "" and not RAID_BOSS_NORM[norm] and not select(1, FindRegisteredBossMeta(sp.Name)) then
+                            local pos = sp:IsA("BasePart") and sp.Position or (sp:IsA("Model") and select(1, GetEntityPosAndPart(sp)) or nil)
+                            if pos and pos.Magnitude > 5 then
+                                local isl, islDist = FindClosestIsland(pos, 4200)
+                                if isl and islDist <= 4200 then
+                                    local bKey = isl.name .. ":" .. norm
+                                    local b = buckets[bKey]
+                                    if not b then
+                                        b = {
+                                            key = bKey,
+                                            name = sp.Name,
+                                            norm = norm,
+                                            island = isl.name,
+                                            sumX = 0, sumY = 0, sumZ = 0,
+                                            count = 0,
+                                        }
+                                        buckets[bKey] = b
+                                    end
+                                    b.sumX = b.sumX + pos.X
+                                    b.sumY = b.sumY + pos.Y
+                                    b.sumZ = b.sumZ + pos.Z
+                                    b.count = b.count + 1
+                                end
+                            end
+                        end
+                    end
+                end
+                local built = {}
+                for _, b in pairs(buckets) do
+                    if b.count > 0 then
+                        built[#built + 1] = {
+                            key = b.key,
+                            name = b.name,
+                            norm = b.norm,
+                            island = b.island,
+                            pos = Vector3.new(b.sumX / b.count, (b.sumY / b.count) + 6, b.sumZ / b.count),
+                            count = b.count,
+                        }
+                    end
+                end
+                if #built > 0 then
+                    State.MobSpawnGroupsCache = built
+                end
+            end
+        end
+
+        for _, grp in ipairs(State.MobSpawnGroupsCache) do
+            if State.Nearest3Names[grp.island] and not liveMobTypeOnIsland[grp.key] then
+                local d = distOf(grp.pos)
+                if d <= maxDist then
+                    stats.mobs = stats.mobs + 1
+                    addTarget({
+                        key = "mob_sp:" .. grp.key,
+                        category = "Mobs",
+                        inst = nil,
+                        part = nil,
+                        pos = grp.pos,
+                        dist = d,
+                        prio = 4,
+                        dynamic = false,
+                        showBox = false,
+                        showHP = false,
+                        tracer = false,
+                        color = COLORS.Mob,
+                        label = string.format("[MOBS] %s x%d (%s)", grp.name, grp.count, FormatDistanceMeters(d)),
+                        subLabel = grp.island .. " | Zona de Spawn",
+                    })
                 end
             end
         end
@@ -1695,8 +1834,8 @@ local function CollectAllTargets()
             end
 
             if Config.NPCs and d <= maxDist then
-                local isl, islDist = FindClosestIsland(pos, 2600)
-                if isl and State.Nearest6Islands[isl] and islDist <= 2600 then
+                local isl, islDist = FindClosestIsland(pos, 4200)
+                if isl and State.Nearest6Names[isl.name] and islDist <= 4200 then
                     stats.npcs = stats.npcs + 1
                     addTarget({
                         key = "npc:" .. dedupeKey,
@@ -3045,9 +3184,13 @@ function GlobalESP:GetNearestIslands(count)
         }
     end
     table.sort(arr, function(a, b) return a.dist < b.dist end)
-    local out = {}
-    for i = 1, math.min(count or 6, #arr) do
-        out[i] = arr[i]
+    local out, seen = {}, {}
+    for i = 1, #arr do
+        if not seen[arr[i].name] then
+            seen[arr[i].name] = true
+            out[#out + 1] = arr[i]
+            if #out >= (count or 6) then break end
+        end
     end
     return out
 end
@@ -3071,8 +3214,8 @@ local function UpdateStatsParagraph()
     if not UI.ParaRadar then return end
     local s = State.Stats
     local islands3, islands6 = 0, 0
-    for _ in pairs(State.Nearest3Islands) do islands3 = islands3 + 1 end
-    for _ in pairs(State.Nearest6Islands) do islands6 = islands6 + 1 end
+    for _ in pairs(State.Nearest3Names) do islands3 = islands3 + 1 end
+    for _ in pairs(State.Nearest6Names) do islands6 = islands6 + 1 end
     local statusTxt = "SIN CAPAS ACTIVAS"
     if not Config.Enabled then
         statusTxt = "PAUSADO (Maestro OFF)"
