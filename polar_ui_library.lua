@@ -188,6 +188,7 @@ local TabMeta = {
     ["Misc"]         = { icon = "rbxassetid://137985950260873", width = 65 },
     ["Sea Event"]    = { icon = "rbxassetid://115481449706054", width = 93 },
     ["Sea Events"]   = { icon = "rbxassetid://115481449706054", width = 98 },
+    ["Events"]       = { icon = "rbxassetid://115481449706054", width = 76 },
     ["Dungeon"]      = { icon = "rbxassetid://104575804564229", width = 88 },
     ["Trials"]       = { icon = "rbxassetid://138575837887336", width = 68 }
 }

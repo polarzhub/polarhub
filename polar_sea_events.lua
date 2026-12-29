@@ -9792,6 +9792,7 @@ local function BuildUI()
             ["Stats"] = 20,
             ["Status"] = 30,
             ["Sea Event"] = 35,
+            ["Events"] = 37,
             ["Shop"] = 40,
             ["Quest Farm"] = 50,
             ["Teleport"] = 60,

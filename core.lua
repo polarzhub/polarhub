@@ -5708,6 +5708,28 @@ task.spawn(function()
  end
 end)
 
+-- Cargar motor de Eventos (Navidad 2026 / Eventos Estacionales en todos los Seas)
+pcall(function()
+	local eventsLoaded = nil
+	if type(getgenv().PolarLoadScript) == "function" then
+		local ok, res = getgenv().PolarLoadScript("polar_events.lua")
+		if ok then eventsLoaded = res end
+	end
+	if not eventsLoaded and isfile and readfile then
+		for _, p in ipairs({ "polar_events.lua", "polarhub_repo/polar_events.lua" }) do
+			if isfile(p) then
+				eventsLoaded = loadstring(readfile(p))()
+				if eventsLoaded then break end
+			end
+		end
+	end
+	if not eventsLoaded then
+		local base = getgenv().PolarBaseURL or "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/"
+		local buster = getgenv().PolarCacheBuster or ("?t=" .. tostring(os.time()))
+		eventsLoaded = loadstring(game:HttpGet(base .. "polar_events.lua" .. buster))()
+	end
+end)
+
 -- Asegurar que todos los contenedores inicien en la parte superior (0, 0)
 pcall(function()
  local rz = (gethui and gethui()) or game:GetService("CoreGui"):FindFirstChild("redz Library V5")
