@@ -965,19 +965,130 @@ local function IsWorldFruitObject(obj)
     return false, nil
 end
 
-local function IsBerryBushReady(bush)
-    if not bush or not bush.Parent then return false end
-    for k, v in pairs(bush:GetAttributes()) do
-        if type(k) == "string" and string.sub(k, 1, 1) == "_" and v ~= nil and v ~= false then
-            return true
+local BERRY_COLORS = {
+    ["green toad berry"]   = Color3.fromRGB(92, 235, 118),
+    ["yellow star berry"]  = Color3.fromRGB(255, 224, 72),
+    ["orange berry"]       = Color3.fromRGB(255, 148, 52),
+    ["red cherry berry"]   = Color3.fromRGB(255, 68, 82),
+    ["purple jelly berry"] = Color3.fromRGB(186, 98, 255),
+    ["pink pig berry"]     = Color3.fromRGB(255, 128, 208),
+    ["blue icicle berry"]  = Color3.fromRGB(82, 188, 255),
+    ["white cloud berry"]  = Color3.fromRGB(238, 244, 255),
+}
+
+local function GetBerryColor(berryName)
+    if type(berryName) == "string" then
+        local col = BERRY_COLORS[string.lower(berryName)]
+        if col then return col end
+    end
+    return COLORS.Berry
+end
+
+-- Resuelve las bayas reales de un arbusto segun BerryBushClient (Update 31):
+-- El tag "BerryBush" / "BerryBushStreamed" esta en el Configuration "Berries",
+-- cuyos atributos "_BerryCFrameN" = "<Nombre de Baya>" indican las bayas spawneadas,
+-- mientras que Parent (_Bush Model) guarda CFrame + _BerryCFrameN (offsets locales).
+local function CollectBerryEntriesForBush(taggedObj)
+    if not taggedObj or not taggedObj.Parent then return nil, nil end
+    local cfg, bushModel = nil, nil
+    if taggedObj:IsA("Configuration") then
+        cfg = taggedObj
+        bushModel = taggedObj.Parent
+    elseif taggedObj:IsA("Model") then
+        bushModel = taggedObj
+        cfg = taggedObj:FindFirstChild("Berries")
+    end
+    if not cfg or not bushModel or not bushModel.Parent then
+        return nil, nil
+    end
+
+    local inWs = bushModel:IsDescendantOf(Workspace)
+    local bushCF = bushModel:GetAttribute("CFrame")
+    if typeof(bushCF) ~= "CFrame" then
+        local origCF = bushModel:GetAttribute("_Origin")
+        if typeof(origCF) == "CFrame" then
+            bushCF = origCF
         end
     end
-    for _, d in ipairs(bush:GetDescendants()) do
-        if (d:IsA("BasePart") or d:IsA("MeshPart")) and d.Transparency < 0.9 and string.find(string.lower(d.Name), "berry", 1, true) then
-            return true
+    local fallbackPos = (typeof(bushCF) == "CFrame") and bushCF.Position or select(1, GetEntityPosAndPart(bushModel))
+
+    -- Modelos 3D ya clonados por BerryBushClient cuando esta dentro del radio de streaming (500 st)
+    local liveModels = {}
+    if inWs then
+        for _, ch in ipairs(cfg:GetChildren()) do
+            if ch:IsA("Model") then
+                local mPos, mPart = GetEntityPosAndPart(ch)
+                if mPos then
+                    local pp = ch:FindFirstChildOfClass("ProximityPrompt") or ch:FindFirstChildWhichIsA("ProximityPrompt", true)
+                    liveModels[#liveModels + 1] = {
+                        model = ch,
+                        part = mPart,
+                        pos = mPos,
+                        actionText = pp and pp.ActionText or nil,
+                        used = false,
+                    }
+                end
+            end
         end
     end
-    return false
+
+    local entries = {}
+    for attrKey, attrVal in pairs(cfg:GetAttributes()) do
+        if type(attrKey) == "string" and string.sub(attrKey, 1, 12) == "_BerryCFrame" and type(attrVal) == "string" and attrVal ~= "" then
+            local worldPos = fallbackPos
+            local localCF = bushModel:GetAttribute(attrKey)
+            if typeof(bushCF) == "CFrame" and typeof(localCF) == "CFrame" then
+                worldPos = bushCF:ToWorldSpace(localCF).Position
+            end
+
+            local basePos = worldPos
+            local bestLm = nil
+            local bestD = 14
+            for _, lm in ipairs(liveModels) do
+                if not lm.used and (not lm.actionText or lm.actionText == attrVal) then
+                    local dm = basePos and (lm.pos - basePos).Magnitude or 0
+                    if dm < bestD then
+                        bestD = dm
+                        bestLm = lm
+                    end
+                end
+            end
+            local matchedModel, matchedPart = nil, nil
+            if bestLm then
+                bestLm.used = true
+                matchedModel = bestLm.model
+                matchedPart = bestLm.part
+                worldPos = bestLm.pos
+            end
+
+            if worldPos then
+                entries[#entries + 1] = {
+                    key = "berry:" .. tostring(bushModel.Name) .. ":" .. attrKey,
+                    name = attrVal,
+                    pos = worldPos,
+                    inst = matchedModel,
+                    part = matchedPart,
+                    inWs = inWs,
+                }
+            end
+        end
+    end
+
+    -- Fallback si algun modelo 3D de baya existe en cfg sin atributo en ese instante
+    if #entries == 0 and #liveModels > 0 then
+        for idx, lm in ipairs(liveModels) do
+            entries[#entries + 1] = {
+                key = "berry_live:" .. tostring(bushModel.Name) .. ":" .. tostring(idx),
+                name = (lm.actionText and lm.actionText ~= "") and lm.actionText or "Berry",
+                pos = lm.pos,
+                inst = lm.model,
+                part = lm.part,
+                inWs = inWs,
+            }
+        end
+    end
+
+    return bushModel, entries
 end
 
 -- ==============================================================================
@@ -1007,8 +1118,8 @@ local function CollectAllTargets()
         end
     end
 
-    -- Precomputar islas si hace falta para Islas / Mobs (3) / NPCs (6)
-    if Config.Islands or Config.Mobs or Config.NPCs then
+    -- Precomputar islas si hace falta para Islas / Mobs (3) / NPCs (6) / Bayas
+    if Config.Islands or Config.Mobs or Config.NPCs or Config.Berries then
         RefreshIslandsCache(false)
         ComputeNearestIslands(refPos)
     end
@@ -1871,31 +1982,39 @@ local function CollectAllTargets()
         end
     end
 
-    -- 10. EXTRA: BAYAS (BerryBush / BerryBushStreamed)
+    -- 10. EXTRA: BAYAS (BerryBush / BerryBushStreamed / _Bush - posicion exacta por _BerryCFrameN)
     if Config.Berries then
-        local seenBush = {}
+        local seenBushModel = {}
         local function scanBushTag(tag)
-            for _, bush in ipairs(CollectionService:GetTagged(tag)) do
-                if not seenBush[bush] and bush:IsDescendantOf(Workspace) and IsBerryBushReady(bush) then
-                    seenBush[bush] = true
-                    local pos, part = GetEntityPosAndPart(bush)
-                    if pos then
-                        local d = distOf(pos)
-                        if d <= math.min(maxDist, 5000) then
-                            stats.berries = stats.berries + 1
-                            addTarget({
-                                key = "berry:" .. tostring(bush),
-                                category = "Berries",
-                                inst = bush,
-                                part = part,
-                                pos = pos,
-                                dist = d,
-                                prio = 4,
-                                dynamic = false,
-                                tracer = false,
-                                color = COLORS.Berry,
-                                label = string.format("Bayas (%s)", FormatDistanceMeters(d)),
-                            })
+            for _, tagged in ipairs(CollectionService:GetTagged(tag)) do
+                local bushModel, entries = CollectBerryEntriesForBush(tagged)
+                if bushModel and not seenBushModel[bushModel] then
+                    seenBushModel[bushModel] = true
+                    if entries and #entries > 0 then
+                        for _, entry in ipairs(entries) do
+                            local d = distOf(entry.pos)
+                            if d <= maxDist then
+                                local isl = FindClosestIsland(entry.pos, 2600)
+                                local subTxt = isl and isl.name or (entry.inWs and "Arbusto activo" or "Arbusto sin streamear")
+                                if not entry.inWs and isl then
+                                    subTxt = isl.name .. " | Fuera de Stream"
+                                end
+                                stats.berries = stats.berries + 1
+                                addTarget({
+                                    key = entry.key,
+                                    category = "Berries",
+                                    inst = entry.inWs and entry.inst or nil,
+                                    part = entry.inWs and entry.part or nil,
+                                    pos = entry.pos,
+                                    dist = d,
+                                    prio = 2,
+                                    dynamic = false,
+                                    tracer = Config.ShowTracers,
+                                    color = GetBerryColor(entry.name),
+                                    label = string.format("[BAYA] %s (%s)", entry.name, FormatDistanceMeters(d)),
+                                    subLabel = subTxt,
+                                })
+                            end
                         end
                     end
                 end
@@ -1903,6 +2022,7 @@ local function CollectAllTargets()
         end
         scanBushTag("BerryBush")
         scanBushTag("BerryBushStreamed")
+        scanBushTag("_Bush")
     end
 
     -- 11. CAPAS GLOBALES REGISTRADAS POR OTROS MODULOS (Polar.ESP:RegisterLayer / SetTarget)
@@ -2619,7 +2739,7 @@ local function UpdateStatsParagraph()
         statusTxt = "ACTIVO"
     end
     local text = string.format(
-        "Estado: %s | Activos: %d | Rango: %dm\nJugadores: %d | Bosses: %d | Raid Boss: %d | Barcos: %d\nMobs (%d islas): %d | NPCs (%d islas): %d | Frutas: %d | V2: %d",
+        "Estado: %s | Activos: %d | Rango: %dm\nJugadores: %d | Bosses: %d | Raid Boss: %d | Barcos: %d\nMobs (%d islas): %d | NPCs (%d islas): %d | Frutas: %d | V2: %d | Bayas: %d",
         statusTxt,
         s.total or 0,
         math.floor(Config.MaxDistance or 20000),
@@ -2632,7 +2752,8 @@ local function UpdateStatsParagraph()
         islands6,
         s.npcs or 0,
         s.fruits or 0,
-        s.instinct or 0
+        s.instinct or 0,
+        s.berries or 0
     )
     if type(UI.ParaRadar.Set) == "function" then
         pcall(UI.ParaRadar.Set, UI.ParaRadar, text)
