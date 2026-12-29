@@ -1175,578 +1175,66 @@ local function LoadPolarTeleport()
 end
 LoadPolarTeleport()
 
--- ==================== SYSTEM DETECTION ENGINE (DETECCION ABSURDA DE NPCS Y OBJETOS) ====================
-local FallbackPositions = {
- -- Sea 1 Quest Givers & NPCs (Verificados en vivo)
- ["Bandit Quest Giver"] = Vector3.new(1051.8, 11.0, 1557.7),
- ["Marine Leader"] = Vector3.new(-2655.3, 30.6, 2113.7),
- ["Adventurer"] = Vector3.new(-1679.8, 48.7, 175.6),
- ["Jungle Quest Giver"] = Vector3.new(-1679.8, 48.7, 175.6),
- ["Pirate Adventurer"] = Vector3.new(-1151.6, 13.6, 3863.1),
- ["Pirate Quest Giver"] = Vector3.new(-1151.6, 13.6, 3863.1),
- ["Desert Adventurer"] = Vector3.new(897.0, 6.0, 4388.0),
- ["Desert Quest Giver"] = Vector3.new(897.0, 6.0, 4388.0),
- ["Villager"] = Vector3.new(1400.6, 77.4, -1311.3),
- ["Snow Quest Giver"] = Vector3.new(1400.6, 77.4, -1311.3),
- ["Marine"] = Vector3.new(-4699.3, 4.7, 4227.6),
- ["Sky Adventurer"] = Vector3.new(-5406.3, 410.1, -694.0),
- ["Sky Quest Giver"] = Vector3.new(-5406.3, 410.1, -694.0),
- ["Jail Keeper"] = Vector3.new(5208.3, 15.9, 736.6),
- ["Prison Quest Giver"] = Vector3.new(5208.3, 15.9, 736.6),
- ["Head Jailer"] = Vector3.new(5320.7, 18.9, 856.3),
- ["Colosseum Quest Giver"] = Vector3.new(-1342.3, 11.2, -2928.6),
- ["The Mayor"] = Vector3.new(-5308.9, 17.0, 8482.7),
- ["Magma Quest Giver"] = Vector3.new(-5308.9, 17.0, 8482.7),
- ["King Neptune"] = Vector3.new(61406.2, 24.5, 1626.8),
- ["Neptune"] = Vector3.new(61406.2, 24.5, 1626.8),
- ["Fishman Quest Giver"] = Vector3.new(61406.2, 24.5, 1626.8),
- ["Mole"] = Vector3.new(-4309.4, 1085.8, -556.3),
- ["Sky Quest Giver 2"] = Vector3.new(-7033.1, 5590.6, 1353.1),
- ["Upper Sky Quest Giver"] = Vector3.new(-7033.1, 5590.6, 1353.1),
- ["Freezeburg Quest Giver"] = Vector3.new(5263.5, 74.9, 4087.6),
- ["Fountain Quest Giver"] = Vector3.new(5263.5, 74.9, 4087.6),
- ["Ability Teacher"] = Vector3.new(1445.5, 22.3, -1404.3),
- ["Instinct Teacher"] = Vector3.new(-7374.4, 5791.7, 383.2),
- ["Dark Step Teacher"] = Vector3.new(-990.7, 26.0, 4025.7),
- ["Mad Scientist"] = Vector3.new(-4628.9, 12.1, -355.7),
- ["Water Kung-fu Teacher"] = Vector3.new(61715.2, 53.0, 871.9),
- ["Water Kung Fu Teacher"] = Vector3.new(61715.2, 53.0, 871.9),
- ["Sword Dealer"] = Vector3.new(897.4, 13.2, 1454.9),
- ["Weapon Dealer"] = Vector3.new(-628.8, 3.6, 1512.5),
- ["Sword Dealer of the West"] = Vector3.new(-1275.3, 26.0, 4031.7),
- ["Sword Dealer of the East"] = Vector3.new(1395.6, 76.7, -1256.1),
- ["Master Sword Dealer"] = Vector3.new(-4913.7, 926.1, -804.5),
- ["Advanced Weapon Dealer"] = Vector3.new(-4687.0, 4.8, 4070.4),
- ["Living Skeleton"] = Vector3.new(-5564.2, 13.2, 8781.4),
- ["Parlus"] = Vector3.new(-4832.3, 234.1, 3850.9),
- ["Yoshi"] = Vector3.new(-4819.3, 923.7, -895.1),
- ["Military Detective"] = Vector3.new(4875.6, 9.2, 715.2),
- ["Sick Man"] = Vector3.new(1503.4, 77.3, -1297.6),
- ["Rich Man"] = Vector3.new(-939.3, 26.0, 4114.8),
-
- -- Sea 2 Quest Givers
- ["Area 1 Quest Giver"] = Vector3.new(-429, 73, 299),
- ["Area 2 Quest Giver"] = Vector3.new(954, 142, 1412),
- ["Marine Quest Giver"] = Vector3.new(-2840, 73, -2990),
- ["Zombie Quest Giver"] = Vector3.new(-5154, 8, -714),
- ["Snowy Quest Giver"] = Vector3.new(639, 44, -5137),
- ["Ice Quest Giver"] = Vector3.new(-312, 190, -4933),
- ["Fire Quest Giver"] = Vector3.new(-312, 190, -4933),
- ["Rear Crew Quest Giver"] = Vector3.new(923, 126, 32852),
- ["Front Crew Quest Giver"] = Vector3.new(920, 125, 33000),
- ["Ship Deckhand"] = Vector3.new(920, 125, 32900),
- ["Ship Engineer"] = Vector3.new(920, 125, 32900),
- ["Ship Steward"] = Vector3.new(920, 125, 33000),
- ["Ship Officer"] = Vector3.new(920, 125, 33100),
- ["Cursed Captain"] = Vector3.new(920, 125, 33200),
- ["Frost Quest Giver"] = Vector3.new(5669, 28, -6482),
- ["Arctic Warrior"] = Vector3.new(5995, 57, -6183),
- ["Snow Lurker"] = Vector3.new(5518, 61, -6828),
- ["Awakened Ice Admiral"] = Vector3.new(5655, 38, -6482),
- ["Forgotten Quest Giver"] = Vector3.new(-2544, 256, -429),
-
- -- Sea 3 Quest Givers (Verificados en vivo via ReplicatedStorage.NPCs & GuideModule)
- ["Pirate Port Quest Giver"] = Vector3.new(-450.2, 107.6, 5950.7),
- ["Dragon Crew Quest Giver"] = Vector3.new(6735.1, 126.9, -711.1),
- ["Hydra Town Quest Giver"] = Vector3.new(5214.3, 1003.5, 759.5),
- ["Marine Tree Quest Giver"] = Vector3.new(2485.7, 73.3, -6788.7),
- ["Turtle Adventure Quest Giver"] = Vector3.new(-10581.7, 330.8, -8761.2),
- ["Deep Forest Quest Giver"] = Vector3.new(-13234.1, 331.4, -7625.5),
- ["Deep Forest Area 2 Quest Giver"] = Vector3.new(-12680.4, 389.9, -9902.1),
- ["Haunted Castle Quest Giver 1"] = Vector3.new(-9479.3, 141.2, 5566.0),
- ["Haunted Castle Quest Giver 2"] = Vector3.new(-9517.0, 172.0, 6078.4),
- ["Peanut Quest Giver"] = Vector3.new(-2105.6, 37.2, -10195.6),
- ["Ice Cream Quest Giver"] = Vector3.new(-819.4, 64.9, -10967.3),
- ["Cake Quest Giver 1"] = Vector3.new(-2022.3, 36.9, -12031.0),
- ["Cake Quest Giver 2"] = Vector3.new(-1928.3, 37.7, -12840.6),
- ["Chocolate Quest Giver 1"] = Vector3.new(231.7, 23.8, -12200.3),
- ["Chocolate Quest Giver 2"] = Vector3.new(151.1, 23.8, -12774.7),
- ["Candy Cane Quest Giver"] = Vector3.new(-1164.5, 59.2, -14492.7),
- ["Tiki Quest Giver 1"] = Vector3.new(-16548.9, 55.6, -172.9),
- ["Tiki Quest Giver 2"] = Vector3.new(-16541.0, 54.8, 1051.5),
- ["Tiki Quest Giver 3"] = Vector3.new(-16665.2, 104.5, 1579.6),
- ["Submerged Quest Giver 1"] = Vector3.new(10780.6, -2088.5, 9260.4),
- ["Submerged Quest Giver 2"] = Vector3.new(10883.5, -2086.9, 10034.0),
- ["Submerged Quest Giver 3"] = Vector3.new(9637.2, -1993.2, 9616.3),
- -- Sea 3 Special NPCs Verificados
- ["Butler"] = Vector3.new(-5116.3, 315.7, -3133.6),
- ["Elite Hunter"] = Vector3.new(-5417.7, 313.0, -2823.0),
- ["Death King"] = Vector3.new(-8722.2, 141.5, 6247.6),
- ["drip_mama"] = Vector3.new(-2137.7, 66.3, -12326.3),
- ["Cake Scientist"] = Vector3.new(-2711.0, 63.4, -12895.7),
- ["Sweet Crafter"] = Vector3.new(223.1, 23.5, -12770.3),
- ["Citizen"] = Vector3.new(-12441.6, 330.7, -7676.2),
- ["Indra"] = Vector3.new(-12483.6, 332.0, -7769.2),
- ["Previous Hero"] = Vector3.new(-10371.5, 330.7, -10131.5),
- ["Hungry Man"] = Vector3.new(-10921.6, 620.5, -10270.4),
- ["Horned Man"] = Vector3.new(-11893.7, 929.6, -8760.6),
- ["Set Home Point"] = Vector3.new(-1073.2, 20.5, -14179.2),
- ["Submarine Worker"] = Vector3.new(-16270.0, 23.0, 1371.0),
- ["Submarine Worker2"] = Vector3.new(11427.9, -2156.4, 9726.2),
- ["Sharkman Master"] = Vector3.new(10266.9, -2157.7, 9630.9),
- ["Sharkman Teacher"] = Vector3.new(-4972.0, 313.0, -3224.0),
- ["Dojo Trainer"] = Vector3.new(5868.4, 1204.6, 870.8),
- ["Dragon Wizard"] = Vector3.new(5771.8, 1205.7, 804.2),
- ["Dragon Hunter"] = Vector3.new(5862.4, 1205.7, 807.5),
- ["Dragon Talon Sage"] = Vector3.new(-15907.0, 483.0, 945.0),
- ["Dragon Tamer"] = Vector3.new(5392.0, 1109.0, 959.0),
- ["Uzoth"] = Vector3.new(5661.8, 1210.8, 863.1),
- ["Ancient Monk"] = Vector3.new(-13775.0, 333.0, -9880.0),
- ["Shafi"] = Vector3.new(-16516.0, 22.0, -189.0),
- ["Shark Hunter"] = Vector3.new(-16526.0, 107.0, 753.0),
- ["Beast Hunter"] = Vector3.new(-16283.0, 71.0, 259.0),
- ["Shipwright Teacher"] = Vector3.new(-16529.0, 74.0, 310.0),
- ["Spy"] = Vector3.new(-16470.0, 527.0, 537.0),
- ["Gravestone"] = Vector3.new(-8654.0, 140.0, 6170.0),
- ["Skeleton Machine"] = Vector3.new(-9681.0, 5.0, 6347.0),
- ["Angler"] = Vector3.new(4902.0, 973.0, 520.0),
- ["Aura Editor"] = Vector3.new(-4890.0, 370.0, -2861.0),
- ["Crypt Master"] = Vector3.new(-12134.0, 576.0, -6708.0),
- ["Ancient One"] = Vector3.new(28974.2, 14889.0, -119.1),
- ["Mysterious Force"] = Vector3.new(3032.7, 2280.8, -7325.5),
- ["Mysterious Force3"] = Vector3.new(28611.2, 14896.1, 105.4)
-}
-
-Polar.Detection = {
- Cache = {
- NPCs = {},
- Enemies = {},
- Objects = {},
- Spawns = {}
- }
-}
-
-function Polar.Detection:FuzzyMatch(str1, str2)
- if not str1 or not str2 then return false end
- local s1 = string.lower(tostring(str1)):gsub("[%s%p]", "")
- local s2 = string.lower(tostring(str2)):gsub("[%s%p]", "")
- if s1 == s2 then return true end
- if string.find(s1, s2, 1, true) or string.find(s2, s1, 1, true) then
- return true
- end
- return false
+-- ==================== GLOBAL WORLD & DETECTION ENGINE (polar_world.lua) ====================
+local function LoadPolarWorld()
+	local loaded = nil
+	if type(getgenv().PolarLoadScript) == "function" then
+		local ok, res = pcall(function()
+			local s, r = getgenv().PolarLoadScript("polar_world.lua")
+			if s then return r end
+			return nil
+		end)
+		if ok and res then loaded = res end
+	end
+	if not loaded and isfile and readfile then
+		for _, p in ipairs({ "polar_world.lua", "polarhub_repo/polar_world.lua" }) do
+			if isfile(p) then
+				local okR, src = pcall(readfile, p)
+				if okR and type(src) == "string" and #src > 100 then
+					local fn, cErr = loadstring(src, "@polar_world.lua")
+					if fn then
+						local okRun, res = pcall(fn)
+						if okRun then loaded = res or Polar.World break
+						else warn("[Polar Hub] Error ejecutando polar_world.lua: " .. tostring(res)) end
+					else
+						warn("[Polar Hub] Error compilando polar_world.lua: " .. tostring(cErr))
+					end
+				end
+			end
+		end
+	end
+	if not loaded then
+		pcall(function()
+			local base = getgenv().PolarBaseURL or "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/"
+			local buster = getgenv().PolarCacheBuster or ("?t=" .. tostring(os.time()))
+			local src = game:HttpGet(base .. "polar_world.lua" .. buster)
+			local fn = loadstring(src, "@polar_world.lua")
+			if fn then loaded = fn() or Polar.World end
+		end)
+	end
+	Polar.Detection = Polar.Detection or {
+		Cache = { NPCs = {}, Enemies = {}, Objects = {}, Spawns = {} },
+		FuzzyMatch = function(_, a, b) return tostring(a or ""):lower() == tostring(b or ""):lower() end,
+		FindNPC = function() return nil end,
+		FindNPCFromGuideModule = function() return nil end,
+		FindEnemy = function() return nil, nil end,
+		GetEnemySpawnCFrame = function() return nil end,
+		FindObject = function() return nil end,
+	}
+	Polar.World = Polar.World or loaded or {
+		FindNPC = function() return nil end,
+		GetEnemySpawnPosition = function() return nil end,
+		GetEnemySpawnCenter = function() return nil end,
+		GetQuestGiverCFrame = function() return nil end,
+		IsEnemyAlive = function() return false end,
+	}
+	getgenv().PolarDetection = Polar.Detection
+	getgenv().PolarWorld = Polar.World
+	if not loaded then
+		warn("[Polar Hub] No se pudo cargar polar_world.lua; usando stubs seguros.")
+	end
 end
-
-local function ExtractNPCCFrame(npc)
- if not npc then return nil end
- if npc:IsA("BasePart") then
-  return npc.Position.Magnitude > 5 and npc.CFrame or nil
- end
- if npc:IsA("Model") then
-  local part = npc:FindFirstChild("HumanoidRootPart") or npc:FindFirstChild("Head") or npc.PrimaryPart or npc:FindFirstChildOfClass("BasePart")
-  if part and part.Position.Magnitude > 5 then
-   return part.CFrame
-  end
-  local piv = npc:GetPivot()
-  if piv and piv.Position.Magnitude > 5 then
-   return piv
-  end
- end
- return nil
-end
-
-function Polar.Detection:FindNPCFromGuideModule(npcName)
- if not npcName or npcName == "" then return nil end
- local lowerTarget = string.lower(npcName)
- local bestCF = nil
- pcall(function()
-  local gm = ReplicatedStorage:FindFirstChild("GuideModule")
-  if not gm then return end
-  local ok, guide = pcall(require, gm)
-  local npcList = ok and guide and guide.Data and guide.Data.NPCList
-  if type(npcList) ~= "table" then return end
-
-  -- 1. Coincidencia exacta primero (NPCName o InternalQuestName)
-  for part, info in pairs(npcList) do
-   if type(info) == "table" then
-    local gName = info.NPCName and string.lower(tostring(info.NPCName)) or ""
-    local qName = info.InternalQuestName and string.lower(tostring(info.InternalQuestName)) or ""
-    if gName == lowerTarget or qName == lowerTarget then
-     if typeof(part) == "Instance" and part:IsDescendantOf(workspace) then
-      local mdl = part:FindFirstAncestorOfClass("Model")
-      local cf = ExtractNPCCFrame(mdl or part)
-      if cf then bestCF = cf return end
-     end
-     if typeof(info.Position) == "Vector3" and info.Position.Magnitude > 5 then
-      bestCF = CFrame.new(info.Position)
-      return
-     end
-    end
-   end
-  end
-
-  -- 2. FuzzyMatch fallback en GuideModule
-  for part, info in pairs(npcList) do
-   if type(info) == "table" then
-    if (info.NPCName and self:FuzzyMatch(info.NPCName, npcName)) or (info.InternalQuestName and self:FuzzyMatch(info.InternalQuestName, npcName)) then
-     if typeof(part) == "Instance" and part:IsDescendantOf(workspace) then
-      local mdl = part:FindFirstAncestorOfClass("Model")
-      local cf = ExtractNPCCFrame(mdl or part)
-      if cf then bestCF = cf return end
-     end
-     if typeof(info.Position) == "Vector3" and info.Position.Magnitude > 5 then
-      bestCF = CFrame.new(info.Position)
-      return
-     end
-    end
-   end
-  end
- end)
- return bestCF
-end
-
-function Polar.Detection:FindNPC(npcName)
- if not npcName or npcName == "" then return nil end
-
- local lowerTarget = string.lower(npcName)
- local function hasSameTrailingDigit(candName)
-  local dTarget = string.match(npcName, "(%d+)%s*$") or ""
-  local dCand = string.match(candName, "(%d+)%s*$") or ""
-  return dTarget == dCand
- end
-
- -- 1. Busqueda en vivo en workspace.NPCs (siempre prioridad sobre cache para detectar streaming actual)
- local npcsFolder = workspace:FindFirstChild("NPCs")
- if npcsFolder then
-  for _, npc in ipairs(npcsFolder:GetChildren()) do
-   if string.lower(npc.Name) == lowerTarget then
-    local cf = ExtractNPCCFrame(npc)
-    if cf then
-     Polar.Data.NPCCache[npcName] = cf
-     if getgenv().PolarNPCCache then getgenv().PolarNPCCache[npcName] = cf end
-     return cf
-    end
-   end
-  end
-  for _, npc in ipairs(npcsFolder:GetChildren()) do
-   if hasSameTrailingDigit(npc.Name) and self:FuzzyMatch(npc.Name, npcName) then
-    local cf = ExtractNPCCFrame(npc)
-    if cf then
-     Polar.Data.NPCCache[npcName] = cf
-     if getgenv().PolarNPCCache then getgenv().PolarNPCCache[npcName] = cf end
-     return cf
-    end
-   end
-  end
- end
-
- -- 2. GuideModule.Data.NPCList (registro interno oficial del cliente con Positions reales incluso sin streaming)
- local guideCF = self:FindNPCFromGuideModule(npcName)
- if guideCF then
-  Polar.Data.NPCCache[npcName] = guideCF
-  if getgenv().PolarNPCCache then getgenv().PolarNPCCache[npcName] = guideCF end
-  return guideCF
- end
-
- -- 3. Cache previo valido (solo si no esta en vivo en workspace.NPCs ni en GuideModule)
- if getgenv().PolarNPCCache and getgenv().PolarNPCCache[npcName] then
-  if lowerTarget ~= "submarine worker" or not (Polar.Travel and Polar.Travel.IsSubmergedPos and Polar.Travel.IsSubmergedPos(getgenv().PolarNPCCache[npcName].Position)) then
-   return getgenv().PolarNPCCache[npcName]
-  end
-  getgenv().PolarNPCCache[npcName] = nil
- end
- if Polar.Data.NPCCache and Polar.Data.NPCCache[npcName] then
-  if lowerTarget ~= "submarine worker" or not (Polar.Travel and Polar.Travel.IsSubmergedPos and Polar.Travel.IsSubmergedPos(Polar.Data.NPCCache[npcName].Position)) then
-   return Polar.Data.NPCCache[npcName]
-  end
-  Polar.Data.NPCCache[npcName] = nil
- end
-
- -- 4. Busqueda en ReplicatedStorage.NPCs (Modelos con Pivot sin necesitar Streaming cercano)
- local repNPCs = ReplicatedStorage:FindFirstChild("NPCs")
- if repNPCs then
-  for _, npc in ipairs(repNPCs:GetChildren()) do
-   if string.lower(npc.Name) == lowerTarget then
-    local cf = ExtractNPCCFrame(npc)
-    if cf then
-     Polar.Data.NPCCache[npcName] = cf
-     if getgenv().PolarNPCCache then getgenv().PolarNPCCache[npcName] = cf end
-     return cf
-    end
-   end
-  end
-  for _, npc in ipairs(repNPCs:GetChildren()) do
-   if hasSameTrailingDigit(npc.Name) and self:FuzzyMatch(npc.Name, npcName) then
-    local cf = ExtractNPCCFrame(npc)
-    if cf then
-     Polar.Data.NPCCache[npcName] = cf
-     if getgenv().PolarNPCCache then getgenv().PolarNPCCache[npcName] = cf end
-     return cf
-    end
-   end
-  end
- end
-
- -- 5. Busqueda en contenedores secundarios
- local containers = {
-  workspace:FindFirstChild("Enemies"),
-  workspace:FindFirstChild("Characters"),
-  workspace:FindFirstChild("Map"),
-  workspace:FindFirstChild("Locations"),
-  workspace
- }
-
- for _, folder in ipairs(containers) do
-  if folder then
-   for _, child in ipairs(folder:GetChildren()) do
-    if child:IsA("Model") and (string.lower(child.Name) == lowerTarget or self:FuzzyMatch(child.Name, npcName)) then
-     local cf = ExtractNPCCFrame(child)
-     if cf then
-      Polar.Data.NPCCache[npcName] = cf
-      return cf
-     end
-    end
-   end
-  end
- end
-
- -- 6. Fallback de StreamingEnabled verificado
- if FallbackPositions then
-  if FallbackPositions[npcName] then
-   local pos = FallbackPositions[npcName]
-   local cf = (typeof(pos) == "Vector3" and CFrame.new(pos)) or pos
-   Polar.Data.NPCCache[npcName] = cf
-   return cf
-  end
-  for k, pos in pairs(FallbackPositions) do
-   if string.lower(k) == lowerTarget then
-    local cf = (typeof(pos) == "Vector3" and CFrame.new(pos)) or pos
-    Polar.Data.NPCCache[npcName] = cf
-    return cf
-   end
-  end
- end
-
- return nil
-end
-
-function Polar.Detection:FindEnemy(enemyName)
- if not enemyName or enemyName == "" then return nil, nil end
- local enemies = workspace:FindFirstChild("Enemies")
- local chars = workspace:FindFirstChild("Characters")
- 
- local containers = {enemies, chars}
- for _, folder in ipairs(containers) do
- if folder then
- for _, npc in ipairs(folder:GetChildren()) do
- if self:FuzzyMatch(npc.Name, enemyName) then
- local hum = npc:FindFirstChildOfClass("Humanoid")
- local hrp = npc:FindFirstChild("HumanoidRootPart")
- if hum and hrp and hum.Health > 0 then
- return npc, hrp
- end
- end
- end
- end
- end
- return nil, nil
-end
-
-Polar.Data.EnemySpawnClusters = Polar.Data.EnemySpawnClusters or {}
-Polar.Data._ProvisionalSpawnClusters = Polar.Data._ProvisionalSpawnClusters or {}
-
-local function CleanEnemySpawnName(rawName)
- local s = tostring(rawName or ""):gsub("%s*%[.-%]%s*", ""):gsub("^%s+", ""):gsub("%s+$", "")
- return string.lower(s)
-end
-
-local function RecordEnemySpawnPoint(rawName, pos, isProvisional)
- local key = CleanEnemySpawnName(rawName)
- if key == "" or not pos then return end
- if isProvisional then
-  if Polar.Data.EnemySpawnClusters[key] and #Polar.Data.EnemySpawnClusters[key] > 0 then
-   return
-  end
-  Polar.Data._ProvisionalSpawnClusters[key] = Polar.Data._ProvisionalSpawnClusters[key] or {}
-  local bucket = Polar.Data._ProvisionalSpawnClusters[key]
-  for _, existing in ipairs(bucket) do
-   if (existing - pos).Magnitude < 12 then return end
-  end
-  table.insert(bucket, pos)
-  return
- end
-
- Polar.Data._ProvisionalSpawnClusters[key] = nil
- Polar.Data.EnemySpawnClusters[key] = Polar.Data.EnemySpawnClusters[key] or {}
- local bucket = Polar.Data.EnemySpawnClusters[key]
- for _, existing in ipairs(bucket) do
-  if (existing - pos).Magnitude < 12 then return end
- end
- table.insert(bucket, pos)
-end
-
-local function AttachEnemySpawnListener(es)
- if not es or Polar.Data._SpawnChildConn then return end
- Polar.Data._SpawnChildConn = es.ChildAdded:Connect(function(sp)
-  task.defer(function()
-   if sp and sp.Parent then
-    if sp:IsA("BasePart") then
-     RecordEnemySpawnPoint(sp.Name, sp.Position, false)
-    elseif sp:IsA("Model") then
-     RecordEnemySpawnPoint(sp.Name, sp:GetPivot().Position, false)
-    end
-   end
-  end)
- end)
-end
-
-local function CaptureCurrentEnemySpawns()
- local worldOrigin = workspace:FindFirstChild("_WorldOrigin")
- local enemySpawns = worldOrigin and worldOrigin:FindFirstChild("EnemySpawns")
- if enemySpawns then
-  AttachEnemySpawnListener(enemySpawns)
-  for _, sp in ipairs(enemySpawns:GetChildren()) do
-   if sp:IsA("BasePart") then
-    RecordEnemySpawnPoint(sp.Name, sp.Position, false)
-   elseif sp:IsA("Model") then
-    RecordEnemySpawnPoint(sp.Name, sp:GetPivot().Position, false)
-   end
-  end
- end
- return enemySpawns
-end
-
-local function ComputeBestClusterCentroid(points)
- if not points or #points == 0 then return nil end
- if #points == 1 then return points[1] end
-
- local bestCluster = {points[1]}
- for _, anchor in ipairs(points) do
-  local group = {}
-  for _, p in ipairs(points) do
-   if (p - anchor).Magnitude <= 500 then
-    table.insert(group, p)
-   end
-  end
-  if #group > #bestCluster then
-   bestCluster = group
-  end
- end
-
- local sum = Vector3.zero
- for _, p in ipairs(bestCluster) do
-  sum = sum + p
- end
- return sum / #bestCluster
-end
-
-CaptureCurrentEnemySpawns()
-
-local function ResolveStaticClusterPosition(det, enemyName)
- if not enemyName or enemyName == "" then return nil end
- CaptureCurrentEnemySpawns()
- local targetKey = CleanEnemySpawnName(enemyName)
-
- local pts = Polar.Data.EnemySpawnClusters[targetKey]
- if pts and #pts > 0 then
-  return ComputeBestClusterCentroid(pts)
- end
-
- for key, list in pairs(Polar.Data.EnemySpawnClusters) do
-  if #list > 0 and det:FuzzyMatch(key, enemyName) then
-   return ComputeBestClusterCentroid(list)
-  end
- end
-
- local prov = Polar.Data._ProvisionalSpawnClusters[targetKey]
- if prov and #prov > 0 then
-  return ComputeBestClusterCentroid(prov)
- end
-
- return nil
-end
-
-function Polar.Detection:GetEnemySpawnCFrame(enemyName)
- if not enemyName or enemyName == "" then return nil end
- 
- local mob, hrp = self:FindEnemy(enemyName)
- if hrp then
-  RecordEnemySpawnPoint(mob.Name, hrp.Position, true)
-  return hrp.CFrame
- end
-
- local clusterPos = ResolveStaticClusterPosition(self, enemyName)
- if clusterPos then
-  local cf = CFrame.new(clusterPos)
-  Polar.Data.SpawnCache[enemyName] = cf
-  return cf
- end
- 
- if Polar.Data.SpawnCache[enemyName] then
-  local pos = Polar.Data.SpawnCache[enemyName]
-  return typeof(pos) == "Vector3" and CFrame.new(pos) or pos
- end
-
- if FallbackPositions and FallbackPositions[enemyName] then
-  local pos = FallbackPositions[enemyName]
-  local cf = typeof(pos) == "Vector3" and CFrame.new(pos) or pos
-  Polar.Data.SpawnCache[enemyName] = cf
-  return cf
- end
-
- if Polar.Data.QuestInfo then
-  for _, qData in ipairs(Polar.Data.QuestInfo) do
-   if qData.name and self:FuzzyMatch(qData.name, enemyName) and qData.pos then
-    local cf = qData.pos
-    Polar.Data.SpawnCache[enemyName] = cf
-    return cf
-   end
-  end
- end
-
- return nil
-end
-
-function Polar.Detection:FindObject(objName)
- if not objName or objName == "" then return nil end
- 
- local char = LocalPlayer.Character
- local backpack = LocalPlayer:FindFirstChild("Backpack")
- if char then
- local tool = char:FindFirstChild(objName)
- if tool then return tool end
- end
- if backpack then
- local tool = backpack:FindFirstChild(objName)
- if tool then return tool end
- end
-
- for _, v in ipairs(workspace:GetChildren()) do
- if self:FuzzyMatch(v.Name, objName) then return v end
- end
-
- local map = workspace:FindFirstChild("Map")
- if map then
- for _, v in ipairs(map:GetDescendants()) do
- if self:FuzzyMatch(v.Name, objName) then return v end
- end
- end
-
- return nil
-end
-
--- Módulo del Mundo Compatible
-Polar.World = Polar.World or {}
-
-function Polar.World:FindNPC(npcName)
- return Polar.Detection:FindNPC(npcName)
-end
-
-function Polar.World:GetEnemySpawnPosition(enemyName)
- local cf = Polar.Detection:GetEnemySpawnCFrame(enemyName)
- return cf and cf.Position or nil
-end
-
-function Polar.World:GetEnemySpawnCenter(enemyName)
- local clusterPos = ResolveStaticClusterPosition(Polar.Detection, enemyName)
- if clusterPos then return clusterPos end
- return self:GetEnemySpawnPosition(enemyName)
-end
-
-function Polar.World:IsEnemyAlive(enemyName)
- local mob, hrp = Polar.Detection:FindEnemy(enemyName)
- return mob ~= nil
-end
+LoadPolarWorld()
 
 -- ==================== UNIFIED QUEST ENGINE (MOTOR MAESTRO DE MISIONES) ====================
 Polar.QuestEngine = Polar.QuestEngine or {}
@@ -1995,53 +1483,7 @@ function Polar.Quest:GetTargetEnemyNameFromQuest()
  return bestMatch or activeTitle
 end
 
-function Polar.World:GetQuestGiverCFrame(questName, index, enemyName)
- local giverName = Polar.Data.QuestGiver[questName]
- 
- -- Soporte para misiones del Barco Maldito que se dividen entre dos NPCs distintos
- if questName == "ShipQuest1" or questName == "ShipQuest2" then
- if index == 3 or index == 4 or (enemyName and (string.find(enemyName, "Steward") or string.find(enemyName, "Officer"))) then
- giverName = "Front Crew Quest Giver"
- elseif index == 1 or index == 2 or (enemyName and (string.find(enemyName, "Deckhand") or string.find(enemyName, "Engineer"))) then
- giverName = "Rear Crew Quest Giver"
- end
- end
- 
- -- 1. Búsqueda directa en workspace.NPCs
- if giverName then
- local cf = Polar.World:FindNPC(giverName)
- if cf then return cf end
- end
- 
- -- 2. Búsqueda exacta en Polar.Data.QuestInfo (con posición pos)
- if Polar.Data.QuestInfo then
- for _, qData in ipairs(Polar.Data.QuestInfo) do
- if (qData.q == questName or (qData.qName and qData.qName == questName)) and (not index or qData.ql == index or qData.index == index) then
- if qData.pos then return qData.pos end
- end
- end
- for _, qData in ipairs(Polar.Data.QuestInfo) do
- if qData.q == questName or (qData.qName and qData.qName == questName) then
- if qData.pos then return qData.pos end
- end
- end
- end
- 
- -- 3. Posición de respaldo si el NPC aún no ha sido cargado por streaming
- if giverName and FallbackPositions and FallbackPositions[giverName] then
- return CFrame.new(FallbackPositions[giverName])
- end
- 
- local islandName = Polar.Data.QuestToIsland[questName]
- if islandName then
- Polar.Teleport:ToIsland(islandName)
- if giverName then
- local cf = Polar.World:FindNPC(giverName)
- if cf then return cf end
- end
- end
- return nil
-end
+-- Polar.World:GetQuestGiverCFrame se carga globalmente desde polar_world.lua
 
 -- Bypass Global de Distancia no requiere hook metamethod (la teleportación física lo cubre al 100%)
 local function InstallGlobalBypass()
