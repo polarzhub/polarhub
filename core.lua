@@ -387,140 +387,59 @@ function Polar.Notify(title, text, duration, opts)
 end
 getgenv().PolarNotify = Polar.Notify
 
--- Polar.EquipTool(spec, opts):
---   spec:
---     - string: ToolTip/WeaponType/Name (con opts.exactName = true solo Name)
---     - function(tool) -> bool: predicado personalizado
---     - Instance (Tool): usa ese tool directo
---     - table: { types = {...}, checkCombatChild = bool, allowAny = bool }
---   opts:
---     - forceTool (Tool): equipa esa instancia especifica
---     - exactName (bool): solo coincide tool.Name == spec
---     - matchWeaponTypeAttr (bool): tambien acepta tool:GetAttribute("WeaponType") == spec
---     - allowAny (bool): acepta cualquier Tool
---     - skipIfAnyEquipped (bool): si ya hay un Tool equipado, lo conserva y retorna
---     - unequipDifferent (bool): desequipa si el Tool actual no coincide
---     - exclude (table): mapa { [toolName] = true } de nombres a ignorar
---     - fallbacks (table): lista de ToolTip de respaldo en orden (ej. { "Melee", "Sword" })
---     - allowAnyFallback (bool): respaldo final a cualquier Tool del Backpack
---     - returnCurrentIfMissing (bool): devuelve el Tool equipado si no encuentra coincidencia
---     - waitSec (number): espera fija tras EquipTool
---     - waitTimeout (number): espera activa hasta tool.Parent == char
---     - isAliveFn (function): corta waitTimeout si retorna false
-function Polar.EquipTool(spec, opts)
- opts = type(opts) == "table" and opts or {}
- local char = LocalPlayer.Character
- if not char then return nil end
- local hum = char:FindFirstChildOfClass("Humanoid")
- if not hum or hum.Health <= 0 then return nil end
- local backpack = LocalPlayer:FindFirstChild("Backpack")
-
- local function isExcluded(tool)
-  return opts.exclude and opts.exclude[tool.Name] == true
- end
-
- local function matches(tool)
-  if not tool or not tool:IsA("Tool") or isExcluded(tool) then return false end
-  if opts.forceTool then return tool == opts.forceTool end
-  if opts.allowAny then return true end
-  local st = type(spec)
-  if st == "function" then
-   local ok, res = pcall(spec, tool)
-   return ok and res == true
-  elseif st == "userdata" or st == "Instance" then
-   return tool == spec
-  elseif st == "table" then
-   if spec.allowAny then return true end
-   if spec.checkCombatChild and tool:FindFirstChild("Combat") then return true end
-   if spec.types then
-    for _, tt in ipairs(spec.types) do
-     if tool.ToolTip == tt or tool:GetAttribute("WeaponType") == tt then
-      return true
-     end
-    end
-   end
-   return false
-  elseif st == "string" then
-   if opts.exactName then
-    return tool.Name == spec
-   end
-   if spec == "Any" then return true end
-   if spec == "Blox Fruit" then
-    return tool.ToolTip == "Blox Fruit"
-   end
-   if tool.ToolTip == spec then return true end
-   if opts.matchWeaponTypeAttr and (tool.Name == spec or tool:GetAttribute("WeaponType") == spec) then
-    return true
-   end
-   return false
-  end
-  return false
- end
-
- local function doEquip(tool)
-  if not tool then return nil end
-  if tool.Parent ~= char then
-   pcall(function() hum:EquipTool(tool) end)
-   if opts.waitTimeout and opts.waitTimeout > 0 then
-    local t0 = os.clock()
-    while tool.Parent ~= char and (os.clock() - t0) < opts.waitTimeout do
-     if opts.isAliveFn and not opts.isAliveFn() then break end
-     task.wait(0.05)
-    end
-   elseif opts.waitSec and opts.waitSec > 0 then
-    task.wait(opts.waitSec)
-   end
-  end
-  return tool
- end
-
- local current = char:FindFirstChildOfClass("Tool")
- if opts.skipIfAnyEquipped and current then
-  return current
- end
-
- if opts.forceTool and opts.forceTool:IsA("Tool") then
-  return doEquip(opts.forceTool)
- end
-
- if current then
-  if matches(current) then
-   return current
-  elseif opts.unequipDifferent then
-   pcall(function() hum:UnequipTools() end)
-  end
- end
-
- if backpack then
-  for _, tool in ipairs(backpack:GetChildren()) do
-   if matches(tool) then
-    return doEquip(tool)
-   end
-  end
-  if opts.fallbacks then
-   for _, fbType in ipairs(opts.fallbacks) do
-    for _, tool in ipairs(backpack:GetChildren()) do
-     if tool:IsA("Tool") and not isExcluded(tool) and tool.ToolTip == fbType then
-      return doEquip(tool)
-     end
-    end
-   end
-  end
-  if opts.allowAnyFallback then
-   for _, tool in ipairs(backpack:GetChildren()) do
-    if tool:IsA("Tool") and not isExcluded(tool) then
-     return doEquip(tool)
-    end
-   end
-  end
- end
-
- if opts.returnCurrentIfMissing then
-  return current
- end
- return nil
+-- ==================== GLOBAL INVENTORY & EQUIP ENGINE (polar_inventory.lua) ====================
+local function LoadPolarInventory()
+	local loaded = nil
+	if type(getgenv().PolarLoadScript) == "function" then
+		local ok, res = pcall(function()
+			local s, r = getgenv().PolarLoadScript("polar_inventory.lua")
+			if s then return r end
+			return nil
+		end)
+		if ok and res then loaded = res end
+	end
+	if not loaded and isfile and readfile then
+		for _, p in ipairs({ "polar_inventory.lua", "polarhub_repo/polar_inventory.lua" }) do
+			if isfile(p) then
+				local okR, src = pcall(readfile, p)
+				if okR and type(src) == "string" and #src > 100 then
+					local fn, cErr = loadstring(src, "@polar_inventory.lua")
+					if fn then
+						local okRun, res = pcall(fn)
+						if okRun then loaded = res or Polar.Inventory break
+						else warn("[Polar Hub] Error ejecutando polar_inventory.lua: " .. tostring(res)) end
+					else
+						warn("[Polar Hub] Error compilando polar_inventory.lua: " .. tostring(cErr))
+					end
+				end
+			end
+		end
+	end
+	if not loaded then
+		pcall(function()
+			local base = getgenv().PolarBaseURL or "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/"
+			local buster = getgenv().PolarCacheBuster or ("?t=" .. tostring(os.time()))
+			local src = game:HttpGet(base .. "polar_inventory.lua" .. buster)
+			local fn = loadstring(src, "@polar_inventory.lua")
+			if fn then loaded = fn() or Polar.Inventory end
+		end)
+	end
+	Polar.Inventory = Polar.Inventory or loaded or {
+		IsReady = function() return false end,
+		HasItem = function() return false end,
+		GetCount = function() return 0 end,
+		EquipTool = function() return nil end,
+	}
+	if type(Polar.EquipTool) ~= "function" then
+		Polar.EquipTool = Polar.Inventory.EquipTool
+	end
+	getgenv().PolarInventory = Polar.Inventory
+	getgenv().PolarEquipTool = Polar.EquipTool
+	if not loaded then
+		warn("[Polar Hub] No se pudo cargar polar_inventory.lua; usando stubs seguros.")
+	end
 end
-getgenv().PolarEquipTool = Polar.EquipTool
+LoadPolarInventory()
 
 -- ==============================================================================
 -- POLAR HUB DIAGNOSTICS & SELF-HEALING ARCHITECTURE (FALLBACK IF V2 NOT LOADED)
