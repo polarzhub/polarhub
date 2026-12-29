@@ -131,43 +131,57 @@ function Version.CheckRemoteUpdate(force)
         message = "Sin conexion a GitHub",
     }
 
-    local rawUrl = string.format(
-        "https://raw.githubusercontent.com/%s/%s/refs/heads/%s/polar_version.lua?t=%d",
-        Version.RepoOwner, Version.RepoName, Version.Branch, os.time()
-    )
-    local okVer, body = pcall(function() return game:HttpGet(rawUrl) end)
-    if okVer and type(body) == "string" and #body > 40 then
-        local rVer = body:match('Current%s*=%s*"([^"]+)"')
-        local rDate = body:match('ReleaseDate%s*=%s*"([^"]+)"')
-        local rCode = body:match('Codename%s*=%s*"([^"]+)"')
-        if rVer then
-            result.remoteVer = rVer
-            result.remoteDate = rDate
-            result.remoteCodename = rCode
-            local cmp = Version.Compare(Version.Current, rVer)
-            if cmp < 0 then
-                result.status = "update_available"
-                result.message = string.format("Nueva version v%s disponible (actual: v%s)", rVer, Version.Current)
-            elseif cmp == 0 then
-                result.status = "up_to_date"
-                result.message = string.format("Al dia (v%s)", Version.Current)
-            else
-                result.status = "ahead"
-                result.message = string.format("Build local adelantada (v%s > remoto v%s)", Version.Current, rVer)
-            end
-        end
-    end
-
-    -- Optional latest commit SHA lookup (read-only)
+    -- 1. Resolve latest commit SHA first so raw fetch bypasses Fastly refs/heads CDN cache
+    local fullSha = nil
     local apiUrl = string.format(
-        "https://api.github.com/repos/%s/%s/commits/%s",
-        Version.RepoOwner, Version.RepoName, Version.Branch
+        "https://api.github.com/repos/%s/%s/commits/%s?t=%d",
+        Version.RepoOwner, Version.RepoName, Version.Branch, os.time()
     )
     local okApi, apiBody = pcall(function() return game:HttpGet(apiUrl) end)
     if okApi and type(apiBody) == "string" and #apiBody > 20 then
         local okJ, decoded = pcall(HttpService.JSONDecode, HttpService, apiBody)
         if okJ and type(decoded) == "table" and type(decoded.sha) == "string" and #decoded.sha >= 7 then
-            result.remoteCommit = string.sub(decoded.sha, 1, 7)
+            fullSha = decoded.sha
+            result.remoteCommit = string.sub(fullSha, 1, 7)
+        end
+    end
+
+    -- 2. Fetch raw polar_version.lua by exact SHA first, then fallback to refs/heads/branch
+    local candidateUrls = {}
+    if fullSha then
+        table.insert(candidateUrls, string.format(
+            "https://raw.githubusercontent.com/%s/%s/%s/polar_version.lua",
+            Version.RepoOwner, Version.RepoName, fullSha
+        ))
+    end
+    table.insert(candidateUrls, string.format(
+        "https://raw.githubusercontent.com/%s/%s/refs/heads/%s/polar_version.lua?t=%d",
+        Version.RepoOwner, Version.RepoName, Version.Branch, os.time()
+    ))
+
+    for _, rawUrl in ipairs(candidateUrls) do
+        local okVer, body = pcall(function() return game:HttpGet(rawUrl) end)
+        if okVer and type(body) == "string" and #body > 40 then
+            local rVer = body:match('Current%s*=%s*"([^"]+)"')
+            local rDate = body:match('ReleaseDate%s*=%s*"([^"]+)"')
+            local rCode = body:match('Codename%s*=%s*"([^"]+)"')
+            if rVer then
+                result.remoteVer = rVer
+                result.remoteDate = rDate
+                result.remoteCodename = rCode
+                local cmp = Version.Compare(Version.Current, rVer)
+                if cmp < 0 then
+                    result.status = "update_available"
+                    result.message = string.format("Nueva version v%s disponible (actual: v%s)", rVer, Version.Current)
+                elseif cmp == 0 then
+                    result.status = "up_to_date"
+                    result.message = string.format("Al dia (v%s)", Version.Current)
+                else
+                    result.status = "ahead"
+                    result.message = string.format("Build local adelantada (v%s > remoto v%s)", Version.Current, rVer)
+                end
+                break
+            end
         end
     end
 
