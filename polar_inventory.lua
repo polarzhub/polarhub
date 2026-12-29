@@ -775,13 +775,19 @@ function Inventory.LoadItem(nameOrId, opts)
         extra = { "Usables" }
     end
 
-    local ok, res = invokeLoadoutChange("LoadItem", targetKey, extra)
+    local ok, res
+    if extra ~= nil then
+        ok, res = invokeLoadoutChange("LoadItem", targetKey, extra)
+    else
+        ok, res = invokeLoadoutChange("LoadItem", targetKey)
+    end
     if not ok then return false, res end
 
     local waitMax = tonumber(opts.waitTimeout) or 1.5
     local t0 = os.clock()
     local wantedName = info and info.name or targetKey
     while (os.clock() - t0) < waitMax do
+        if opts.isAliveFn and not opts.isAliveFn() then break end
         local tool = Inventory.IsInHands(wantedName)
         if tool then return true, tool end
         task.wait(0.05)
@@ -832,19 +838,24 @@ function Inventory.UnstoreConsumable(storageKey)
     return ok, res
 end
 
-function Inventory.SetFavorite(nameOrId, favState)
+function Inventory.SetFavorite(nameOrId, favState, opts)
+    opts = type(opts) == "table" and opts or {}
+    if type(favState) ~= "boolean" then return false, "invalid_bool" end
     local info = Inventory.GetItemInfo(nameOrId)
     if not info then return false, "unknown_item" end
     local comm = getCommF()
     if not comm then return false, "no_commf" end
+    local targetUid = (opts.uid ~= nil) and opts.uid or info.uid
     local ok, res = pcall(function()
-        return comm:InvokeServer("SetFavoriteItem", info.id, info.uid, favState == true)
+        return comm:InvokeServer("SetFavoriteItem", info.id, targetUid, favState)
     end)
     return ok, res
 end
 
 function Inventory.LoadBuild(slot)
-    if type(slot) ~= "number" then return false, "invalid_slot" end
+    if type(slot) ~= "number" or slot % 1 ~= 0 or slot < 1 or slot > 4 then
+        return false, "invalid_slot"
+    end
     Inventory.WaitForLoadoutReady(2.0)
     return invokeLoadoutChange("Builds", "Load", slot)
 end
@@ -1028,7 +1039,12 @@ function Inventory.LoadAndEquip(nameOrId, opts)
     -- 1. Already in Character or Backpack
     local existing = Inventory.IsInHands(targetName)
     if existing then
-        return Inventory.EquipTool(existing, { forceTool = existing, waitSec = opts.waitSec or 0, waitTimeout = opts.waitTimeout })
+        return Inventory.EquipTool(existing, {
+            forceTool = existing,
+            waitSec = opts.waitSec or 0,
+            waitTimeout = opts.waitTimeout,
+            isAliveFn = opts.isAliveFn,
+        })
     end
 
     -- 2. Pull from Update 31 inventory if owned
@@ -1038,9 +1054,15 @@ function Inventory.LoadAndEquip(nameOrId, opts)
             waitTimeout = opts.loadWaitTimeout or 1.5,
             ignoreBusy = opts.ignoreBusy,
             force = opts.force,
+            isAliveFn = opts.isAliveFn,
         })
         if ok and typeof(tool) == "Instance" and tool:IsA("Tool") then
-            return Inventory.EquipTool(tool, { forceTool = tool, waitSec = opts.waitSec or 0, waitTimeout = opts.waitTimeout })
+            return Inventory.EquipTool(tool, {
+                forceTool = tool,
+                waitSec = opts.waitSec or 0,
+                waitTimeout = opts.waitTimeout,
+                isAliveFn = opts.isAliveFn,
+            })
         end
     end
     return nil
