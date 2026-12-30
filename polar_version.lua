@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 20,
-    Current = "1.5.20",
-    Tag = "v1.5.20",
+    Patch = 21,
+    Current = "1.5.21",
+    Tag = "v1.5.21",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 170,
+    BuildNumber = 171,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.21",
+            date = "2026-12-30",
+            highlights = {
+                "Fix Azure Ember real via Polar.Inventory.GetCount",
+                "Target Embers tope 25 y Min Pray minimo 20",
+                "Fully Kitsune tradea al instante al llegar al target",
+            },
+        },
         {
             version = "1.5.20",
             date = "2026-12-30",

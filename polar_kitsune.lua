@@ -59,6 +59,9 @@ local function isSea3()
     return pid == 7449423635 or pid == 107567784013444 or pid == 100117331123089 or pid == 100117331123088
 end
 
+local MAX_AZURE_EMBERS = 25
+local MIN_PRAY_EMBERS = 20
+
 local Config = {
     FullyKitsune = false,
     AlertOnSpawn = true,
@@ -68,7 +71,7 @@ local Config = {
     AutoEmbers = false,
     TargetEmbers = 25,
     AutoPray = false,
-    MinPrayEmbers = 15,
+    MinPrayEmbers = 20,
     CollectHoverY = 2.0,
     AutoHopIfNoIsland = false,
     HopTimeoutSec = 180,
@@ -268,23 +271,52 @@ function Kitsune.GetOwnedRewards()
         kitsuneFruit = false,
     }
     local inv = Polar.Inventory or getgenv().PolarInventory
-    if inv and type(inv.GetAll) == "function" then
-        local ok, all = pcall(inv.GetAll)
-        if ok and type(all) == "table" then
-            for _, it in ipairs(all) do
-                local nl = string.lower(tostring(it.Name or ""))
-                if nl == "azure ember" then
-                    res.azureEmber = tonumber(it.Count) or 0
-                elseif nl == "fox lamp" then
-                    res.foxLamp = true
-                elseif nl == "kitsune mask" then
-                    res.kitsuneMask = true
-                elseif nl == "kitsune ribbon" then
-                    res.kitsuneRibbon = true
-                elseif string.find(nl, "kitsune", 1, true) and tostring(it.Type) == "Blox Fruit" then
-                    res.kitsuneFruit = true
+    if inv then
+        -- Use Polar.Inventory.GetCount directly (reads live ItemReplicationService!)
+        if type(inv.GetCount) == "function" then
+            local okC, cnt = pcall(inv.GetCount, "Azure Ember")
+            if okC and tonumber(cnt) then
+                res.azureEmber = math.max(0, math.floor(tonumber(cnt)))
+            end
+        end
+        if type(inv.HasItem) == "function" then
+            local ok1, h1 = pcall(inv.HasItem, "Fox Lamp", 1)
+            local ok2, h2 = pcall(inv.HasItem, "Kitsune Mask", 1)
+            local ok3, h3 = pcall(inv.HasItem, "Kitsune Ribbon", 1)
+            if ok1 and h1 then res.foxLamp = true end
+            if ok2 and h2 then res.kitsuneMask = true end
+            if ok3 and h3 then res.kitsuneRibbon = true end
+        end
+        if type(inv.GetAll) == "function" then
+            local okA, all = pcall(inv.GetAll)
+            if okA and type(all) == "table" then
+                for _, it in ipairs(all) do
+                    if type(it) == "table" then
+                        local nl = string.lower(tostring(it.name or it.Name or ""))
+                        local ty = string.lower(tostring(it.type or it.Type or ""))
+                        local q = tonumber(it.qty or it.quantity or it.count or it.Count or it.totalQty) or 0
+                        if nl == "azure ember" and res.azureEmber == 0 and q > 0 then
+                            res.azureEmber = math.floor(q)
+                        elseif nl == "fox lamp" and q > 0 then
+                            res.foxLamp = true
+                        elseif nl == "kitsune mask" and q > 0 then
+                            res.kitsuneMask = true
+                        elseif nl == "kitsune ribbon" and q > 0 then
+                            res.kitsuneRibbon = true
+                        elseif string.find(nl, "kitsune", 1, true) and string.find(ty, "moveset", 1, true) and q > 0 then
+                            res.kitsuneFruit = true
+                        end
+                    end
                 end
             end
+        end
+    end
+    -- Also check Backpack / Character for Fox Lamp
+    if not res.foxLamp then
+        local bp = LocalPlayer:FindFirstChild("Backpack")
+        local ch = LocalPlayer.Character
+        if (bp and bp:FindFirstChild("Fox Lamp")) or (ch and ch:FindFirstChild("Fox Lamp")) then
+            res.foxLamp = true
         end
     end
     return res
@@ -422,6 +454,10 @@ function Kitsune.PrayShrine(silent)
         State.PrayCountSession += 1
         State.LastRewardText = tostring(res or "Submitted")
         State.LastAction = "Prayed Shrine"
+        local inv = Polar.Inventory or getgenv().PolarInventory
+        if inv and type(inv.Refresh) == "function" then
+            pcall(inv.Refresh, true)
+        end
         local db = Polar.DB or getgenv().PolarDB
         if db and type(db.AppendLog) == "function" then
             pcall(db.AppendLog, db, "drops", { source = "KitsuneShrine", reward = State.LastRewardText }, 100)
@@ -639,7 +675,7 @@ function Kitsune.FormatStatusCard()
     return table.concat({
         '<font color="#9CA3AF">Island</font>  ' .. islStr,
         '<font color="#9CA3AF">Moon</font>    ' .. moonStr,
-        string.format('<font color="#9CA3AF">Embers</font>  <b><font color="#38BDF8">%d</font></b> <font color="#9CA3AF">inv • %d world • +%d run</font>', rew.azureEmber, liveEmbers, State.CollectedSession),
+        string.format('<font color="#9CA3AF">Embers</font>  <b><font color="#38BDF8">%d/%d</font></b> <font color="#9CA3AF">inv • %d world • +%d run</font>', rew.azureEmber, math.clamp(tonumber(Config.TargetEmbers) or MAX_AZURE_EMBERS, 1, MAX_AZURE_EMBERS), liveEmbers, State.CollectedSession),
         string.format('<font color="#9CA3AF">Items</font>   <font color="#E5E7EB">%s</font>', ownStr),
         string.format('<font color="#9CA3AF">State</font>   <font color="#E5E7EB">%s</font>', tostring(State.LastAction)),
     }, "\n")
@@ -683,8 +719,10 @@ local function stepAutomation()
     -- ==================== FULLY KITSUNE (ALL-IN-ONE AUTOPILOT) ====================
     if Config.FullyKitsune then
         local rew = Kitsune.GetOwnedRewards()
-        local target = tonumber(Config.TargetEmbers) or 25
-        local minPray = tonumber(Config.MinPrayEmbers) or 15
+        local curEmbers = rew.azureEmber
+        local target = math.clamp(tonumber(Config.TargetEmbers) or MAX_AZURE_EMBERS, 1, MAX_AZURE_EMBERS)
+        local minPray = math.clamp(tonumber(Config.MinPrayEmbers) or MIN_PRAY_EMBERS, MIN_PRAY_EMBERS, MAX_AZURE_EMBERS)
+        local missing = math.max(0, target - curEmbers)
         local liveEmbers = #Kitsune.GetLiveEmbers()
 
         -- Phase 1: Find Kitsune Island if missing
@@ -713,25 +751,36 @@ local function stepAutomation()
             se.Config.AutoSail = false
         end
 
-        -- Phase 2: Collect live Azure Embers during Blue Moon (until target reached)
-        if (ms.isBlueMoon or liveEmbers > 0) and rew.azureEmber < target then
-            State.LastAction = string.format("FULLY: Embers %d/%d", rew.azureEmber, target)
+        -- Phase 2: ALREADY AT MAX (25) OR REACHED TRADEABLE TARGET (>= 20 & >= target) -> STOP COLLECTING & TRADE IMMEDIATELY!
+        if curEmbers >= MAX_AZURE_EMBERS or (target >= MIN_PRAY_EMBERS and curEmbers >= target) then
+            if (os.clock() - State.LastPrayAttemptAt) >= 4.0 then
+                State.LastAction = string.format("FULLY: Trading %d/%d", curEmbers, target)
+                Kitsune.PrayShrine(false)
+            else
+                State.LastAction = string.format("FULLY: Wait Trade (%d/%d)", curEmbers, target)
+            end
+            return
+        end
+
+        -- Phase 3: Blue Moon ended with >= minPray (>= 20) -> TRADE NOW instead of waiting!
+        if (not ms.isBlueMoon or ms.blueEnded) and curEmbers >= minPray then
+            if (os.clock() - State.LastPrayAttemptAt) >= 4.0 then
+                State.LastAction = string.format("FULLY: Trading %d Embers", curEmbers)
+                Kitsune.PrayShrine(false)
+            end
+            return
+        end
+
+        -- Phase 4: Collect ONLY what is missing to reach target (<= 25)!
+        if (ms.isBlueMoon or liveEmbers > 0) and missing > 0 then
+            State.LastAction = string.format("FULLY: %d/%d (-%d left)", curEmbers, target, missing)
             if Kitsune.CollectEmberOnce() then return end
-            State.LastAction = string.format("FULLY: Waiting Embers (%d/%d)", rew.azureEmber, target)
+            State.LastAction = string.format("FULLY: Wait Ember (%d/%d)", curEmbers, target)
             return
         end
 
-        -- Phase 3: Trade / Pray embers at Shrine once ready (target met, OR Blue Moon ended with >= minPray!)
-        local readyToTrade = (rew.azureEmber >= target)
-            or ((not ms.isBlueMoon or ms.blueEnded) and rew.azureEmber >= minPray)
-        if readyToTrade and (os.clock() - State.LastPrayAttemptAt) >= 4.5 then
-            State.LastAction = string.format("FULLY: Trading %d Embers", rew.azureEmber)
-            Kitsune.PrayShrine(false)
-            return
-        end
-
-        -- Phase 4: Wake the Shrine if Full Moon + night + not BlueMoon yet
-        if ms.canWakeShrine and not Kitsune.IsParticipantNow() then
+        -- Phase 5: Wake the Shrine if Full Moon + night + not BlueMoon yet (and still need embers!)
+        if missing > 0 and ms.canWakeShrine and not Kitsune.IsParticipantNow() then
             local sh = Kitsune.GetShrinePart(isl)
             local _, hrp = getChar()
             if sh and hrp and (hrp.Position - sh.Position).Magnitude > 14 then
@@ -746,15 +795,17 @@ local function stepAutomation()
             return
         end
 
-        -- Phase 5: Idle wait (daytime or waiting for moon/cooldown)
-        if ms.isBlueMoon then
-            State.LastAction = string.format("FULLY: Done collecting (%d)", rew.azureEmber)
+        -- Phase 6: Status idle wait
+        if target < MIN_PRAY_EMBERS and curEmbers >= target then
+            State.LastAction = string.format("FULLY: Target %d met (need %d+ to trade)", target, MIN_PRAY_EMBERS)
+        elseif ms.isBlueMoon then
+            State.LastAction = string.format("FULLY: %d/%d (Waiting)", curEmbers, target)
         elseif not ms.isFull then
-            State.LastAction = "FULLY: Waiting Full Moon"
+            State.LastAction = string.format("FULLY: Wait Full Moon (%d/%d)", curEmbers, MAX_AZURE_EMBERS)
         elseif not ms.isNight then
-            State.LastAction = "FULLY: Waiting Night (18:00)"
+            State.LastAction = string.format("FULLY: Wait Night (%d/%d)", curEmbers, MAX_AZURE_EMBERS)
         else
-            State.LastAction = "FULLY: Ready / Waiting"
+            State.LastAction = string.format("FULLY: Ready (%d/%d)", curEmbers, target)
         end
         return
     end
@@ -800,22 +851,24 @@ local function stepAutomation()
         return
     end
 
-    -- 3. Auto Azure Embers (during Blue Moon)
+    -- 3. Auto Azure Embers (during Blue Moon, strictly capped at 25!)
     if Config.AutoEmbers and ms.isBlueMoon then
         local rew = Kitsune.GetOwnedRewards()
-        if (tonumber(Config.TargetEmbers) or 25) > 0 and rew.azureEmber >= (tonumber(Config.TargetEmbers) or 25) then
-            State.LastAction = "Ember target reached"
+        local target = math.clamp(tonumber(Config.TargetEmbers) or MAX_AZURE_EMBERS, 1, MAX_AZURE_EMBERS)
+        if rew.azureEmber >= target then
+            State.LastAction = string.format("Target reached (%d/%d)", rew.azureEmber, target)
         else
             if Kitsune.CollectEmberOnce() then return end
-            State.LastAction = "Waiting for Embers"
+            State.LastAction = string.format("Waiting Embers (%d/%d)", rew.azureEmber, target)
         end
     end
 
-    -- 4. Auto Pray / Offer (only when NOT mid-ember hunt or after target met, and >= MinPrayEmbers)
-    if Config.AutoPray and isl and (os.clock() - State.LastPrayAttemptAt) >= 6 then
+    -- 4. Auto Pray / Offer (minimum 20 Azure Embers required by Blox Fruits!)
+    if Config.AutoPray and isl and (os.clock() - State.LastPrayAttemptAt) >= 5 then
         local rew = Kitsune.GetOwnedRewards()
-        local minReq = tonumber(Config.MinPrayEmbers) or 25
-        local readyAfterMoon = (not ms.isBlueMoon) or (ms.blueEnded == true) or (rew.azureEmber >= (tonumber(Config.TargetEmbers) or 25))
+        local target = math.clamp(tonumber(Config.TargetEmbers) or MAX_AZURE_EMBERS, 1, MAX_AZURE_EMBERS)
+        local minReq = math.clamp(tonumber(Config.MinPrayEmbers) or MIN_PRAY_EMBERS, MIN_PRAY_EMBERS, MAX_AZURE_EMBERS)
+        local readyAfterMoon = (not ms.isBlueMoon) or (ms.blueEnded == true) or (rew.azureEmber >= MAX_AZURE_EMBERS) or (target >= MIN_PRAY_EMBERS and rew.azureEmber >= target)
         if rew.azureEmber >= minReq and readyAfterMoon then
             Kitsune.PrayShrine(true)
         end
@@ -942,8 +995,8 @@ local function BuildUI()
     })
     Sec:AddSlider({
         Name = "Target Embers",
-        Min = 1, Max = 50, Default = Config.TargetEmbers, Step = 1, Decimals = 0,
-        Callback = function(v) Config.TargetEmbers = tonumber(v) or 25 end,
+        Min = 1, Max = 25, Default = Config.TargetEmbers, Step = 1, Decimals = 0,
+        Callback = function(v) Config.TargetEmbers = math.clamp(tonumber(v) or 25, 1, 25) end,
     })
     Sec:AddToggle({
         Name = "Auto Pray Shrine",
@@ -955,8 +1008,8 @@ local function BuildUI()
     })
     Sec:AddSlider({
         Name = "Min Pray Embers",
-        Min = 10, Max = 50, Default = Config.MinPrayEmbers, Step = 1, Decimals = 0,
-        Callback = function(v) Config.MinPrayEmbers = tonumber(v) or 25 end,
+        Min = 20, Max = 25, Default = Config.MinPrayEmbers, Step = 1, Decimals = 0,
+        Callback = function(v) Config.MinPrayEmbers = math.clamp(tonumber(v) or 20, 20, 25) end,
     })
     Sec:AddToggle({
         Name = "Auto Hop (No Island)",
