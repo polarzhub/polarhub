@@ -86,6 +86,9 @@ local DESTRUCTIBLE_GUNS = {
 local NPC_COORDS = {
     ["Dragon Hunter"] = Vector3.new(5862, 1205, 807),
     ["Dojo Trainer"] = Vector3.new(5868, 1204, 870),
+    ["Dragon Wizard"] = Vector3.new(5771, 1205, 804),
+    ["Dragon Tamer"] = Vector3.new(5392, 1109, 959),
+    ["Uzoth"] = Vector3.new(5661, 1210, 863),
     ["Draco Statue"] = Vector3.new(-8, -7542, 16),
 }
 
@@ -246,9 +249,9 @@ end
 
 local function cancelMove()
     local tp = Polar.Teleport or getgenv().PolarTeleport
-    if tp and type(tp.Cancel) == "function" then pcall(tp.Cancel) end
+    if tp and type(tp.Cancel) == "function" then pcall(tp.Cancel, tp) end
     local tr = Polar.Travel or getgenv().PolarTravel
-    if tr and type(tr.Cancel) == "function" then pcall(tr.Cancel) end
+    if tr and type(tr.Cancel) == "function" then pcall(tr.Cancel, tr) end
 end
 
 local function safeMoveTo(cf)
@@ -265,8 +268,8 @@ local function safeMoveTo(cf)
         end
     end
     local tp = Polar.Teleport or getgenv().PolarTeleport
-    if tp and type(tp.MoveTo) == "function" then
-        local ok = pcall(tp.MoveTo, cf, { Speed = 340, NoClip = true })
+    if tp and type(tp.To) == "function" then
+        local ok = pcall(tp.To, tp, cf, { Speed = 340, NoClip = true })
         if ok then return true end
     end
     if hrp then

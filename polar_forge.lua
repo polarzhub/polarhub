@@ -872,12 +872,25 @@ function Forge:RunUpdateProbe(silent)
         table.insert(issues, "Lighting.MoonPhase attribute missing")
     end
 
-    -- Sea-specific NPC / Boss drift checks (only check NPCs that exist in ReplicatedStorage.NPCs OR workspace.NPCs)
+    -- Sea-specific NPC / Boss drift checks (checks workspace/RS NPCs, plus verified live CommF_ fallback for streamed-out NPCs)
     local function hasNpcAnywhere(name)
         local wNpcs = workspace:FindFirstChild("NPCs")
         if wNpcs and wNpcs:FindFirstChild(name) then return true end
         local rNpcs = ReplicatedStorage:FindFirstChild("NPCs")
         if rNpcs and rNpcs:FindFirstChild(name) then return true end
+        local commF = remotes and remotes:FindFirstChild("CommF_")
+        if commF then
+            if name == "Citizen" then
+                local ok, r = pcall(function() return commF:InvokeServer("CitizenQuestProgress") end)
+                if ok and r ~= nil then return true end
+            elseif name == "Elite Hunter" then
+                local ok, r = pcall(function() return commF:InvokeServer("EliteHunter", "Progress") end)
+                if ok and type(r) == "number" then return true end
+            elseif name == "Horned Man" then
+                local ok, r = pcall(function() return commF:InvokeServer("HornedMan") end)
+                if ok and r ~= nil then return true end
+            end
+        end
         return false
     end
 

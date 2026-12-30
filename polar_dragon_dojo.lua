@@ -87,8 +87,9 @@ local LEVEL_SPOTS = {
 local NPC_POS = {
     ["Dojo Trainer"] = Vector3.new(5868, 1204, 870),
     ["Dragon Hunter"] = Vector3.new(5862, 1205, 807),
-    ["Dragon Wizard"] = Vector3.new(5865, 1205, 845), -- Hydra Dojo hall fallback
-    ["Uzoth"] = Vector3.new(5661, 1211, 861),         -- Hydra tower fallback
+    ["Dragon Wizard"] = Vector3.new(5771, 1205, 804), -- Verified live Hydra Dojo (PID 4808)
+    ["Dragon Tamer"] = Vector3.new(5392, 1109, 959),  -- Verified live Hydra Island (PID 4808)
+    ["Uzoth"] = Vector3.new(5661, 1210, 863),         -- Verified live Hydra Island (PID 4808)
     ["Draco Statue"] = Vector3.new(-8, -7542, 16),
 }
 
@@ -209,8 +210,8 @@ local function safeMoveTo(cf)
         end
     end
     local tp = Polar.Teleport or getgenv().PolarTeleport
-    if tp and type(tp.MoveTo) == "function" then
-        local ok = pcall(tp.MoveTo, cf, { Speed = 340, NoClip = true })
+    if tp and type(tp.To) == "function" then
+        local ok = pcall(tp.To, tp, cf, { Speed = 340, NoClip = true })
         if ok then return true end
     end
     if hrp then hrp.CFrame = cf; return true end
@@ -219,9 +220,9 @@ end
 
 local function cancelMove()
     local tp = Polar.Teleport or getgenv().PolarTeleport
-    if tp and type(tp.Cancel) == "function" then pcall(tp.Cancel) end
+    if tp and type(tp.Cancel) == "function" then pcall(tp.Cancel, tp) end
     local tr = Polar.Travel or getgenv().PolarTravel
-    if tr and type(tr.Cancel) == "function" then pcall(tr.Cancel) end
+    if tr and type(tr.Cancel) == "function" then pcall(tr.Cancel, tr) end
 end
 
 local function getLiveNPCPos(npcName)
@@ -993,14 +994,34 @@ local function stepDracoLoop(snap)
         end
         State.LastAction = "Draco V2: Farming NPCs (5-15m CD/flower)"
         return stepWhiteBeltNearLevel()
-    else -- V3 (Terrorshark + Horned Man)
+    else -- V3 (Terrorshark + Horned Man / Rainbow Saviour)
         if snap.race ~= "Draco" then
             haltWithBlocker("Draco V3 requires Draco race active first")
             return false
         end
-        if not getgenv().PolarAutoHornedManEnabled and Polar.LastHornedManStatus and not Polar.LastHornedManStatus.Completed then
+        -- Check Horned Man live even if Polar.LastHornedManStatus was never populated!
+        if (os.clock() - (State.LastQuestCheckAt or 0)) >= 20 then
+            State.LastQuestCheckAt = os.clock()
+            local cf = getCommF()
+            if cf then
+                local okHM, hmRes = pcall(function() return cf:InvokeServer("HornedMan") end)
+                if okHM and type(hmRes) == "string" then
+                    local hl = string.lower(hmRes)
+                    local done = string.find(hl, "already", 1, true) ~= nil
+                        or string.find(hl, "no more", 1, true) ~= nil
+                        or string.find(hl, "rainbow", 1, true) ~= nil
+                        or string.find(hl, "thanks", 1, true) ~= nil
+                    State.HornedManDone = done
+                end
+            end
+        end
+        local hmDone = (State.HornedManDone == true)
+            or (Polar.LastHornedManStatus and Polar.LastHornedManStatus.Completed == true)
+        if not hmDone then
             State.LastAction = "Draco V3: Horned Man (Rainbow Aura)"
-            getgenv().PolarAutoHornedManEnabled = true
+            if not getgenv().PolarAutoHornedManEnabled then
+                getgenv().PolarAutoHornedManEnabled = true
+            end
             return true
         end
         State.LastAction = "Draco V3: Hunting Terrorshark"
@@ -1255,6 +1276,7 @@ if Polar.Forge and type(Polar.Forge.Register) == "function" then
             Config.AutoDragonScale = false
             Config.AutoUnlockDraco = false
             Config.AutoFarmDragonstorm = false
+            stopOwnedTreeFarm("Yielded")
             cancelMove()
         end,
         onResume = function()
@@ -1386,6 +1408,7 @@ local function BuildUI()
             "TP Dojo Trainer",
             "TP Dragon Hunter",
             "TP Dragon Wizard",
+            "TP Dragon Tamer",
             "TP Uzoth",
             "TP Fossil Expert",
             "Dojo: Check / Request Belt",
@@ -1419,6 +1442,7 @@ local function BuildUI()
             elseif npcAction == "TP Dojo Trainer" then ensureNearNPC("Dojo Trainer", 10)
             elseif npcAction == "TP Dragon Hunter" then ensureNearNPC("Dragon Hunter", 10)
             elseif npcAction == "TP Dragon Wizard" then ensureNearNPC("Dragon Wizard", 10)
+            elseif npcAction == "TP Dragon Tamer" then ensureNearNPC("Dragon Tamer", 10)
             elseif npcAction == "TP Uzoth" then ensureNearNPC("Uzoth", 10)
             elseif npcAction == "TP Fossil Expert" then
                 if not ensureNearNPC("Fossil Expert", 10) then notify("Fossil Expert", "Not spawned (Prehistoric only).", 3) end

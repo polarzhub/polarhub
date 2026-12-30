@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 28,
-    Current = "1.5.28",
-    Tag = "v1.5.28",
+    Patch = 29,
+    Current = "1.5.29",
+    Tag = "v1.5.29",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 178,
+    BuildNumber = 179,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.29",
+            date = "2026-12-30",
+            highlights = {
+                "Fix critico Polar.Teleport:To y :Cancel (antes MoveTo nil)",
+                "Coords reales Hydra: Wizard, Tamer y Uzoth + Draco V3 Horned Man",
+                "UpdateProbe:Sea3 sin falsos DRIFT en Citizen/Elite/Horned Man",
+            },
+        },
         {
             version = "1.5.28",
             date = "2026-12-30",
