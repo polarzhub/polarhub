@@ -696,7 +696,11 @@ local function buildReturnButton(parent, onClick)
         ZIndex = 2,
     }, btn)
 
-    if onClick then btn.MouseButton1Click:Connect(onClick) end
+    if onClick then
+        btn.MouseButton1Click:Connect(function()
+            safeUICall("ReturnButton", onClick)
+        end)
+    end
     return btn
 end
 
@@ -791,6 +795,49 @@ end
 -- 5. COMPATIBILITY METHODS & NOTIFICATION DISPATCHER
 -- ==============================================================================
 local _activeWindow = nil
+local _uiErrLastToast = {}
+PolarUI.UIErrorCount = 0
+PolarUI.LastUIError = nil
+
+local function safeUICall(source, fn, ...)
+    if type(fn) ~= "function" then return false end
+    local args = table.pack(...)
+    local ok, res = xpcall(function()
+        return fn(table.unpack(args, 1, args.n))
+    end, function(err)
+        local msg = tostring(err)
+        if debug and type(debug.traceback) == "function" then
+            return msg .. "\n" .. debug.traceback("", 2)
+        end
+        return msg
+    end)
+    if not ok then
+        PolarUI.UIErrorCount = (PolarUI.UIErrorCount or 0) + 1
+        local firstLine = tostring(res):match("^([^\n]+)") or tostring(res)
+        PolarUI.LastUIError = { source = tostring(source), message = firstLine, time = os.date("%H:%M:%S") }
+        warn("[PolarUI V4 Error] [" .. tostring(source) .. "] " .. tostring(res))
+        pcall(function()
+            local P = getPolarGlobal()
+            if P and P.Diagnostics and type(P.Diagnostics.LogError) == "function" then
+                P.Diagnostics:LogError("UI:" .. tostring(source), firstLine)
+            end
+        end)
+        local now = os.clock()
+        if (now - (_uiErrLastToast[source] or 0)) > 2.5 then
+            _uiErrLastToast[source] = now
+            pcall(function()
+                PolarUI:Notify({
+                    Title = "UI Error (" .. tostring(source) .. ")",
+                    Content = firstLine:sub(1, 90),
+                    Duration = 4,
+                })
+            end)
+        end
+        return false, firstLine
+    end
+    return true, res
+end
+PolarUI.SafeCall = safeUICall
 
 function PolarUI:RegisterThemedObject() end
 function PolarUI:RegisterTranslatable() end
@@ -858,6 +905,7 @@ function PolarUI:MakeWindow(config)
     local searchRegistry = {}
     local favoriteEntries = {}
     local alive = true
+    local WindowObj = nil -- Forward-declared so all navigation closures capture the local table (never nil global!)
 
     -- Global Auto-Save Config (PolarHubConfig.json via config.SaveFolder)
     local saveFile = (type(config.SaveFolder) == "string" and config.SaveFolder ~= "" and config.SaveFolder) or "PolarHubConfig.json"
@@ -1681,17 +1729,45 @@ function PolarUI:MakeWindow(config)
         dsFilter.Text = miniSearchTb.Text
         runDeepSearch(miniSearchTb.Text)
     end)
-    buildReturnButton(miniHost, function()
+    local function hasVisiblePrefix(container, prefix)
+        if not container then return false end
+        for _, ch in ipairs(container:GetChildren()) do
+            if ch:IsA("Frame") and ch.Name:sub(1, #prefix) == prefix and ch.Visible then
+                return true
+            end
+        end
+        return false
+    end
+
+    local function recoverIfBlank(source)
+        if not pagesTab.Visible then return end
+        local validConfig = configHost.Visible and hasVisiblePrefix(configHost, "CfgBox_")
+        local validMini = miniHost.Visible and hasVisiblePrefix(miniHost, "MINI_")
+        local validMain = mainPagesView.Visible
+        if not (validConfig or validMini or validMain) then
+            configHost.Visible = false
+            miniHost.Visible = false
+            mainPagesView.Visible = true
+            warn("[PolarUI V4 Guard] Recovered blank page after: " .. tostring(source))
+        end
+    end
+
+    local function navigateBackFromMini()
         deepSearch.Visible = false
         miniSearchTb.Text = ""
-        if activeMiniTab and activeMiniTab.ParentTab then
-            WindowObj:_OpenTab(activeMiniTab.ParentTab)
+        local w = WindowObj or _activeWindow
+        local parent = activeMiniTab and activeMiniTab.ParentTab or nil
+        if w and parent and parent.Alive ~= false and parent.MiniBox and parent.MiniBox.Parent then
+            w:_OpenTab(parent)
         else
             miniHost.Visible = false
             configHost.Visible = false
             mainPagesView.Visible = true
         end
-    end)
+        recoverIfBlank("MiniReturn")
+    end
+
+    buildReturnButton(miniHost, navigateBackFromMini)
 
     -- LEVEL 3: CONFIG_PAGES header (SearchBox + Return -> MINI_PAGES or MAIN_PAGES)
     local activeConfigSec = nil
@@ -1715,17 +1791,24 @@ function PolarUI:MakeWindow(config)
         dsFilter.Text = cfgSearchTb.Text
         runDeepSearch(cfgSearchTb.Text)
     end)
-    buildReturnButton(configHost, function()
+    local function navigateBackFromConfig()
         deepSearch.Visible = false
         configHost.Visible = false
         cfgSearchTb.Text = ""
-        if activeConfigSec and activeConfigSec.ParentTab and (activeConfigSec.ParentTab:_ActiveSectionCount() > 1 or activeConfigSec.ParentTab.ParentTab ~= nil) then
-            WindowObj:_OpenTab(activeConfigSec.ParentTab)
+        local w = WindowObj or _activeWindow
+        local parent = activeConfigSec and activeConfigSec.ParentTab or nil
+        if w and parent and parent.Alive ~= false and parent.MiniBox and parent.MiniBox.Parent
+            and (parent:_ActiveSectionCount() > 1 or parent.ParentTab ~= nil)
+        then
+            w:_OpenTab(parent)
         else
             miniHost.Visible = false
             mainPagesView.Visible = true
         end
-    end)
+        recoverIfBlank("ConfigReturn")
+    end
+
+    buildReturnButton(configHost, navigateBackFromConfig)
 
     -- --------------------------------------------------------------------------
     -- D. CREDITS_TAB
@@ -2832,7 +2915,7 @@ function PolarUI:MakeWindow(config)
     end
     if getgenv then getgenv()._PolarUIv4Destroy = destroyWindow end
 
-    local WindowObj = setmetatable({
+    WindowObj = setmetatable({
         Name = tostring(config.Name or "POLAR HUB"),
         ScreenGui = mainScreen,
         TopbarGui = topbarScreen,
@@ -2941,7 +3024,10 @@ function PolarUI:MakeWindow(config)
     end
 
     function WindowObj:_OpenSectionConfig(secObj)
-        if not secObj or not secObj.ConfigBox then return end
+        if not secObj or not secObj.ConfigBox or not secObj.ConfigBox.Parent then
+            recoverIfBlank("OpenSectionConfig_Missing")
+            return
+        end
         activeConfigSec = secObj
         activeMiniTab = secObj.ParentTab
         deepSearch.Visible = false
@@ -2959,10 +3045,17 @@ function PolarUI:MakeWindow(config)
         if secObj.ConfigScroll then
             secObj.ConfigScroll.CanvasPosition = Vector2.new(0, 0)
         end
+        recoverIfBlank("OpenSectionConfig")
     end
 
     function WindowObj:_OpenTab(tabData)
-        if not tabData then return end
+        if not tabData or not tabData.MiniBox or not tabData.MiniBox.Parent then
+            miniHost.Visible = false
+            configHost.Visible = false
+            mainPagesView.Visible = true
+            recoverIfBlank("OpenTab_Missing")
+            return
+        end
         local secs = tabData:_GetActiveSections()
         if #secs == 1 and not secs[1].IsSubCategory and not tabData.ParentTab then
             self:_OpenSectionConfig(secs[1])
@@ -2984,7 +3077,12 @@ function PolarUI:MakeWindow(config)
         if tabData.MiniScroll then
             tabData.MiniScroll.CanvasPosition = Vector2.new(0, 0)
         end
+        recoverIfBlank("OpenTab")
     end
+
+    WindowObj.BackFromMini = navigateBackFromMini
+    WindowObj.BackFromConfig = navigateBackFromConfig
+    WindowObj.RecoverIfBlank = recoverIfBlank
 
     function WindowObj:_RefreshFavorites()
         for _, ch in ipairs(pageFavorites:GetChildren()) do
@@ -3271,7 +3369,9 @@ function PolarUI:MakeTab(tabConfig)
     win.TabFrames[tabTitle] = tabData
 
     cardBtn.MouseButton1Click:Connect(function()
-        win:_OpenTab(tabData)
+        safeUICall("OpenTab:" .. tostring(tabTitle), function()
+            win:_OpenTab(tabData)
+        end)
     end)
 
     return tabData
@@ -3456,7 +3556,9 @@ function PolarUI:AddSubCategory(subConfig)
     end)
 
     card.MouseButton1Click:Connect(function()
-        win:_OpenTab(subTab)
+        safeUICall("OpenSubCategory:" .. tostring(shortTitle), function()
+            win:_OpenTab(subTab)
+        end)
     end)
 
     table.insert(self._Sections, subTab)
@@ -3709,7 +3811,9 @@ function PolarUI:AddSection(sectionConfig)
     end)
 
     miniCard.MouseButton1Click:Connect(function()
-        win:_OpenSectionConfig(secObj)
+        safeUICall("OpenConfig:" .. tostring(shortTitle), function()
+            win:_OpenSectionConfig(secObj)
+        end)
     end)
 
     star.MouseButton1Click:Connect(function()

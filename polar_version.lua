@@ -17,18 +17,26 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 9,
-    Current = "1.5.9",
-    Tag = "v1.5.9",
+    Patch = 10,
+    Current = "1.5.10",
+    Tag = "v1.5.10",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 159,
+    BuildNumber = 160,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.10",
+            date = "2026-12-30",
+            highlights = {
+                "Fix critico UI V4: corregido error de referencia adelantada WindowObj en botones Return (Config -> Mini / CHRISTMAS 2026 -> EVENTS -> Pages)",
+                "Nuevo UI Guard & Error Boundary (safeUICall + recoverIfBlank): captura errores de UI en Polar.Diagnostics, muestra alerta visual y evita pantallas en blanco o atascadas",
+            },
+        },
         {
             version = "1.5.9",
             date = "2026-12-30",
