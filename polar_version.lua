@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 21,
-    Current = "1.5.21",
-    Tag = "v1.5.21",
+    Patch = 22,
+    Current = "1.5.22",
+    Tag = "v1.5.22",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 171,
+    BuildNumber = 172,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.22",
+            date = "2026-12-30",
+            highlights = {
+                "Auto Sail: opcion Parar en Isla por isla elegida",
+                "Soporte para Kitsune, Prehistoric, Mirage y Lairs",
+                "Detiene barco, resetea toggle y notifica distancia",
+            },
+        },
         {
             version = "1.5.21",
             date = "2026-12-30",

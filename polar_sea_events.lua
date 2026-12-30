@@ -164,6 +164,11 @@ local Config = {
     CrewManualIgnore = {},
     AutoReboard = false,
     AutoSail = false,
+    StopOnIsland = false,
+    StopOnKitsune = true,
+    StopOnPrehistoric = true,
+    StopOnMirage = true,
+    StopOnLair = true,
     HeadingMode = "Auto Danger Zone",
     TargetDanger = 5,
     AutoBoost = false,
@@ -418,6 +423,9 @@ local State = {
     LastPlatterTick = 0,
     LastTreasureScan = 0,
     LastAutoBuyTick = 0,
+    LastIslandStopScan = 0,
+    LastIslandStopAt = 0,
+    LastIslandStopReason = nil,
     BuyingBoat = false,
     AutoBuyBlockedBoats = {},
     LastRefitQuote = "Sin consultar",
@@ -7459,6 +7467,108 @@ function Islands.GoToMiragePeak()
     Util.SafeMoveTo(CFrame.new(peak))
 end
 
+local function findLocExactPos(name)
+    local wo = workspace:FindFirstChild("_WorldOrigin")
+    local locs = wo and wo:FindFirstChild("Locations")
+    if not locs then return nil end
+    local direct = locs:FindFirstChild(name)
+    if direct then
+        local p = Util.GetModelPivotPos(direct)
+        if p then return p end
+    end
+    for _, ch in ipairs(locs:GetChildren()) do
+        if string.find(ch.Name, name, 1, true) then
+            local p = Util.GetModelPivotPos(ch)
+            if p then return p end
+        end
+    end
+    return nil
+end
+
+function Islands.DetectStopTarget()
+    local _, hrp = Util.GetCharacter()
+    local myPos = hrp and hrp.Position or nil
+
+    if Config.StopOnKitsune then
+        local p = Util.GetIslandPosition("KitsuneIsland", "Kitsune") or findLocExactPos("Kitsune Island")
+        if p then return "Kitsune Island", p end
+    end
+    if Config.StopOnPrehistoric then
+        local p = Util.GetIslandPosition("PrehistoricIsland", "Prehistoric") or findLocExactPos("Prehistoric Island")
+        if p then return "Prehistoric Island", p end
+    end
+    if Config.StopOnMirage then
+        local p = Util.GetIslandPosition("MysticIsland", "Mirage") or findLocExactPos("Mirage Island")
+        if p then return "Mirage Island", p end
+    end
+    if Config.StopOnLair then
+        local masses = ReplicatedStorage:FindFirstChild("SeaIslandMasses")
+        if masses then
+            local startAttr = "SinkStart"
+            local intelRef = SeaEvents.Intel
+            if intelRef and type(intelRef.GetSinkTuning) == "function" then
+                local okT, _, _, attr = pcall(intelRef.GetSinkTuning)
+                if okT and type(attr) == "string" and attr ~= "" then
+                    startAttr = attr
+                end
+            end
+            local bestName, bestPos, bestDist = nil, nil, math.huge
+            for _, ch in ipairs(masses:GetChildren()) do
+                local frame = ch:GetAttribute("Frame")
+                local sinkStart = ch:GetAttribute(startAttr)
+                if typeof(frame) == "CFrame" and type(sinkStart) ~= "number" then
+                    local pos = frame.Position
+                    local d = myPos and (pos - myPos).Magnitude or 0
+                    if d < bestDist then
+                        bestDist = d
+                        bestPos = pos
+                        local nm = ch:GetAttribute("IslandName")
+                        bestName = (type(nm) == "string" and nm ~= "") and nm or ("#" .. tostring(ch:GetAttribute("Key") or ch.Name))
+                    end
+                end
+            end
+            if bestPos then
+                return "Lair (" .. tostring(bestName) .. ")", bestPos
+            end
+        end
+    end
+    return nil, nil
+end
+
+function Islands.CheckAutoSailStop()
+    if not Config.AutoSail or not Config.StopOnIsland then return false end
+    if not (Config.StopOnKitsune or Config.StopOnPrehistoric or Config.StopOnMirage or Config.StopOnLair) then
+        return false
+    end
+    local now = os.clock()
+    if (now - (State.LastIslandStopScan or 0)) < 0.5 then
+        return false
+    end
+    State.LastIslandStopScan = now
+
+    local label, pos = Islands.DetectStopTarget()
+    if not label then return false end
+
+    local distTxt = ""
+    local _, hrp = Util.GetCharacter()
+    if hrp and typeof(pos) == "Vector3" then
+        distTxt = string.format(" (%dm)", math.floor((hrp.Position - pos).Magnitude / 3.57))
+    end
+
+    State.LastIslandStopReason = label
+    Boat.StopDrivingNow()
+    if not Config.AutoHuntEvents and not Config.AutoCollectGems then
+        getgenv()._PolarForgeWantSeaEvents = false
+    end
+    State.Nav.StatusText = "Detenido: " .. label
+
+    if (now - (State.LastIslandStopAt or 0)) >= 2.0 then
+        State.LastIslandStopAt = now
+        Util.Notify("Auto Sail Detenido", string.format("%s detectada%s", label, distTxt), 6)
+    end
+    return true
+end
+
 function Islands.LookAtMoon()
     local cam = workspace.CurrentCamera
     if not cam then return end
@@ -11570,6 +11680,11 @@ task.spawn(function()
                 return
             end
 
+            -- B3. Stop Auto Sail if an enabled rare island / Lair is detected
+            if Config.AutoSail and Config.StopOnIsland and Islands.CheckAutoSailStop() then
+                return
+            end
+
             -- C. Auto Reboard / Auto Buy selected boat / Crew & Co-Driver awareness
             local driven = Boat.GetDrivenBoat()
             local activeBoat = driven or Boat.GetActiveTargetBoat()
@@ -12276,6 +12391,7 @@ local function BuildUI()
             Config.AutoSail = (v == true)
             if Config.AutoSail then
                 State.LastAutoBuyTick = 0
+                State.LastIslandStopScan = 0
             else
                 if State.BuyingBoat then
                     Util.CancelMovement()
@@ -12286,6 +12402,34 @@ local function BuildUI()
         end,
     })
     State.AutoSailToggle = autoSailToggle
+    SecBoat:AddToggle({
+        Name = "Parar en Isla",
+        Default = Config.StopOnIsland,
+        Callback = function(v)
+            Config.StopOnIsland = (v == true)
+            if Config.StopOnIsland then
+                State.LastIslandStopScan = 0
+            end
+        end,
+    })
+    local stopIslMap = {
+        ["Kitsune"] = "StopOnKitsune",
+        ["Prehistoric"] = "StopOnPrehistoric",
+        ["Mirage"] = "StopOnMirage",
+        ["Lairs"] = "StopOnLair",
+    }
+    local stopIslDef = {}
+    for lbl, cfgK in pairs(stopIslMap) do stopIslDef[lbl] = Config[cfgK] == true end
+    SecBoat:AddDropdown({
+        Name = "Islas para Parar",
+        Multi = true,
+        Options = { "Kitsune", "Prehistoric", "Mirage", "Lairs" },
+        Default = stopIslDef,
+        Callback = function(sel)
+            for lbl, cfgK in pairs(stopIslMap) do Config[cfgK] = sel[lbl] == true end
+            State.LastIslandStopScan = 0
+        end,
+    })
     SecBoat:AddToggle({
         Name = "Auto Abordar",
         Default = Config.AutoReboard,
