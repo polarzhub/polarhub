@@ -3203,7 +3203,7 @@ local function BuildUI()
     -- COLUMNA 2: TELEPORT OFICIAL (TRINEO) & NPCs
     local SecTP = Tab:AddSection("Teleports Oficiales (Navidad)")
     SecTP:AddButton({
-        Name = "TP Oficial Isla Navidad (Trineo Santa)",
+        Name = "Santa Sleigh TP",
         Callback = function()
             task.spawn(EventsAPI.CallOfficialSleigh, false)
         end,
@@ -3227,13 +3227,13 @@ local function BuildUI()
         end,
     })
     SecTP:AddButton({
-        Name = "Ir al Destino Seleccionado",
+        Name = "Ir al Destino",
         Callback = function()
             task.spawn(EventsAPI.TeleportDestination, Config.SelectedDestination)
         end,
     })
     SecTP:AddButton({
-        Name = "Canjear 10 Stockings con Santa",
+        Name = "Canjear Stockings",
         Callback = function()
             task.spawn(function()
                 if not IsAtNorthPole() then EventsAPI.CallOfficialSleigh(true) end
@@ -3253,7 +3253,7 @@ local function BuildUI()
     -- COLUMNA 1: AUTO FARM NAVIDAD 2026
     local SecFarm = Tab:AddSection("Auto Farm Navidad 2026")
     SecFarm:AddToggle({
-        Name = "Auto Cajas Regalo + Ladrones",
+        Name = "Auto Gift Boxes",
         Default = Config.AutoGiftBoxes,
         Callback = function(v)
             Config.AutoGiftBoxes = v
@@ -3261,12 +3261,12 @@ local function BuildUI()
         end,
     })
     SecFarm:AddToggle({
-        Name = "Solo Cajas Cercanas (< 1500 st)",
+        Name = "Solo Cajas Cercanas",
         Default = Config.OnlyNearBoxes,
         Callback = function(v) Config.OnlyNearBoxes = v end,
     })
     SecFarm:AddToggle({
-        Name = "Auto Entregar Chimeneas",
+        Name = "Auto Chimeneas",
         Default = Config.AutoChimneys,
         Callback = function(v)
             Config.AutoChimneys = v
@@ -3274,22 +3274,22 @@ local function BuildUI()
         end,
     })
     SecFarm:AddToggle({
-        Name = "Auto Canjear Stockings (Santa)",
+        Name = "Auto Restock Santa",
         Default = Config.AutoRestockSanta,
         Callback = function(v) Config.AutoRestockSanta = v end,
     })
     SecFarm:AddToggle({
-        Name = "Auto Completar Escena Interior",
+        Name = "Auto Escena Interior",
         Default = Config.AutoCompleteIndoors,
         Callback = function(v) Config.AutoCompleteIndoors = v end,
     })
     SecFarm:AddToggle({
-        Name = "Auto Recoger Drops / Candies",
+        Name = "Auto Drops Candies",
         Default = Config.AutoCollectSpills,
         Callback = function(v) Config.AutoCollectSpills = v end,
     })
     SecFarm:AddToggle({
-        Name = "Auto Farm Mobs Cercanos (Candies)",
+        Name = "Auto Candy Mobs",
         Default = Config.AutoCandyMobs,
         Callback = function(v)
             Config.AutoCandyMobs = v
@@ -3300,12 +3300,12 @@ local function BuildUI()
     -- COLUMNA 2: REGALO GIGANTE & KRAMPUS BOSS
     local SecBoss = Tab:AddSection("Regalo Gigante & Krampus Boss")
     SecBoss:AddToggle({
-        Name = "Auto Ir al Regalo Gigante (Hora)",
+        Name = "Auto Regalo Gigante",
         Default = Config.AutoGiantPresent,
         Callback = function(v) Config.AutoGiantPresent = v end,
     })
     SecBoss:AddToggle({
-        Name = "Auto Farm Krampus Boss",
+        Name = "Auto Krampus Boss",
         Default = Config.AutoKrampusBoss,
         Callback = function(v)
             Config.AutoKrampusBoss = v
@@ -3313,27 +3313,27 @@ local function BuildUI()
         end,
     })
     SecBoss:AddToggle({
-        Name = "Auto Invocar Krampus (Tree Elf)",
+        Name = "Auto Invocar Krampus",
         Default = Config.AutoSummonKrampus,
         Callback = function(v) Config.AutoSummonKrampus = v end,
     })
     SecBoss:AddToggle({
-        Name = "Auto Entrar Portal Krampus",
+        Name = "Auto Portal Krampus",
         Default = Config.AutoEnterKrampusGate,
         Callback = function(v) Config.AutoEnterKrampusGate = v end,
     })
     SecBoss:AddToggle({
-        Name = "Refugio Automatico Blizzard",
+        Name = "Refugio Blizzard",
         Default = Config.AutoBlizzardShelter,
         Callback = function(v) Config.AutoBlizzardShelter = v end,
     })
     SecBoss:AddToggle({
-        Name = "Usar Habilidades (Z/X/C) vs Krampus",
+        Name = "Skills vs Krampus",
         Default = Config.UseSkillsOnKrampus,
         Callback = function(v) Config.UseSkillsOnKrampus = v end,
     })
     SecBoss:AddButton({
-        Name = "Invocar Krampus Ahora (Tree Elf)",
+        Name = "Invocar Krampus",
         Callback = function()
             task.spawn(function()
                 if not IsAtNorthPole() then EventsAPI.CallOfficialSleigh(true) end
@@ -3350,7 +3350,7 @@ local function BuildUI()
         end,
     })
     SecBoss:AddButton({
-        Name = "Entrar al Portal de Krampus",
+        Name = "Entrar Portal Krampus",
         Callback = function()
             task.spawn(function()
                 if not IsAtNorthPole() then EventsAPI.CallOfficialSleigh(true) end
@@ -3385,7 +3385,7 @@ local function BuildUI()
         end,
     })
     SecShop:AddButton({
-        Name = "Comprar Articulo Seleccionado",
+        Name = "Comprar Seleccionado",
         Callback = function()
             EventsAPI.BuySelectedCandyItem()
         end,
@@ -3395,24 +3395,24 @@ local function BuildUI()
     local SecGacha = Tab:AddSection("Festive Gacha (Winter 2026)")
     UI.ParaGacha = SecGacha:AddParagraph({ Title = "Estado Festive Gacha", Text = "Presiona Consultar para ver estado/pity." })
     SecGacha:AddToggle({
-        Name = "Auto Ir al Gacha para Tirar",
+        Name = "Auto TP a Gacha",
         Default = Config.AutoTPFestiveGacha,
         Callback = function(v) Config.AutoTPFestiveGacha = v end,
     })
     SecGacha:AddButton({
-        Name = "Ir a Blox Fruit Gacha",
+        Name = "Ir a Fruit Gacha",
         Callback = function()
             task.spawn(EventsAPI.TeleportToGacha)
         end,
     })
     SecGacha:AddButton({
-        Name = "Consultar Festive Gacha",
+        Name = "Check Festive Gacha",
         Callback = function()
             EventsAPI.CheckFestiveGacha()
         end,
     })
     SecGacha:AddButton({
-        Name = "Tirar Festive Gacha (Winter26)",
+        Name = "Roll Festive Gacha",
         Callback = function()
             EventsAPI.RollFestiveGacha()
         end,
@@ -3422,7 +3422,7 @@ local function BuildUI()
     local SecESP = Tab:AddSection("ESP Mapa Completo (Navidad)")
     UI.ParaESP = SecESP:AddParagraph({ Title = "Resumen ESP Mapa", Text = "Escaneando todo el mapa..." })
     SecESP:AddToggle({
-        Name = "ESP Cajas de Regalo (Todo el Mapa)",
+        Name = "ESP Cajas Regalo",
         Default = Config.ESPBoxes,
         Callback = function(v)
             Config.ESPBoxes = v
@@ -3431,7 +3431,7 @@ local function BuildUI()
         end,
     })
     SecESP:AddToggle({
-        Name = "ESP Todo (Mapa Completo)",
+        Name = "ESP Todo Navidad",
         Default = Config.ESPEnabled,
         Callback = function(v)
             Config.ESPEnabled = v

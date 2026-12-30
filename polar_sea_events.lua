@@ -12551,7 +12551,7 @@ local function BuildUI()
         end,
     })
     SecCrew:AddToggle({
-        Name = "Subir Pasajero si Conducen",
+        Name = "Subir de Pasajero",
         Default = Config.AutoSitPassengerWhenDriven,
         Callback = function(v) Config.AutoSitPassengerWhenDriven = (v == true) end,
     })
@@ -12664,7 +12664,7 @@ local function BuildUI()
         end,
     })
     SecFarm:AddToggle({
-        Name = "Auto Dodge Terrorshark (Full)",
+        Name = "Dodge Terror Full",
         Default = Config.AutoDodgeTerrorsharkFull,
         Callback = function(v)
             Config.AutoDodgeTerrorsharkFull = v == true

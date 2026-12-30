@@ -1,20 +1,23 @@
 --[[
     ==============================================================================
-    POLAR HUB | UI LIBRARY V4 (PRODUCTION ENGINE - polar_ui_library.lua)
+    POLAR HUB | UI LIBRARY V4.1 (TRUE 3-LEVEL GEN4 ENGINE - polar_ui_library.lua)
     ==============================================================================
-    Full Polar UI V4 design language + 100% backward-compatible Polar Hub API:
+    100% Authentic SourceSansPro + TextScaled typography + true 3-level navigation:
+      Level 1: MAIN_PAGES   (Category grid cards + SearchBox + Global Deep Search)
+      Level 2: MINI_PAGES   (Section sub-cards with live-synced quick Toggle pill,
+                             FavStar -> Home Page 2, crisp short titles + icons)
+      Level 3: CONFIG_PAGES (Clean 2-column split panel per sub-page, alternating
+                             controls across Tab1 / Tab2 with generous 14px spacing,
+                             50px Checkbox, 74px Slider, 38px Button, 86px TextBox,
+                             collapsible V4 Selectors, and clean Paragraphs)
+
+    100% Backward-Compatible with ALL Polar Hub modules & hot-reload cleaners:
       - PolarUI:MakeWindow / MakeTab / SelectTab / AddSection
       - AddToggle / AddSlider / AddDropdown (Single & Multi) / AddButton /
-        AddParagraph / AddTextBox / AddColorPicker
-      - PolarUI:Notify / SetScale / SetTheme / SetLanguage
-      - Full compatibility with Polar.Registry:HookUILibrary (polar_integrity.lua)
-      - Direct Tab.Col1 / Tab.Col2 + Section_ naming compatibility for hot-reload
-        modules (polar_esp.lua, polar_info.lua, sea3.lua, polar_events.lua,
-        polar_sea_events.lua)
-      - Live integrations: STOP TWEEN orb -> Polar.Teleport:Cancel + ReleaseHover,
-        DEBUG_FRAME -> live Polar telemetry + Moon + Fruits, FARM_DETAILS modal ->
-        Polar.Info.CollectActiveFeatures + StopAllActive + PurgeLeaks,
-        Deep Search across every control in Polar Hub, Favorites, Topbar Dock.
+        AddParagraph / AddTextBox / AddColorPicker / Notify / SetScale / SetTheme
+      - Polar.Registry:HookUILibrary (polar_integrity.lua)
+      - Tab.Col1 / Tab.Col2 sentinel cleanup for polar_esp, polar_info, sea3
+      - Live STOP TWEEN orb, DEBUG_FRAME telemetry, FARM_DETAILS modal, Topbar Dock
     ==============================================================================
 ]]
 
@@ -35,9 +38,10 @@ end
 local PolarUI = {}
 PolarUI.__index = PolarUI
 PolarUI._IsV4 = true
+PolarUI._Version = "4.1"
 
 -- ==============================================================================
--- 1. PRIVILEGE & LOGO RESOLVER
+-- 1. PRIVILEGE, LOGO & CLEANUP HELPERS
 -- ==============================================================================
 local function ensurePrivileges()
     if setidentity then pcall(setidentity, 8) end
@@ -116,9 +120,7 @@ local function purgePreviousUIs()
 
     local targets = {}
     local function addTarget(t)
-        if t and typeof(t) == "Instance" then
-            table.insert(targets, t)
-        end
+        if t and typeof(t) == "Instance" then table.insert(targets, t) end
     end
     if type(gethui) == "function" then local ok, h = pcall(gethui); if ok then addTarget(h) end end
     if type(get_hidden_gui) == "function" then local ok, h = pcall(get_hidden_gui); if ok then addTarget(h) end end
@@ -142,8 +144,27 @@ local function purgePreviousUIs()
     end
 end
 
+-- Smart label compactor: keeps labels crisp & short without losing meaning
+local function compactText(str, maxLen)
+    local s = tostring(str or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    maxLen = maxLen or 26
+    if #s <= maxLen then return s end
+    -- First strip trailing verbose parentheticals like " (Pina / Manzana / Banana)"
+    local stripped = s:gsub("%s*%([^%)]+%)$", ""):gsub("%s+$", "")
+    if #stripped >= 4 and #stripped <= maxLen then
+        return stripped
+    end
+    if #stripped < #s and #stripped >= 6 then
+        s = stripped
+    end
+    if #s > maxLen then
+        return string.sub(s, 1, maxLen - 2) .. ".."
+    end
+    return s
+end
+
 -- ==============================================================================
--- 2. DESIGN TOKENS (EXACT V4 PALETTE, GRADIENTS, FONTS, CATEGORY METADATA)
+-- 2. DESIGN TOKENS (100% SourceSansPro + Bangers, EXACT GEN4 PALETTE)
 -- ==============================================================================
 local Tokens = {
     Brand = {
@@ -151,7 +172,7 @@ local Tokens = {
         WordLeft     = "POLAR",
         WordRight    = "HUB",
         HeroRich     = 'WELCOME TO\n<font color="#f8042e">POLAR HUB</font>\nBLOX FRUIT HUB',
-        HeroDesc     = "Thanks for using Polar Hub.\nWe are committed to bringing the greatest\nUpdate 31 experience to users !",
+        HeroDesc     = "Thanks for using our services.\nWe are committed to bring greatest\nexperience to users !",
         CreditInvite = 'JOIN OUR <font color="#f8042e">COMMUNITY</font> !',
         CreditSub    = '<font color="#f8042e">GITHUB</font> polarzhub/polarhub',
         InviteText   = "https://github.com/polarzhub/polarhub",
@@ -286,6 +307,7 @@ local Tokens = {
         IconMisc      = "http://www.roblox.com/asset/?id=6022668909",
         IconSetting   = "http://www.roblox.com/asset/?id=6031280882",
     },
+    -- 100% SourceSansPro across MAIN_UI (exact Gen4 distribution: 99.9% SourceSansPro + Bangers on Deep Search)
     Fonts = {
         Regular        = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal),
         SemiBold       = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal),
@@ -293,28 +315,66 @@ local Tokens = {
         Bold           = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal),
         BoldItalic     = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Bold, Enum.FontStyle.Italic),
         Heavy          = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Heavy, Enum.FontStyle.Normal),
+        HeavyItalic    = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Heavy, Enum.FontStyle.Italic),
         Bangers        = Font.new("rbxasset://fonts/families/Bangers.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal),
-        GothamRegular  = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal),
-        GothamMedium   = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Medium, Enum.FontStyle.Normal),
-        GothamBold     = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal),
-        GothamHeavy    = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Heavy, Enum.FontStyle.Normal),
+        DockRegular    = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal),
+        DockBold       = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal),
     },
 }
 
 local CategoryMeta = {
-    ["Home"]        = { Display = "MAIN FARM",  Desc = "Auto farm levels, skills, bosses & mastery",   Icon = Tokens.Assets.IconFarm,     Order = 10 },
-    ["Info"]        = { Display = "INFO",       Desc = "Version, active monitor & global modules",     Icon = Tokens.Assets.IconConfig,   Order = 15 },
-    ["Stats"]       = { Display = "STATS & ESP",Desc = "ESP Global 2D & auto stat distribution",       Icon = Tokens.Assets.IconMisc,     Order = 20 },
-    ["Status"]      = { Display = "STATUS",     Desc = "Live world bosses & event radar",              Icon = Tokens.Assets.IconSea3,     Order = 30 },
-    ["Sea Event"]   = { Display = "SEA EVENT",  Desc = "Boats, crew, Sea Beasts, Leviathan & Map 3D",  Icon = Tokens.Assets.IconSeaEvent, Order = 35 },
-    ["Events"]      = { Display = "EVENTS",     Desc = "Navidad 2026, regalos, chimeneas & Krampus",   Icon = Tokens.Assets.IconEvent,    Order = 37 },
-    ["Tree Farm"]   = { Display = "TREE FARM",  Desc = "Auto Planks & Skull Guitar tree farming",      Icon = Tokens.Assets.IconSea2,     Order = 39 },
-    ["Shop"]        = { Display = "SHOP",       Desc = "Abilities, fighting styles, swords & guns",    Icon = Tokens.Assets.IconConfig,   Order = 40 },
-    ["Quest Farm"]  = { Display = "QUEST FARM", Desc = "Horned Man, Citizen & special sea quests",     Icon = Tokens.Assets.IconRace,     Order = 50 },
-    ["Teleport"]    = { Display = "TELEPORT",   Desc = "Smart portals, submarine & island travel",     Icon = Tokens.Assets.IconSea1,     Order = 60 },
-    ["Combat PvP"]  = { Display = "COMBAT PVP", Desc = "PvP tools and combat utilities",               Icon = Tokens.Assets.IconPlayers,  Order = 70 },
-    ["Server Hop"]  = { Display = "SERVER HOP", Desc = "Server finder & hop utilities",                Icon = Tokens.Assets.IconSea2,     Order = 80 },
-    ["Misc"]        = { Display = "MISC",       Desc = "Speed, infinite jump, NoClip & utilities",     Icon = Tokens.Assets.IconSetting,  Order = 90 },
+    ["Home"]        = { Display = "NORMAL FARM", Desc = "Auto farm levels, bosses, items ...", Icon = Tokens.Assets.IconFarm,     Order = 10 },
+    ["Info"]        = { Display = "INFO",        Desc = "Version, monitor & modules",          Icon = Tokens.Assets.IconConfig,   Order = 15 },
+    ["Stats"]       = { Display = "STATS & ESP", Desc = "ESP Global & stat points",            Icon = Tokens.Assets.IconMisc,     Order = 20 },
+    ["Status"]      = { Display = "STATUS",      Desc = "Boss status & world radar",           Icon = Tokens.Assets.IconSea3,     Order = 30 },
+    ["Sea Event"]   = { Display = "SEA EVENT",   Desc = "Boats, crew, Sea Beasts & Map 3D",    Icon = Tokens.Assets.IconSeaEvent, Order = 35 },
+    ["Events"]      = { Display = "EVENTS",      Desc = "Christmas 2026, gifts & Krampus",     Icon = Tokens.Assets.IconEvent,    Order = 37 },
+    ["Tree Farm"]   = { Display = "TREE FARM",   Desc = "Auto planks & Skull Guitar",          Icon = Tokens.Assets.IconSea2,     Order = 39 },
+    ["Shop"]        = { Display = "SHOP",        Desc = "Haki, styles, swords & guns",         Icon = Tokens.Assets.IconConfig,   Order = 40 },
+    ["Quest Farm"]  = { Display = "QUEST FARM",  Desc = "Horned Man, Citizen & quests",        Icon = Tokens.Assets.IconRace,     Order = 50 },
+    ["Teleport"]    = { Display = "TELEPORT",    Desc = "Portals, submarine & islands",        Icon = Tokens.Assets.IconSea1,     Order = 60 },
+    ["Combat PvP"]  = { Display = "PLAYERS",     Desc = "PvP tools & utilities",               Icon = Tokens.Assets.IconPlayers,  Order = 70 },
+    ["Server Hop"]  = { Display = "SERVER HOP",  Desc = "Server finder & hop tools",           Icon = Tokens.Assets.IconSea2,     Order = 80 },
+    ["Misc"]        = { Display = "MISC",        Desc = "Speed, NoClip & movement",            Icon = Tokens.Assets.IconSetting,  Order = 90 },
+}
+
+-- Short punchy titles + concise descriptions + icons for MINI_PAGES section cards
+local SectionMeta = {
+    ["Main Farm"]                        = { Title = "MAIN FARM",      Desc = "Level, nearest & bones farm",     Icon = Tokens.Assets.IconFarm,     Sync = true },
+    ["Skills Settings"]                  = { Title = "SKILLS",         Desc = "Auto skill delays & keys",        Icon = Tokens.Assets.IconConfig },
+    ["Boss Hunter"]                      = { Title = "BOSS HUNTER",    Desc = "Target bosses & live timers",     Icon = Tokens.Assets.IconSea3,     Sync = true },
+    ["Tyrant & Special Farm"]            = { Title = "SPECIAL FARM",   Desc = "Tyrant, Dough King & Katakuri",   Icon = Tokens.Assets.IconEvent,    Sync = true },
+    ["Distribute Stats"]                 = { Title = "AUTO STATS",     Desc = "Auto assign stat points",         Icon = Tokens.Assets.IconConfig },
+    ["ESP Global - Radar y Principales"] = { Title = "ESP RADAR",      Desc = "Players, bosses & boats",         Icon = Tokens.Assets.IconMisc,     Sync = true },
+    ["ESP Global - Mundo, Mobs y Frutas"]= { Title = "ESP WORLD",      Desc = "Mobs, NPCs, fruits & chests",     Icon = Tokens.Assets.IconSea1,     Sync = true },
+    ["ESP Global - Visual y Filtros"]    = { Title = "ESP VISUALS",    Desc = "2D boxes, HUD & distances",       Icon = Tokens.Assets.IconSetting },
+    ["Radar e Intel"]                    = { Title = "SEA RADAR",      Desc = "Danger zone, fog & alerts",       Icon = Tokens.Assets.IconSea3,     Sync = true },
+    ["Barco y Piloto"]                   = { Title = "AUTO SAIL",      Desc = "Boat driving, boost & Map 3D",    Icon = Tokens.Assets.IconSeaEvent, Sync = true },
+    ["Tripulacion y Barcos"]             = { Title = "CREW & BOATS",   Desc = "Allies, boat picker & deck",      Icon = Tokens.Assets.IconPlayers },
+    ["Combate Marino"]                   = { Title = "SEA COMBAT",     Desc = "Terrorshark, SB & ships",         Icon = Tokens.Assets.IconFarm,     Sync = true },
+    ["Islas"]                            = { Title = "SEA ISLANDS",    Desc = "Mirage, Kitsune & Prehistoric",   Icon = Tokens.Assets.IconSea2 },
+    ["Leviathan"]                        = { Title = "LEVIATHAN",      Desc = "Spy, Frozen Dimension & hunt",    Icon = Tokens.Assets.IconRace },
+    ["Shipwright y Chef"]                = { Title = "SHIPWRIGHT",     Desc = "Auto repair & chef platters",     Icon = Tokens.Assets.IconConfig },
+    ["Pesca y Ajustes"]                  = { Title = "FISHING",        Desc = "Auto fish & sell catches",        Icon = Tokens.Assets.IconMisc },
+    ["Navidad 2026 - Radar"]             = { Title = "EVENT RADAR",    Desc = "Timers, candies & status",        Icon = Tokens.Assets.IconEvent },
+    ["Teleports Oficiales (Navidad)"]    = { Title = "SANTA TELEPORT", Desc = "Sleigh TP & event spots",         Icon = Tokens.Assets.IconSea1 },
+    ["Auto Farm Navidad 2026"]           = { Title = "CHRISTMAS FARM", Desc = "Gift boxes, chimneys & mobs",     Icon = Tokens.Assets.IconFarm,     Sync = true },
+    ["Regalo Gigante & Krampus Boss"]    = { Title = "KRAMPUS BOSS",   Desc = "Giant present & Krampus raid",    Icon = Tokens.Assets.IconSea3,     Sync = true },
+    ["Tienda Candy (Navidad)"]           = { Title = "CANDY SHOP",     Desc = "Buy Christmas event items",       Icon = Tokens.Assets.IconConfig },
+    ["Festive Gacha (Winter 2026)"]      = { Title = "FESTIVE GACHA",  Desc = "Auto roll winter gacha",          Icon = Tokens.Assets.IconEvent },
+    ["ESP Mapa Completo (Navidad)"]      = { Title = "CHRISTMAS ESP",  Desc = "Boxes, chimneys & drops",         Icon = Tokens.Assets.IconMisc,     Sync = true },
+    ["Version y Sistema"]                = { Title = "VERSION",        Desc = "Build, modules & updates",        Icon = Tokens.Assets.IconConfig },
+    ["Monitor en Vivo"]                  = { Title = "LIVE MONITOR",   Desc = "Active features & telemetry",     Icon = Tokens.Assets.IconMisc },
+    ["Boss Status"]                      = { Title = "BOSS STATUS",    Desc = "Live world boss respawn radar",   Icon = Tokens.Assets.IconSea3 },
+    ["Event Radar"]                      = { Title = "EVENT RADAR",    Desc = "Mirage, Moon & special spawns",   Icon = Tokens.Assets.IconEvent },
+    ["Misiones Sea 3"]                   = { Title = "SEA 3 QUESTS",   Desc = "Horned Man & Citizen quests",     Icon = Tokens.Assets.IconRace,     Sync = true },
+    ["Special Events"]                   = { Title = "SPECIAL EVENTS", Desc = "Elite, Indra & Cake Prince",      Icon = Tokens.Assets.IconEvent,    Sync = true },
+    ["Tree Farm"]                        = { Title = "TREE FARM",      Desc = "Auto farm wood & planks",         Icon = Tokens.Assets.IconSea2,     Sync = true },
+    ["Armas y Ajustes"]                  = { Title = "TREE CONFIG",    Desc = "Skull Guitar & fallback gear",    Icon = Tokens.Assets.IconConfig },
+    ["Abilities"]                        = { Title = "ABILITIES",      Desc = "Geppo, Buso, Soru & Ken",         Icon = Tokens.Assets.IconRace },
+    ["Fighting Styles"]                  = { Title = "STYLES",         Desc = "Melee fighting styles",           Icon = Tokens.Assets.IconFarm },
+    ["Swords"]                           = { Title = "SWORDS",         Desc = "Buy swords from dealers",         Icon = Tokens.Assets.IconPlayers },
+    ["Guns"]                             = { Title = "GUNS",           Desc = "Buy guns from dealers",           Icon = Tokens.Assets.IconSetting },
 }
 
 PolarUI.Tokens = Tokens
@@ -354,10 +414,7 @@ local function addGradientFrame(parent, cornerRadius, fillSeq, strokeSeq, stroke
     }, parent)
     make("UICorner", { CornerRadius = cornerRadius or UDim.new(0, 10) }, g)
     if fillSeq then
-        make("UIGradient", {
-            Color = fillSeq,
-            Rotation = fillRot or -90,
-        }, g)
+        make("UIGradient", { Color = fillSeq, Rotation = fillRot or -90 }, g)
     end
     if strokeSeq then
         local st = make("UIStroke", {
@@ -367,10 +424,7 @@ local function addGradientFrame(parent, cornerRadius, fillSeq, strokeSeq, stroke
             ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual,
             LineJoinMode = Enum.LineJoinMode.Round,
         }, g)
-        make("UIGradient", {
-            Color = strokeSeq,
-            Rotation = strokeRot or -85,
-        }, st)
+        make("UIGradient", { Color = strokeSeq, Rotation = strokeRot or -85 }, st)
     end
     return g
 end
@@ -437,7 +491,7 @@ local function makeDraggable(guiObj, connections, handleObj)
     end))
 end
 
-local function buildPolarWordmark(parent, pos, size, zIndex, showBar, anchorPoint)
+local function buildPolarWordmark(parent, pos, size, zIndex, anchorPoint)
     local holder = make("Frame", {
         Name = "POLAR_WORDMARK",
         AnchorPoint = anchorPoint or Vector2.new(0.5, 0.5),
@@ -455,7 +509,7 @@ local function buildPolarWordmark(parent, pos, size, zIndex, showBar, anchorPoin
         Size = UDim2.new(0.60, 0, 0.88, 0),
         BackgroundTransparency = 1,
         Text = Tokens.Brand.WordLeft,
-        FontFace = Tokens.Fonts.BoldItalic,
+        FontFace = Tokens.Fonts.HeavyItalic,
         TextColor3 = Color3.fromRGB(0, 0, 0),
         TextTransparency = 0.45,
         TextScaled = true,
@@ -471,19 +525,14 @@ local function buildPolarWordmark(parent, pos, size, zIndex, showBar, anchorPoin
         Size = UDim2.new(0.60, 0, 0.88, 0),
         BackgroundTransparency = 1,
         Text = Tokens.Brand.WordLeft,
-        FontFace = Tokens.Fonts.BoldItalic,
+        FontFace = Tokens.Fonts.HeavyItalic,
         TextColor3 = Tokens.Palette.TextWhite,
         TextScaled = true,
         TextXAlignment = Enum.TextXAlignment.Right,
         ZIndex = 2,
     }, holder)
     addTextLimit(leftMain, 10, 56)
-    make("UIStroke", {
-        Color = Color3.fromRGB(255, 255, 255),
-        Thickness = 0.8,
-        Transparency = 0.55,
-        ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual,
-    }, leftMain)
+    make("UIStroke", { Color = Color3.fromRGB(255, 255, 255), Thickness = 0.8, Transparency = 0.55 }, leftMain)
 
     local rightMain = make("TextLabel", {
         Name = "RightMain",
@@ -492,32 +541,15 @@ local function buildPolarWordmark(parent, pos, size, zIndex, showBar, anchorPoin
         Size = UDim2.new(0.39, 0, 0.88, 0),
         BackgroundTransparency = 1,
         Text = Tokens.Brand.WordRight,
-        FontFace = Tokens.Fonts.BoldItalic,
+        FontFace = Tokens.Fonts.HeavyItalic,
         TextColor3 = Color3.fromRGB(36, 8, 14),
         TextScaled = true,
         TextXAlignment = Enum.TextXAlignment.Left,
         ZIndex = 2,
     }, holder)
     addTextLimit(rightMain, 10, 56)
-    make("UIStroke", {
-        Color = Tokens.Palette.AccentBright,
-        Thickness = 2.2,
-        Transparency = 0.05,
-        ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual,
-    }, rightMain)
+    make("UIStroke", { Color = Tokens.Palette.AccentBright, Thickness = 2.2, Transparency = 0.05 }, rightMain)
 
-    if showBar then
-        local bar = make("Frame", {
-            Name = "AccentBar",
-            AnchorPoint = Vector2.new(0.5, 1),
-            Position = UDim2.new(0.5, 0, 1, 0),
-            Size = UDim2.new(0.86, 0, 0, 2.5),
-            BackgroundColor3 = Tokens.Palette.AccentBright,
-            BorderSizePixel = 0,
-            ZIndex = 2,
-        }, holder)
-        make("UICorner", { CornerRadius = UDim.new(1, 0) }, bar)
-    end
     return holder
 end
 
@@ -539,7 +571,7 @@ local function buildSearchBox(parent, pos, size, onTextChanged, onDeepSearch, co
         Name = "Textbox",
         AnchorPoint = Vector2.new(0, 0.5),
         Position = UDim2.new(0, 0, 0.5, 0),
-        Size = onDeepSearch and UDim2.new(0.72, 0, 0.58, 0) or UDim2.new(1, 0, 0.78, 0),
+        Size = onDeepSearch and UDim2.new(0.72, 0, 0.58, 0) or UDim2.new(1, 0, 0.80, 0),
         BackgroundTransparency = 1,
         Text = "",
         PlaceholderText = "SEARCH ...",
@@ -551,7 +583,7 @@ local function buildSearchBox(parent, pos, size, onTextChanged, onDeepSearch, co
         ClearTextOnFocus = false,
         ZIndex = 2,
     }, boxFrame)
-    addTextLimit(tb, 9, onDeepSearch and 24 or 14)
+    addTextLimit(tb, 9, onDeepSearch and 24 or 16)
 
     if onTextChanged then
         tb:GetPropertyChangedSignal("Text"):Connect(function()
@@ -650,7 +682,7 @@ local function buildReturnButton(parent, onClick)
 end
 
 -- ==============================================================================
--- 4. LIVE POLAR HUB ENGINE BRIDGES (STOP TWEEN, TELEMETRY, MOON, FRUITS)
+-- 4. LIVE POLAR HUB ENGINE BRIDGES
 -- ==============================================================================
 local function getPolarGlobal()
     return (getgenv and getgenv().Polar) or _G.Polar or {}
@@ -682,9 +714,7 @@ local function executeRealStopTween()
             hrp.AssemblyLinearVelocity = Vector3.zero
         end
         local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if hum and hum.PlatformStand then
-            hum.PlatformStand = false
-        end
+        if hum and hum.PlatformStand then hum.PlatformStand = false end
     end)
 end
 
@@ -739,7 +769,7 @@ local function formatShortNum(n)
 end
 
 -- ==============================================================================
--- 5. COMPATIBILITY STUBS & NOTIFICATION DISPATCHER
+-- 5. COMPATIBILITY METHODS & NOTIFICATION DISPATCHER
 -- ==============================================================================
 local _activeWindow = nil
 
@@ -754,7 +784,6 @@ function PolarUI:SetScale(scaleVal)
     if not win or not win.UIScale then return end
     local num = tonumber(scaleVal)
     if not num then return end
-    -- Legacy calls pass ~650 (reference width); map cleanly near 1.0
     if num > 10 then
         win.UIScale.Scale = math.clamp(num / 650, 0.75, 1.35)
     else
@@ -808,7 +837,7 @@ function PolarUI:MakeWindow(config)
     local logoAsset = resolvePolarLogo(Tokens.Brand.LogoFile)
     local connections = {}
     local searchRegistry = {}
-    local favoriteTabs = {}
+    local favoriteEntries = {}
     local alive = true
 
     local function isAlive()
@@ -864,10 +893,7 @@ function PolarUI:MakeWindow(config)
     }, mainUI)
     make("UIGradient", {
         Color = Tokens.Gradients.MainBackdrop,
-        Transparency = NumberSequence.new({
-            NumberSequenceKeypoint.new(0, 0.9),
-            NumberSequenceKeypoint.new(1, 0.9),
-        }),
+        Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.9), NumberSequenceKeypoint.new(1, 0.9) }),
         Rotation = -90,
     }, bgGrad)
     make("ImageLabel", {
@@ -911,7 +937,7 @@ function PolarUI:MakeWindow(config)
         TileSize = UDim2.new(0, 250, 0, 250),
         ZIndex = 0,
     }, topBar)
-    buildPolarWordmark(topBar, UDim2.new(0.055, 0, 0.52, 0), UDim2.new(0.185, 0, 0.58, 0), 2, false, Vector2.new(0, 0.5))
+    buildPolarWordmark(topBar, UDim2.new(0.055, 0, 0.52, 0), UDim2.new(0.185, 0, 0.58, 0), 2, Vector2.new(0, 0.5))
 
     local deco = make("TextLabel", {
         Name = "DECORATION",
@@ -992,10 +1018,7 @@ function PolarUI:MakeWindow(config)
                 TextTransparency = (showTab == "Credits") and 0 or 0.5,
             }):Play()
         end
-        if instant then
-            apply()
-            return
-        end
+        if instant then apply(); return end
         TweenService:Create(transition, TweenInfo.new(0.08), { BackgroundTransparency = 0.25 }):Play()
         task.delay(0.07, function()
             apply()
@@ -1074,12 +1097,12 @@ function PolarUI:MakeWindow(config)
         sb.MouseButton1Click:Connect(function()
             if type(setclipboard) == "function" then
                 pcall(setclipboard, Tokens.Brand.InviteText)
-                PolarUI:Notify({ Title = "Polar Hub", Content = "Repo link copiado al portapapeles.", Duration = 2.5 })
+                PolarUI:Notify({ Title = "Polar Hub", Content = "Repo link copied.", Duration = 2.5 })
             end
         end)
     end
 
-    -- Borderless Floating Hero Artwork
+    -- Borderless Floating Hero Artwork (100% SourceSansPro)
     local banner = make("Frame", {
         Name = "POLAR_BANNER",
         Position = UDim2.new(0.4676, 0, 0.155, 0),
@@ -1109,13 +1132,13 @@ function PolarUI:MakeWindow(config)
         Position = UDim2.new(0.70, 0, 0.11, 0),
         Size = UDim2.new(0.54, 0, 0.13, 0),
         BackgroundTransparency = 1,
-        Text = "#1 BLOX FRUITS HUB",
-        FontFace = Tokens.Fonts.BoldItalic,
+        Text = "#1 FREE HUB",
+        FontFace = Tokens.Fonts.HeavyItalic,
         TextColor3 = Tokens.Palette.AccentBright,
         TextScaled = true,
         ZIndex = 3,
     }, banner)
-    addTextLimit(bTopTag, 9, 18)
+    addTextLimit(bTopTag, 9, 20)
     make("UIStroke", { Color = Color3.fromRGB(255, 255, 255), Thickness = 0.8, Transparency = 0.72 }, bTopTag)
 
     local bYear = make("TextLabel", {
@@ -1126,12 +1149,12 @@ function PolarUI:MakeWindow(config)
         BackgroundTransparency = 1,
         Rotation = -90,
         Text = "2026",
-        FontFace = Tokens.Fonts.GothamHeavy,
+        FontFace = Tokens.Fonts.Heavy,
         TextColor3 = Color3.fromRGB(26, 16, 18),
         TextScaled = true,
         ZIndex = 3,
     }, banner)
-    addTextLimit(bYear, 9, 18)
+    addTextLimit(bYear, 9, 20)
     make("UIStroke", { Color = Tokens.Palette.TextWhite, Thickness = 1.6, Transparency = 0.08 }, bYear)
 
     local heroPolarShadow = make("TextLabel", {
@@ -1141,7 +1164,7 @@ function PolarUI:MakeWindow(config)
         Size = UDim2.new(0.53, 0, 0.34, 0),
         BackgroundTransparency = 1,
         Text = "POLAR",
-        FontFace = Tokens.Fonts.BoldItalic,
+        FontFace = Tokens.Fonts.HeavyItalic,
         TextColor3 = Color3.fromRGB(0, 0, 0),
         TextTransparency = 0.4,
         TextScaled = true,
@@ -1157,7 +1180,7 @@ function PolarUI:MakeWindow(config)
         Size = UDim2.new(0.53, 0, 0.34, 0),
         BackgroundTransparency = 1,
         Text = "POLAR",
-        FontFace = Tokens.Fonts.BoldItalic,
+        FontFace = Tokens.Fonts.HeavyItalic,
         TextColor3 = Tokens.Palette.TextWhite,
         TextScaled = true,
         TextXAlignment = Enum.TextXAlignment.Left,
@@ -1172,7 +1195,7 @@ function PolarUI:MakeWindow(config)
         Size = UDim2.new(0.36, 0, 0.34, 0),
         BackgroundTransparency = 1,
         Text = "HUB",
-        FontFace = Tokens.Fonts.BoldItalic,
+        FontFace = Tokens.Fonts.HeavyItalic,
         TextColor3 = Color3.fromRGB(36, 6, 12),
         TextScaled = true,
         TextXAlignment = Enum.TextXAlignment.Left,
@@ -1224,13 +1247,13 @@ function PolarUI:MakeWindow(config)
         Position = UDim2.new(0.74, 0, 0.56, 0),
         Size = UDim2.new(0.48, 0, 0.14, 0),
         BackgroundTransparency = 1,
-        Text = "UI ENGINE",
-        FontFace = Tokens.Fonts.GothamBold,
+        Text = "UPDATE",
+        FontFace = Tokens.Fonts.Heavy,
         TextColor3 = Tokens.Palette.TextWhite,
         TextScaled = true,
         ZIndex = 3,
     }, banner)
-    addTextLimit(bUpdate, 10, 24)
+    addTextLimit(bUpdate, 10, 26)
 
     local bVer = make("TextLabel", {
         Name = "VersionWord",
@@ -1239,28 +1262,28 @@ function PolarUI:MakeWindow(config)
         Size = UDim2.new(0.50, 0, 0.26, 0),
         BackgroundTransparency = 1,
         Text = "V4.0",
-        FontFace = Tokens.Fonts.BoldItalic,
+        FontFace = Tokens.Fonts.HeavyItalic,
         TextColor3 = Color3.fromRGB(40, 8, 14),
         TextScaled = true,
         ZIndex = 3,
     }, banner)
-    addTextLimit(bVer, 14, 52)
+    addTextLimit(bVer, 14, 54)
     make("UIStroke", { Color = Tokens.Palette.AccentBright, Thickness = 2.6, Transparency = 0.04 }, bVer)
 
-    local verTagInit = (getgenv and getgenv().PolarVersion and getgenv().PolarVersion.Tag) or "v1.5.4"
+    local verTagInit = (getgenv and getgenv().PolarVersion and getgenv().PolarVersion.Tag) or "v1.5.5"
     local bFast = make("TextLabel", {
         Name = "SpeedTag",
         AnchorPoint = Vector2.new(0.5, 0.5),
         Position = UDim2.new(0.74, 0, 0.92, 0),
         Size = UDim2.new(0.48, 0, 0.13, 0),
         BackgroundTransparency = 1,
-        Text = string.upper(tostring(verTagInit)) .. " • U31",
-        FontFace = Tokens.Fonts.BoldItalic,
+        Text = "X10 FASTER",
+        FontFace = Tokens.Fonts.HeavyItalic,
         TextColor3 = Tokens.Palette.TextWhite,
         TextScaled = true,
         ZIndex = 3,
     }, banner)
-    addTextLimit(bFast, 9, 20)
+    addTextLimit(bFast, 9, 22)
 
     -- HOME_PAGER (Shortcuts + Dynamic Favorites)
     local functionsArea = make("Frame", {
@@ -1289,7 +1312,7 @@ function PolarUI:MakeWindow(config)
         Name = "FavEmpty",
         Size = UDim2.new(0.8, 0, 0.22, 0),
         BackgroundTransparency = 1,
-        Text = "Sin favoritos aun — toca ★ en cualquier pagina de Pages.",
+        Text = "No favorites yet - tap ★ on any sub-page.",
         FontFace = Tokens.Fonts.Regular,
         TextColor3 = Tokens.Palette.TextWhite,
         TextTransparency = 0.4,
@@ -1322,9 +1345,10 @@ function PolarUI:MakeWindow(config)
     dot2.MouseButton1Click:Connect(function() setHomePage(2) end)
 
     -- --------------------------------------------------------------------------
-    -- C. PAGES_TAB (MAIN_PAGES -> CONFIG_PAGES + GLOBAL DEEP_SEARCH)
+    -- C. TRUE 3-LEVEL PAGES_TAB (MAIN_PAGES -> MINI_PAGES -> CONFIG_PAGES)
     -- --------------------------------------------------------------------------
     local mainPagesView = make("Frame", { Name = "MAIN_PAGES", Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Visible = true }, pagesTab)
+    local miniHost = make("Frame", { Name = "MINI_PAGES", Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Visible = false }, pagesTab)
     local configHost = make("Frame", { Name = "CONFIG_PAGES", Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Visible = false }, pagesTab)
 
     -- Global Deep Search Overlay
@@ -1334,7 +1358,7 @@ function PolarUI:MakeWindow(config)
         Position = UDim2.new(0.5, 0, 0.34, 0),
         Size = UDim2.new(0.89, 0, 0.60, 0),
         BackgroundColor3 = Tokens.Palette.BgCard,
-        BackgroundTransparency = 0.10,
+        BackgroundTransparency = 0.08,
         ClipsDescendants = true,
         Visible = false,
         ZIndex = 20,
@@ -1349,15 +1373,15 @@ function PolarUI:MakeWindow(config)
         BackgroundColor3 = Tokens.Palette.BgDark,
         BackgroundTransparency = 0.2,
         Text = "",
-        PlaceholderText = "Filtrar todos los controles de Polar Hub ...",
+        PlaceholderText = "Filter results...",
         PlaceholderColor3 = Tokens.Palette.Placeholder,
         FontFace = Tokens.Fonts.SemiBoldItalic,
         TextColor3 = Tokens.Palette.TextWhite,
-        TextSize = 13,
+        TextSize = 15,
         ClearTextOnFocus = false,
         ZIndex = 23,
     }, deepSearch)
-    make("UICorner", { CornerRadius = UDim.new(0, 5) }, dsFilter)
+    make("UICorner", { CornerRadius = UDim.new(0, 4) }, dsFilter)
 
     local dsClose = make("TextButton", {
         Name = "CloseBtn",
@@ -1369,10 +1393,10 @@ function PolarUI:MakeWindow(config)
         Text = "X",
         FontFace = Tokens.Fonts.Bold,
         TextColor3 = Tokens.Palette.TextWhite,
-        TextSize = 13,
+        TextSize = 14,
         ZIndex = 23,
     }, deepSearch)
-    make("UICorner", { CornerRadius = UDim.new(0, 5) }, dsClose)
+    make("UICorner", { CornerRadius = UDim.new(0, 4) }, dsClose)
     dsClose.MouseButton1Click:Connect(function() deepSearch.Visible = false end)
 
     local dsScroll = make("ScrollingFrame", {
@@ -1399,19 +1423,19 @@ function PolarUI:MakeWindow(config)
         local matches = 0
         for _, entry in ipairs(searchRegistry) do
             if entry.Instance and entry.Instance.Parent then
-                local hay = string.lower((entry.Name or "") .. " " .. (entry.TabTitle or "") .. " " .. (entry.SectionTitle or ""))
+                local hay = string.lower((entry.RawName or entry.Name or "") .. " " .. (entry.Name or "") .. " " .. (entry.TabTitle or "") .. " " .. (entry.SectionTitle or ""))
                 if q == "" or string.find(hay, q, 1, true) then
                     matches += 1
                     if matches <= 80 then
                         local rb = make("TextButton", {
-                            Size = UDim2.new(1, -6, 0, 28),
+                            Size = UDim2.new(1, -6, 0, 30),
                             BackgroundColor3 = Color3.fromRGB(28, 16, 20),
                             BackgroundTransparency = 0.2,
                             AutoButtonColor = false,
-                            Text = string.format("  [%s / %s]  %s", tostring(entry.TabTitle or "Page"), tostring(entry.Type or "Ctrl"), tostring(entry.Name or "")),
+                            Text = string.format("  [%s]  %s", tostring(entry.SectionTitle or entry.TabTitle or "Page"), tostring(entry.Name or "")),
                             FontFace = Tokens.Fonts.SemiBold,
                             TextColor3 = Tokens.Palette.TextWhite,
-                            TextSize = 12,
+                            TextSize = 15,
                             TextXAlignment = Enum.TextXAlignment.Left,
                             TextTruncate = Enum.TextTruncate.AtEnd,
                             LayoutOrder = matches,
@@ -1432,18 +1456,6 @@ function PolarUI:MakeWindow(config)
                     end
                 end
             end
-        end
-        if matches == 0 then
-            local empty = make("TextButton", {
-                Size = UDim2.new(1, -6, 0, 30),
-                BackgroundTransparency = 1,
-                Text = "Sin resultados para: " .. tostring(query or ""),
-                FontFace = Tokens.Fonts.SemiBoldItalic,
-                TextColor3 = Tokens.Palette.TextMuted,
-                TextSize = 12,
-                ZIndex = 23,
-            }, dsScroll)
-            empty.AutoButtonColor = false
         end
     end
     dsFilter:GetPropertyChangedSignal("Text"):Connect(function()
@@ -1471,7 +1483,7 @@ function PolarUI:MakeWindow(config)
                 Name = "SplitScreen",
                 AnchorPoint = Vector2.new(0.5, 0.5),
                 Position = UDim2.new(0.5, 0, 0.5, 0),
-                Size = UDim2.new(0.004, 0, 0.9, 0),
+                Size = UDim2.new(0.005, 0, 0.9, 0),
                 BackgroundColor3 = Color3.fromRGB(255, 255, 255),
                 BorderSizePixel = 0,
                 ZIndex = 2,
@@ -1481,13 +1493,11 @@ function PolarUI:MakeWindow(config)
 
         local sc = make("ScrollingFrame", {
             Name = "ScrollingFrame",
-            Position = UDim2.new(0.022, 0, 0.045, 0),
-            Size = UDim2.new(0.958, 0, 0.94, 0),
+            Position = UDim2.new(0.02167, 0, 0.05373, 0),
+            Size = UDim2.new(0.96532, 0, 0.94627, 0),
             BackgroundTransparency = 1,
             BorderSizePixel = 0,
-            ScrollBarThickness = 2,
-            ScrollBarImageColor3 = Tokens.Palette.AccentDark,
-            ScrollBarImageTransparency = 0.35,
+            ScrollBarThickness = 0,
             AutomaticCanvasSize = Enum.AutomaticSize.Y,
             CanvasSize = UDim2.new(0, 0, 0, 0),
             ZIndex = 4,
@@ -1495,7 +1505,7 @@ function PolarUI:MakeWindow(config)
         return sec, sc
     end
 
-    -- MAIN_PAGES search + grid
+    -- LEVEL 1: MAIN_PAGES search + 2-column category grid
     local mainSearchTb, mainGridScroll
     _, mainSearchTb = buildSearchBox(mainPagesView, UDim2.new(0.055, 0, 0.179, 0), UDim2.new(0.8901, 0, 0.1161, 0), function(txt)
         local q = string.lower(txt or "")
@@ -1522,30 +1532,47 @@ function PolarUI:MakeWindow(config)
         SortOrder = Enum.SortOrder.LayoutOrder,
     }, mainGridScroll)
 
-    -- Active Config Page header (SearchBox + Return button + Title Pill)
-    local activeConfigTab = nil
+    -- LEVEL 2: MINI_PAGES header (SearchBox + Return -> MAIN_PAGES)
+    local activeMiniTab = nil
+    local miniSearchTb
+    _, miniSearchTb = buildSearchBox(miniHost, UDim2.new(0.055, 0, 0.179, 0), UDim2.new(0.78668, 0, 0.1161, 0), function(txt)
+        if not activeMiniTab or not activeMiniTab.MiniScroll then return end
+        local q = string.lower(txt or "")
+        for _, ch in ipairs(activeMiniTab.MiniScroll:GetChildren()) do
+            if ch:IsA("TextButton") then
+                local ttl = ch:FindFirstChild("Title")
+                local dsc = ch:FindFirstChild("Desc")
+                ch.Visible = (q == "")
+                    or (ttl and string.find(string.lower(ttl.Text), q, 1, true) ~= nil)
+                    or (dsc and string.find(string.lower(dsc.Text), q, 1, true) ~= nil)
+            end
+        end
+    end, function()
+        dsFilter.Text = miniSearchTb.Text
+        runDeepSearch(miniSearchTb.Text)
+    end)
+    buildReturnButton(miniHost, function()
+        deepSearch.Visible = false
+        miniHost.Visible = false
+        configHost.Visible = false
+        mainPagesView.Visible = true
+        miniSearchTb.Text = ""
+    end)
+
+    -- LEVEL 3: CONFIG_PAGES header (SearchBox + Return -> MINI_PAGES or MAIN_PAGES)
+    local activeConfigSec = nil
     local cfgSearchTb
     _, cfgSearchTb = buildSearchBox(configHost, UDim2.new(0.055, 0, 0.179, 0), UDim2.new(0.78668, 0, 0.1161, 0), function(txt)
-        if not activeConfigTab then return end
+        if not activeConfigSec then return end
         local q = string.lower(txt or "")
-        for _, col in ipairs({ activeConfigTab.Col1, activeConfigTab.Col2 }) do
+        for _, col in ipairs({ activeConfigSec.Tab1, activeConfigSec.Tab2 }) do
             if col then
-                for _, secFrame in ipairs(col:GetChildren()) do
-                    if secFrame:IsA("Frame") then
-                        local inner = secFrame:FindFirstChild("InnerSection")
-                        if inner then
-                            local anyVisible = false
-                            for _, ctrl in ipairs(inner:GetChildren()) do
-                                if ctrl:IsA("GuiObject") and ctrl.Name ~= "Subheader" then
-                                    local tl = ctrl:FindFirstChild("Title", true)
-                                    local hit = (q == "") or string.find(string.lower(ctrl.Name), q, 1, true) ~= nil
-                                        or (tl and tl:IsA("TextLabel") and string.find(string.lower(tl.Text), q, 1, true) ~= nil)
-                                    ctrl.Visible = hit
-                                    if hit then anyVisible = true end
-                                end
-                            end
-                            secFrame.Visible = (q == "") or anyVisible
-                        end
+                for _, ctrl in ipairs(col:GetChildren()) do
+                    if ctrl:IsA("GuiObject") then
+                        local tl = ctrl:FindFirstChild("Title", true)
+                        local hit = (q == "") or string.find(string.lower(ctrl.Name), q, 1, true) ~= nil
+                            or (tl and tl:IsA("TextLabel") and string.find(string.lower(tl.Text), q, 1, true) ~= nil)
+                        ctrl.Visible = hit
                     end
                 end
             end
@@ -1554,12 +1581,17 @@ function PolarUI:MakeWindow(config)
         dsFilter.Text = cfgSearchTb.Text
         runDeepSearch(cfgSearchTb.Text)
     end)
-
     buildReturnButton(configHost, function()
         deepSearch.Visible = false
         configHost.Visible = false
-        mainPagesView.Visible = true
         cfgSearchTb.Text = ""
+        if activeConfigSec and activeConfigSec.ParentTab and activeConfigSec.ParentTab:_ActiveSectionCount() > 1 then
+            miniHost.Visible = true
+            mainPagesView.Visible = false
+        else
+            miniHost.Visible = false
+            mainPagesView.Visible = true
+        end
     end)
 
     -- --------------------------------------------------------------------------
@@ -1648,7 +1680,7 @@ function PolarUI:MakeWindow(config)
     copyBtn.MouseButton1Click:Connect(function()
         if type(setclipboard) == "function" then
             pcall(setclipboard, Tokens.Brand.InviteText)
-            PolarUI:Notify({ Title = "Polar Hub", Content = "Link de GitHub copiado.", Duration = 2.5 })
+            PolarUI:Notify({ Title = "Polar Hub", Content = "GitHub link copied.", Duration = 2.5 })
         end
     end)
 
@@ -1675,10 +1707,7 @@ function PolarUI:MakeWindow(config)
         AutomaticCanvasSize = Enum.AutomaticSize.Y,
     }, creditsTab)
     make("UIListLayout", { FillDirection = Enum.FillDirection.Vertical, HorizontalAlignment = Enum.HorizontalAlignment.Center, Padding = UDim.new(0, 4) }, contribScroll)
-    for _, line in ipairs({
-        "Polar - Lead Developer & Architecture",
-        "Polar Hub Engine • UI V4 • Blox Fruits Update 31",
-    }) do
+    for _, line in ipairs({ "Polar - Lead Developer", "Polar Hub Engine • UI V4 • Update 31" }) do
         make("TextLabel", {
             Size = UDim2.new(1, 0, 0, 22),
             BackgroundTransparency = 1,
@@ -1690,7 +1719,7 @@ function PolarUI:MakeWindow(config)
     end
 
     -- --------------------------------------------------------------------------
-    -- E. NOTIFICATION_ZONE (V4 TOAST SYSTEM)
+    -- E. NOTIFICATION_ZONE
     -- --------------------------------------------------------------------------
     local notifZone = make("Frame", {
         Name = "NOTIFICATION_ZONE",
@@ -1712,7 +1741,7 @@ function PolarUI:MakeWindow(config)
         if not mainScreen or not mainScreen.Parent then return nil end
         local hasBtns = (yesText ~= nil or noText ~= nil)
         local wrap = make("Frame", {
-            Size = UDim2.new(0, 250, 0, hasBtns and 96 or 72),
+            Size = UDim2.new(0, 248, 0, hasBtns and 96 or 72),
             BackgroundTransparency = 1,
         }, notifZone)
         local card = make("CanvasGroup", {
@@ -1758,21 +1787,21 @@ function PolarUI:MakeWindow(config)
 
         local textX = (logoAsset ~= "") and 52 or 12
         make("TextLabel", {
-            Position = UDim2.new(0, textX, 0, 8),
-            Size = UDim2.new(1, -(textX + 10), 0, 18),
+            Position = UDim2.new(0, textX, 0, 7),
+            Size = UDim2.new(1, -(textX + 10), 0, 20),
             BackgroundTransparency = 1,
             RichText = true,
             Text = tostring(titleText or "Polar Hub"),
             FontFace = Tokens.Fonts.Bold,
             TextColor3 = Tokens.Palette.TextWhite,
-            TextSize = 13,
+            TextSize = 15,
             TextTruncate = Enum.TextTruncate.AtEnd,
             TextXAlignment = Enum.TextXAlignment.Left,
             ZIndex = 2,
         }, card)
 
         make("TextLabel", {
-            Position = UDim2.new(0, textX, 0, 26),
+            Position = UDim2.new(0, textX, 0, 27),
             Size = UDim2.new(1, -(textX + 10), 0, hasBtns and 28 or 34),
             BackgroundTransparency = 1,
             RichText = true,
@@ -1780,7 +1809,7 @@ function PolarUI:MakeWindow(config)
             FontFace = Tokens.Fonts.SemiBold,
             TextColor3 = Tokens.Palette.TextLight,
             TextTransparency = 0.15,
-            TextSize = 11,
+            TextSize = 13,
             TextWrapped = true,
             TextTruncate = Enum.TextTruncate.AtEnd,
             TextXAlignment = Enum.TextXAlignment.Left,
@@ -1805,9 +1834,7 @@ function PolarUI:MakeWindow(config)
             closed = true
             local tw = TweenService:Create(card, TweenInfo.new(0.18), { GroupTransparency = 1 })
             tw:Play()
-            tw.Completed:Connect(function()
-                if wrap and wrap.Parent then wrap:Destroy() end
-            end)
+            tw.Completed:Connect(function() if wrap and wrap.Parent then wrap:Destroy() end end)
         end
 
         if yesText then
@@ -1820,14 +1847,11 @@ function PolarUI:MakeWindow(config)
                 Text = tostring(yesText),
                 FontFace = Tokens.Fonts.Bold,
                 TextColor3 = Tokens.Palette.TextWhite,
-                TextSize = 12,
+                TextSize = 13,
                 ZIndex = 3,
             }, card)
             make("UICorner", { CornerRadius = UDim.new(0, 6) }, yb)
-            yb.MouseButton1Click:Connect(function()
-                dismiss()
-                if onAccept then pcall(onAccept) end
-            end)
+            yb.MouseButton1Click:Connect(function() dismiss(); if onAccept then pcall(onAccept) end end)
         end
         if noText then
             local nb = make("TextButton", {
@@ -1839,15 +1863,12 @@ function PolarUI:MakeWindow(config)
                 Text = tostring(noText),
                 FontFace = Tokens.Fonts.SemiBold,
                 TextColor3 = Tokens.Palette.AccentBright,
-                TextSize = 12,
+                TextSize = 13,
                 ZIndex = 3,
             }, card)
             make("UICorner", { CornerRadius = UDim.new(0, 6) }, nb)
             make("UIStroke", { Color = Tokens.Palette.AccentStroke, Thickness = 1.5, Transparency = 0.25, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, nb)
-            nb.MouseButton1Click:Connect(function()
-                dismiss()
-                if onDecline then pcall(onDecline) end
-            end)
+            nb.MouseButton1Click:Connect(function() dismiss(); if onDecline then pcall(onDecline) end end)
         end
 
         TweenService:Create(card, TweenInfo.new(0.18), { GroupTransparency = 0 }):Play()
@@ -1858,7 +1879,7 @@ function PolarUI:MakeWindow(config)
     end
 
     -- --------------------------------------------------------------------------
-    -- F. FLOATING ORBS (TOGGLE_APPEARANCE + REAL STOP TWEEN)
+    -- F. FLOATING ORBS (TOGGLE_APPEARANCE + STOP TWEEN)
     -- --------------------------------------------------------------------------
     local function buildFloatingOrb(name, pos, textLabel, useLogo, onClick)
         local orb = make("CanvasGroup", {
@@ -1914,23 +1935,16 @@ function PolarUI:MakeWindow(config)
                 Size = UDim2.new(0.76, 0, 0.55, 0),
                 BackgroundTransparency = 1,
                 Text = textLabel or "POLAR",
-                FontFace = Tokens.Fonts.GothamHeavy,
+                FontFace = Tokens.Fonts.Heavy,
                 TextColor3 = Tokens.Palette.TextWhite,
                 TextScaled = true,
                 TextWrapped = true,
                 ZIndex = 3,
             }, orb)
-            addTextLimit(lbl, 8, 14)
+            addTextLimit(lbl, 9, 16)
         end
 
-        local clickBtn = make("TextButton", {
-            Size = UDim2.new(1, 0, 1, 0),
-            BackgroundTransparency = 1,
-            Text = "",
-            ZIndex = 4,
-        }, orb)
-
-        -- Drag-safe click detection (only fires click if mouse moved < 6px)
+        local clickBtn = make("TextButton", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Text = "", ZIndex = 4 }, orb)
         local downPos = nil
         table.insert(connections, clickBtn.InputBegan:Connect(function(input)
             if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -1941,9 +1955,7 @@ function PolarUI:MakeWindow(config)
         clickBtn.MouseButton1Click:Connect(function()
             if downPos then
                 local cur = UserInputService:GetMouseLocation()
-                if (Vector2.new(cur.X, cur.Y) - Vector2.new(downPos.X, downPos.Y)).Magnitude > 14 then
-                    return
-                end
+                if (Vector2.new(cur.X, cur.Y) - Vector2.new(downPos.X, downPos.Y)).Magnitude > 14 then return end
             end
             if onClick then pcall(onClick) end
         end)
@@ -1956,7 +1968,7 @@ function PolarUI:MakeWindow(config)
     end)
     local stopOrb, ringGrad2 = buildFloatingOrb("StopTweenButton", UDim2.new(0.13, 0, 0.25, 0), "STOP\nTWEEN", false, function()
         executeRealStopTween()
-        pushNotification("Stop Tween", "Tween / movimiento activo detenido.", nil, nil, 2.5)
+        pushNotification("Stop Tween", "Tween stopped.", nil, nil, 2.5)
     end)
 
     table.insert(connections, RunService.RenderStepped:Connect(function(dt)
@@ -1965,7 +1977,6 @@ function PolarUI:MakeWindow(config)
         ringGrad2.Rotation = -r
     end))
 
-    -- Hotkey RightControl toggles UI visibility cleanly
     table.insert(connections, UserInputService.InputBegan:Connect(function(input, gp)
         if gp then return end
         if input.KeyCode == Enum.KeyCode.RightControl then
@@ -1974,7 +1985,7 @@ function PolarUI:MakeWindow(config)
     end))
 
     -- --------------------------------------------------------------------------
-    -- G. POLAR_FARM_DETAILS MODAL (LIVE ACTIVE FEATURES + QUICK CONTROLS)
+    -- G. POLAR_FARM_DETAILS MODAL
     -- --------------------------------------------------------------------------
     local farmModal = make("CanvasGroup", {
         Name = "POLAR_FARM_DETAILS",
@@ -2000,7 +2011,7 @@ function PolarUI:MakeWindow(config)
         Text = 'POLAR <font color="#181818">FARM DETAILS</font>',
         FontFace = Tokens.Fonts.Bold,
         TextColor3 = Tokens.Palette.TextWhite,
-        TextSize = 16,
+        TextSize = 18,
         TextXAlignment = Enum.TextXAlignment.Left,
         ZIndex = 1007,
     }, fmTop)
@@ -2013,7 +2024,7 @@ function PolarUI:MakeWindow(config)
         Text = "X",
         FontFace = Tokens.Fonts.Bold,
         TextColor3 = Tokens.Palette.TextWhite,
-        TextSize = 14,
+        TextSize = 15,
         ZIndex = 1007,
     }, fmTop)
     make("UICorner", { CornerRadius = UDim.new(0, 4) }, fmClose)
@@ -2025,10 +2036,10 @@ function PolarUI:MakeWindow(config)
         Size = UDim2.new(1, -24, 0, 18),
         BackgroundTransparency = 1,
         RichText = true,
-        Text = '<font color="#39d353">RUNNING</font>  |  <font color="#e3b341">MODULES</font>  |  <font color="#f8042e">CONTROLS</font>   (estado en vivo)',
+        Text = '<font color="#39d353">RUNNING</font>  |  <font color="#e3b341">MODULES</font>  |  <font color="#f8042e">CONTROLS</font>',
         FontFace = Tokens.Fonts.SemiBold,
         TextColor3 = Color3.fromRGB(200, 200, 200),
-        TextSize = 12,
+        TextSize = 14,
         TextXAlignment = Enum.TextXAlignment.Left,
         ZIndex = 1006,
     }, farmModal)
@@ -2046,7 +2057,6 @@ function PolarUI:MakeWindow(config)
     }, farmModal)
     make("UIListLayout", { FillDirection = Enum.FillDirection.Vertical, Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, fmBody)
 
-    -- Action Footer inside Farm Details
     local fmFooter = make("Frame", {
         AnchorPoint = Vector2.new(0, 1),
         Position = UDim2.new(0, 10, 1, -8),
@@ -2064,33 +2074,25 @@ function PolarUI:MakeWindow(config)
             Text = text,
             FontFace = Tokens.Fonts.Bold,
             TextColor3 = Tokens.Palette.TextWhite,
-            TextSize = 12,
+            TextSize = 14,
             ZIndex = 1007,
         }, fmFooter)
         make("UICorner", { CornerRadius = UDim.new(0, 6) }, b)
         b.MouseButton1Click:Connect(function() pcall(onClick) end)
         return b
     end
-    makeModalBtn("Detener Todo (Emergency Stop)", 0, 0.52, Tokens.Palette.AccentBright, function()
+    makeModalBtn("Stop All", 0, 0.44, Tokens.Palette.AccentBright, function()
         local P = getPolarGlobal()
-        if P.Info and type(P.Info.StopAllActive) == "function" then
-            P.Info.StopAllActive()
-        else
-            executeRealStopTween()
-        end
-        pushNotification("Polar Hub", "Todas las funciones detenidas.", nil, nil, 3)
+        if P.Info and type(P.Info.StopAllActive) == "function" then P.Info.StopAllActive() else executeRealStopTween() end
+        pushNotification("Polar Hub", "All features stopped.", nil, nil, 2.5)
     end)
-    makeModalBtn("Purgar Fisica", 0.52, 0.24, Color3.fromRGB(48, 22, 28), function()
+    makeModalBtn("Purge Physics", 0.44, 0.28, Color3.fromRGB(48, 22, 28), function()
         local P = getPolarGlobal()
-        if P.Diagnostics and type(P.Diagnostics.PurgeLeaks) == "function" then
-            P.Diagnostics:PurgeLeaks()
-        else
-            executeRealStopTween()
-        end
+        if P.Diagnostics and type(P.Diagnostics.PurgeLeaks) == "function" then P.Diagnostics:PurgeLeaks() else executeRealStopTween() end
     end)
-    makeModalBtn("Stop Tween", 0.76, 0.24, Color3.fromRGB(48, 22, 28), function()
+    makeModalBtn("Stop Tween", 0.72, 0.28, Color3.fromRGB(48, 22, 28), function()
         executeRealStopTween()
-        pushNotification("Stop Tween", "Tween detenido.", nil, nil, 2)
+        pushNotification("Stop Tween", "Tween stopped.", nil, nil, 2)
     end)
 
     local function refreshFarmDetails()
@@ -2105,7 +2107,7 @@ function PolarUI:MakeWindow(config)
             for _, label in ipairs(active.flat) do
                 order += 1
                 local row = make("Frame", {
-                    Size = UDim2.new(1, -4, 0, 26),
+                    Size = UDim2.new(1, -4, 0, 28),
                     BackgroundColor3 = Color3.fromRGB(22, 22, 22),
                     BackgroundTransparency = 0.25,
                     LayoutOrder = order,
@@ -2120,18 +2122,18 @@ function PolarUI:MakeWindow(config)
                     Text = "RUNNING",
                     FontFace = Tokens.Fonts.Bold,
                     TextColor3 = Tokens.Palette.StatusGreen,
-                    TextSize = 11,
+                    TextSize = 13,
                     TextXAlignment = Enum.TextXAlignment.Left,
                     ZIndex = 1008,
                 }, row)
                 make("TextLabel", {
-                    Position = UDim2.new(0, 80, 0, 0),
-                    Size = UDim2.new(1, -88, 1, 0),
+                    Position = UDim2.new(0, 82, 0, 0),
+                    Size = UDim2.new(1, -90, 1, 0),
                     BackgroundTransparency = 1,
                     Text = tostring(label),
                     FontFace = Tokens.Fonts.SemiBold,
                     TextColor3 = Tokens.Palette.TextWhite,
-                    TextSize = 12,
+                    TextSize = 14,
                     TextXAlignment = Enum.TextXAlignment.Left,
                     TextTruncate = Enum.TextTruncate.AtEnd,
                     ZIndex = 1008,
@@ -2141,10 +2143,10 @@ function PolarUI:MakeWindow(config)
             make("TextLabel", {
                 Size = UDim2.new(1, 0, 0, 34),
                 BackgroundTransparency = 1,
-                Text = "Ninguna funcion automatizada activa en este momento.",
+                Text = "No farm feature enabled.",
                 FontFace = Tokens.Fonts.SemiBold,
                 TextColor3 = Tokens.Palette.TextMuted,
-                TextSize = 13,
+                TextSize = 15,
                 LayoutOrder = 1,
                 ZIndex = 1007,
             }, fmBody)
@@ -2157,10 +2159,10 @@ function PolarUI:MakeWindow(config)
                 Size = UDim2.new(1, -4, 0, 22),
                 BackgroundTransparency = 1,
                 RichText = true,
-                Text = string.format('<font color="#e3b341">MODULOS GLOBALES (%d/%d)</font>', mods.loaded or 0, mods.total or 0),
+                Text = string.format('<font color="#e3b341">MODULES (%d/%d)</font>', mods.loaded or 0, mods.total or 0),
                 FontFace = Tokens.Fonts.Bold,
                 TextColor3 = Tokens.Palette.TextWhite,
-                TextSize = 12,
+                TextSize = 14,
                 TextXAlignment = Enum.TextXAlignment.Left,
                 LayoutOrder = order,
                 ZIndex = 1007,
@@ -2172,9 +2174,9 @@ function PolarUI:MakeWindow(config)
                 BackgroundColor3 = Color3.fromRGB(18, 18, 18),
                 BackgroundTransparency = 0.3,
                 Text = tostring(mods.text or ""),
-                FontFace = Tokens.Fonts.Regular,
+                FontFace = Tokens.Fonts.SemiBold,
                 TextColor3 = Tokens.Palette.TextLight,
-                TextSize = 11,
+                TextSize = 13,
                 TextWrapped = true,
                 TextXAlignment = Enum.TextXAlignment.Left,
                 LayoutOrder = order,
@@ -2186,7 +2188,7 @@ function PolarUI:MakeWindow(config)
     end
 
     -- --------------------------------------------------------------------------
-    -- H. DEBUG_FRAME (REAL POLAR LIVE TELEMETRY OVERLAY)
+    -- H. DEBUG_FRAME
     -- --------------------------------------------------------------------------
     local debugFrame = make("CanvasGroup", {
         Name = "DEBUG_FRAME",
@@ -2216,15 +2218,8 @@ function PolarUI:MakeWindow(config)
         ZIndex = 1,
     }, dbgTop)
     make("UIGradient", {
-        Color = ColorSequence.new({
-            ColorSequenceKeypoint.new(0, Tokens.Palette.AccentBright),
-            ColorSequenceKeypoint.new(1, Tokens.Palette.AccentBright),
-        }),
-        Transparency = NumberSequence.new({
-            NumberSequenceKeypoint.new(0, 0.732),
-            NumberSequenceKeypoint.new(0.536, 0.907),
-            NumberSequenceKeypoint.new(1, 1),
-        }),
+        Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Tokens.Palette.AccentBright), ColorSequenceKeypoint.new(1, Tokens.Palette.AccentBright) }),
+        Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.732), NumberSequenceKeypoint.new(0.536, 0.907), NumberSequenceKeypoint.new(1, 1) }),
         Rotation = 90,
     }, dbgFade)
 
@@ -2254,7 +2249,7 @@ function PolarUI:MakeWindow(config)
         Text = "Details",
         FontFace = Tokens.Fonts.Bold,
         TextColor3 = Tokens.Palette.TextWhite,
-        TextSize = 12,
+        TextSize = 13,
         ZIndex = 3,
     }, dbgTop)
     make("UICorner", { CornerRadius = UDim.new(0, 4) }, detBtn)
@@ -2281,7 +2276,7 @@ function PolarUI:MakeWindow(config)
             LayoutOrder = order,
             ZIndex = 3,
         }, debugFrame)
-        addTextLimit(row, 9, 14)
+        addTextLimit(row, 9, 15)
         make("ImageLabel", {
             AnchorPoint = Vector2.new(0.5, 0.5),
             Position = UDim2.new(-0.075, 0, 0.5, 0),
@@ -2296,7 +2291,7 @@ function PolarUI:MakeWindow(config)
         return row
     end
 
-    addDebugRow("Active",  "Active: Idle (0)", 2)
+    addDebugRow("Active",  "Active: Idle", 2)
     addDebugRow("Perf",    "Fps: --  Ping: --", 3)
     addDebugRow("Player",  "Lv.-- | $--", 4)
     addDebugRow("Zone",    "Zone: --", 5)
@@ -2307,7 +2302,6 @@ function PolarUI:MakeWindow(config)
     addDebugRow("Fruit",   "Fruit Spawned: None", 10)
     make("Frame", { Name = "AnchorEnd", Size = UDim2.new(0.83, 0, 0, 6), BackgroundTransparency = 1, LayoutOrder = 999 }, debugFrame)
 
-    -- Live telemetry updater
     local startClock = os.clock()
     local smoothedFps = 60
     table.insert(connections, RunService.RenderStepped:Connect(function(dt)
@@ -2319,10 +2313,7 @@ function PolarUI:MakeWindow(config)
     task.spawn(function()
         local function fmtHMS(sec)
             sec = math.max(0, math.floor(sec))
-            local h = math.floor(sec / 3600)
-            local m = math.floor((sec % 3600) / 60)
-            local s = sec % 60
-            return string.format("%02d:%02d:%02d", h, m, s)
+            return string.format("%02d:%02d:%02d", math.floor(sec / 3600), math.floor((sec % 3600) / 60), sec % 60)
         end
         while isAlive() and mainScreen.Parent do
             pcall(function()
@@ -2330,25 +2321,20 @@ function PolarUI:MakeWindow(config)
                 local ver = P.Version or (getgenv and getgenv().PolarVersion)
                 if ver and ver.Tag then
                     dbgTitle.Text = string.format('POLAR <font color="#181818">DEBUG %s</font>', tostring(ver.Tag))
-                    bFast.Text = string.upper(tostring(ver.Tag)) .. " • U31"
                 end
 
-                local activeStr = "Active: Idle (0)"
+                local activeStr = "Active: Idle"
                 if P.Info and type(P.Info.CollectActiveFeatures) == "function" then
                     local act = P.Info.CollectActiveFeatures()
                     if act and act.total and act.total > 0 then
                         local first = act.flat[1] or ""
-                        activeStr = (act.total == 1)
-                            and ("Active: " .. tostring(first))
-                            or string.format("Active (%d): %s...", act.total, tostring(first))
+                        activeStr = (act.total == 1) and ("Active: " .. tostring(first)) or string.format("Active (%d): %s", act.total, tostring(first))
                     end
                 end
                 dbgRows.Active.Text = activeStr
 
                 local pingMs = 0
-                pcall(function()
-                    pingMs = math.floor(StatsService.Network.ServerStatsItem["Data Ping"]:GetValue() + 0.5)
-                end)
+                pcall(function() pingMs = math.floor(StatsService.Network.ServerStatsItem["Data Ping"]:GetValue() + 0.5) end)
                 dbgRows.Perf.Text = string.format("Fps: %d  Ping: %dms", math.floor(smoothedFps + 0.5), pingMs)
 
                 local d = LocalPlayer:FindFirstChild("Data")
@@ -2373,16 +2359,14 @@ function PolarUI:MakeWindow(config)
                 local fr = detectSpawnedFruit()
                 dbgRows.Fruit.Text = fr and ("Fruit Spawned: " .. tostring(fr)) or "Fruit Spawned: None"
 
-                if farmModal.Visible then
-                    refreshFarmDetails()
-                end
+                if farmModal.Visible then refreshFarmDetails() end
             end)
             task.wait(1)
         end
     end)
 
     -- --------------------------------------------------------------------------
-    -- I. TopbarUIContainer (COLLAPSIBLE QUICK DOCK)
+    -- I. TopbarUIContainer (DOCK)
     -- --------------------------------------------------------------------------
     local dockContainer = make("Frame", {
         Name = "Container",
@@ -2409,12 +2393,7 @@ function PolarUI:MakeWindow(config)
         make("UICorner", { CornerRadius = UDim.new(0, 12) }, wrap)
         make("UIStroke", { Color = Tokens.Palette.BorderSoft, Thickness = 1, Transparency = 0.45 }, wrap)
 
-        local b = make("TextButton", {
-            Size = UDim2.new(1, 0, 1, 0),
-            BackgroundTransparency = 1,
-            Text = "",
-            ZIndex = 2,
-        }, wrap)
+        local b = make("TextButton", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Text = "", ZIndex = 2 }, wrap)
         make("ImageLabel", {
             AnchorPoint = Vector2.new(0.5, 0.5),
             Position = UDim2.new(0.5, 0, 0.5, 0),
@@ -2440,11 +2419,11 @@ function PolarUI:MakeWindow(config)
         make("UIStroke", { Color = Tokens.Palette.BorderSoft, Thickness = 1, Transparency = 0.45 }, cap)
         make("UIPadding", { PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6), PaddingLeft = UDim.new(0, 9), PaddingRight = UDim.new(0, 9) }, cap)
         make("TextLabel", {
-            Size = UDim2.new(0, 155, 0, 0),
+            Size = UDim2.new(0, 150, 0, 0),
             AutomaticSize = Enum.AutomaticSize.Y,
             BackgroundTransparency = 1,
             Text = labelText .. " - " .. captionText,
-            FontFace = Tokens.Fonts.GothamRegular,
+            FontFace = Tokens.Fonts.DockRegular,
             TextColor3 = Tokens.Palette.TextLight,
             TextSize = 11,
             TextWrapped = true,
@@ -2458,31 +2437,30 @@ function PolarUI:MakeWindow(config)
             cap.Visible = false
             TweenService:Create(wrap, TweenInfo.new(0.12), { BackgroundColor3 = Tokens.Palette.BgDock }):Play()
         end)
-        b.MouseButton1Click:Connect(function()
-            if onClick then pcall(onClick) end
-        end)
+        b.MouseButton1Click:Connect(function() if onClick then pcall(onClick) end end)
         table.insert(dockItems, wrap)
         return wrap
     end
 
-    addDockButton(1, "Home", "Abrir pantalla Home", Tokens.Assets.IconConfig, function() mainUI.Visible = true; switchMainSection("Home") end)
-    addDockButton(2, "Pages", "Ver categorias Polar Hub", Tokens.Assets.IconFarm, function()
+    addDockButton(1, "Home", "Open Home", Tokens.Assets.IconConfig, function() mainUI.Visible = true; switchMainSection("Home") end)
+    addDockButton(2, "Pages", "Browse Categories", Tokens.Assets.IconFarm, function()
         mainUI.Visible = true
         switchMainSection("Pages")
+        miniHost.Visible = false
         configHost.Visible = false
         mainPagesView.Visible = true
         deepSearch.Visible = false
     end)
-    addDockButton(3, "Search", "Deep Search global", Tokens.Assets.SearchIconW, function()
+    addDockButton(3, "Search", "Global Deep Search", Tokens.Assets.SearchIconW, function()
         mainUI.Visible = true
         switchMainSection("Pages", true)
         runDeepSearch("")
     end)
-    addDockButton(4, "Details", "Monitor de funciones activas", Tokens.Assets.IconMisc, function()
+    addDockButton(4, "Details", "Active Farm Details", Tokens.Assets.IconMisc, function()
         farmModal.Visible = not farmModal.Visible
         if farmModal.Visible then refreshFarmDetails() end
     end)
-    addDockButton(5, "Debug", "Mostrar/ocultar panel Debug", Tokens.Assets.IconSetting, function()
+    addDockButton(5, "Debug", "Toggle Debug Panel", Tokens.Assets.IconSetting, function()
         debugFrame.Visible = not debugFrame.Visible
     end)
 
@@ -2491,7 +2469,7 @@ function PolarUI:MakeWindow(config)
         Size = UDim2.new(0, 28, 0, 48),
         BackgroundTransparency = 1,
         Text = "<",
-        FontFace = Tokens.Fonts.GothamBold,
+        FontFace = Tokens.Fonts.DockBold,
         TextColor3 = Color3.fromRGB(200, 200, 200),
         TextSize = 20,
         LayoutOrder = 99,
@@ -2499,27 +2477,20 @@ function PolarUI:MakeWindow(config)
     collapseBtn.MouseButton1Click:Connect(function()
         dockCollapsed = not dockCollapsed
         collapseBtn.Text = dockCollapsed and ">" or "<"
-        for _, item in ipairs(dockItems) do
-            item.Visible = not dockCollapsed
-        end
+        for _, item in ipairs(dockItems) do item.Visible = not dockCollapsed end
     end)
 
     -- --------------------------------------------------------------------------
-    -- J. WINDOW OBJECT + NAVIGATION + FAVORITES
+    -- J. WINDOW OBJECT + 3-LEVEL NAVIGATION + FAVORITES
     -- --------------------------------------------------------------------------
     local function destroyWindow()
         alive = false
-        for _, conn in ipairs(connections) do
-            pcall(function() conn:Disconnect() end)
-        end
+        for _, conn in ipairs(connections) do pcall(function() conn:Disconnect() end) end
         table.clear(connections)
         if mainScreen and mainScreen.Parent then mainScreen:Destroy() end
         if topbarScreen and topbarScreen.Parent then topbarScreen:Destroy() end
-        if _activeWindow and _activeWindow.ScreenGui == mainScreen then
-            _activeWindow = nil
-        end
+        if _activeWindow and _activeWindow.ScreenGui == mainScreen then _activeWindow = nil end
     end
-
     if getgenv then getgenv()._PolarUIv4Destroy = destroyWindow end
 
     local WindowObj = setmetatable({
@@ -2539,45 +2510,67 @@ function PolarUI:MakeWindow(config)
         ToggleOrb = toggleOrb,
         StopOrb = stopOrb,
         _MainGridScroll = mainGridScroll,
+        _MiniHost = miniHost,
         _ConfigHost = configHost,
         _MainPagesView = mainPagesView,
         _DeepSearch = deepSearch,
+        _MiniSearchTb = miniSearchTb,
         _CfgSearchTb = cfgSearchTb,
         _MakeSectionBox = makeSectionBox,
         _PushNotification = pushNotification,
         _SwitchMainSection = switchMainSection,
-        _LogoAsset = logoAsset,
-        _PageFavorites = pageFavorites,
-        _FavEmpty = favEmpty,
-        _FavoriteTabs = favoriteTabs,
+        _FavoriteEntries = favoriteEntries,
         _TabOrderCounter = 0,
         Destroy = destroyWindow,
     }, PolarUI)
 
     function WindowObj:ToggleVisible(bool)
-        if bool == nil then
-            mainUI.Visible = not mainUI.Visible
-        else
-            mainUI.Visible = (bool == true)
-        end
+        if bool == nil then mainUI.Visible = not mainUI.Visible else mainUI.Visible = (bool == true) end
     end
 
-    function WindowObj:_OpenTabConfig(tabData)
-        if not tabData then return end
-        activeConfigTab = tabData
+    function WindowObj:_OpenSectionConfig(secObj)
+        if not secObj or not secObj.ConfigBox then return end
+        activeConfigSec = secObj
+        activeMiniTab = secObj.ParentTab
         deepSearch.Visible = false
         cfgSearchTb.Text = ""
-        for _, td in pairs(self.TabFrames) do
-            if td and td.View then
-                td.View.Visible = (td == tabData)
+        for _, ch in ipairs(configHost:GetChildren()) do
+            if ch:IsA("Frame") and ch.Name:sub(1, 7) == "CfgBox_" then
+                ch.Visible = (ch == secObj.ConfigBox)
             end
         end
         mainUI.Visible = true
         switchMainSection("Pages", true)
         mainPagesView.Visible = false
+        miniHost.Visible = false
         configHost.Visible = true
-        if tabData.Scroll then
-            tabData.Scroll.CanvasPosition = Vector2.new(0, 0)
+        if secObj.ConfigScroll then
+            secObj.ConfigScroll.CanvasPosition = Vector2.new(0, 0)
+        end
+    end
+
+    function WindowObj:_OpenTab(tabData)
+        if not tabData then return end
+        local secs = tabData:_GetActiveSections()
+        if #secs == 1 then
+            self:_OpenSectionConfig(secs[1])
+            return
+        end
+        activeMiniTab = tabData
+        deepSearch.Visible = false
+        miniSearchTb.Text = ""
+        for _, td in pairs(self.TabFrames) do
+            if td and td.MiniBox then
+                td.MiniBox.Visible = (td == tabData)
+            end
+        end
+        mainUI.Visible = true
+        switchMainSection("Pages", true)
+        mainPagesView.Visible = false
+        configHost.Visible = false
+        miniHost.Visible = true
+        if tabData.MiniScroll then
+            tabData.MiniScroll.CanvasPosition = Vector2.new(0, 0)
         end
     end
 
@@ -2586,7 +2579,7 @@ function PolarUI:MakeWindow(config)
             if ch:IsA("TextButton") then ch:Destroy() end
         end
         local count = 0
-        for _, td in ipairs(favoriteTabs) do
+        for _, fav in ipairs(favoriteEntries) do
             if count >= 3 then break end
             count += 1
             local fb = make("TextButton", {
@@ -2606,7 +2599,7 @@ function PolarUI:MakeWindow(config)
                 Position = UDim2.new(0.635, 0, 0.14806, 0),
                 Size = UDim2.new(0.31579, 0, 0.69611, 0),
                 BackgroundTransparency = 1,
-                Image = td.IconAsset or Tokens.Assets.IconFarm,
+                Image = fav.Icon or Tokens.Assets.IconFarm,
                 ScaleType = Enum.ScaleType.Fit,
                 ZIndex = 2,
             }, fb)
@@ -2617,7 +2610,7 @@ function PolarUI:MakeWindow(config)
                 Position = UDim2.new(0.33, 0, 0.28707, 0),
                 Size = UDim2.new(0.54018, 0, 0.38364, 0),
                 BackgroundTransparency = 1,
-                Text = td.DisplayTitle or td.Title,
+                Text = fav.Title,
                 FontFace = Tokens.Fonts.Bold,
                 TextColor3 = Tokens.Palette.TextWhite,
                 TextScaled = true,
@@ -2631,7 +2624,7 @@ function PolarUI:MakeWindow(config)
                 Position = UDim2.new(0.33, 0, 0.64331, 0),
                 Size = UDim2.new(0.53074, 0, 0.40174, 0),
                 BackgroundTransparency = 1,
-                Text = td.DescText or "Acceso rapido favorito",
+                Text = fav.Desc or "Favorite shortcut",
                 FontFace = Tokens.Fonts.Regular,
                 TextColor3 = Tokens.Palette.TextWhite,
                 TextScaled = true,
@@ -2642,29 +2635,23 @@ function PolarUI:MakeWindow(config)
             addTextLimit(fd, 8, 14)
 
             fb.MouseButton1Click:Connect(function()
-                WindowObj:_OpenTabConfig(td)
+                if fav.OnClick then pcall(fav.OnClick) end
             end)
         end
         favEmpty.Visible = (count == 0)
     end
 
-    -- Top navigation handlers
-    tabHomeBtn.MouseButton1Click:Connect(function()
-        deepSearch.Visible = false
-        switchMainSection("Home")
-    end)
+    tabHomeBtn.MouseButton1Click:Connect(function() deepSearch.Visible = false; switchMainSection("Home") end)
     tabPagesBtn.MouseButton1Click:Connect(function()
         deepSearch.Visible = false
         switchMainSection("Pages")
+        miniHost.Visible = false
         configHost.Visible = false
         mainPagesView.Visible = true
     end)
-    tabCreditsBtn.MouseButton1Click:Connect(function()
-        deepSearch.Visible = false
-        switchMainSection("Credits")
-    end)
+    tabCreditsBtn.MouseButton1Click:Connect(function() deepSearch.Visible = false; switchMainSection("Credits") end)
 
-    -- 3 Home Shortcut Cards wired dynamically to real Polar Hub tabs
+    -- 3 Home Shortcut Cards (EXACT Gen4 silhouette: CONFIG / MISC / SETTING style)
     local function addHomeShortcut(order, titleText, descText, iconAsset, targetCandidates)
         local btn = make("TextButton", {
             Name = "HOMEPAGE_BUTTON",
@@ -2701,7 +2688,7 @@ function PolarUI:MakeWindow(config)
             TextXAlignment = Enum.TextXAlignment.Left,
             ZIndex = 2,
         }, btn)
-        addTextLimit(tl, 10, 34)
+        addTextLimit(tl, 10, 36)
         local dl = make("TextLabel", {
             Name = "Desc",
             AnchorPoint = Vector2.new(0.5, 0.5),
@@ -2721,34 +2708,33 @@ function PolarUI:MakeWindow(config)
         btn.MouseButton1Click:Connect(function()
             for _, cand in ipairs(targetCandidates) do
                 if WindowObj.TabFrames[cand] then
-                    WindowObj:_OpenTabConfig(WindowObj.TabFrames[cand])
+                    WindowObj:_OpenTab(WindowObj.TabFrames[cand])
                     return
                 end
             end
             switchMainSection("Pages")
+            miniHost.Visible = false
             configHost.Visible = false
             mainPagesView.Visible = true
         end)
         return btn
     end
 
-    addHomeShortcut(1, "FARM", "Auto farm, skills, bosses & mastery", Tokens.Assets.IconFarm, { "Home" })
-    addHomeShortcut(2, "SEA EVENT", "Barcos, tripulacion, Sea Beasts & Mapa 3D", Tokens.Assets.IconSeaEvent, { "Sea Event", "Events", "Stats" })
-    addHomeShortcut(3, "ESP & INFO", "ESP Global, estado vivo y version", Tokens.Assets.IconSetting, { "Stats", "Info", "Misc" })
+    addHomeShortcut(1, "FARM", "Auto farm levels, skills & bosses", Tokens.Assets.IconFarm, { "Home" })
+    addHomeShortcut(2, "SEA EVENT", "Boats, crew, Sea Beasts & Map 3D", Tokens.Assets.IconSeaEvent, { "Sea Event", "Events", "Stats" })
+    addHomeShortcut(3, "ESP & INFO", "ESP Global, status & updates", Tokens.Assets.IconSetting, { "Stats", "Info", "Misc" })
 
     _activeWindow = WindowObj
     return WindowObj
 end
 
 -- ==============================================================================
--- 7. TAB / CATEGORY CREATION (Window:MakeTab & Window:SelectTab)
+-- 7. TAB / CATEGORY CREATION (Level 1 Card + Level 2 Mini Container)
 -- ==============================================================================
 function PolarUI:MakeTab(tabConfig)
     ensurePrivileges()
     local win = self.TabFrames and self or _activeWindow
-    if not win then
-        error("[PolarUI V4] MakeTab llamado sin ventana activa")
-    end
+    if not win then error("[PolarUI V4] MakeTab without active window") end
 
     local tabTitle = type(tabConfig) == "table" and (tabConfig.Title or tabConfig.Name or tabConfig[1]) or tostring(tabConfig)
     if win.TabFrames[tabTitle] then
@@ -2756,18 +2742,15 @@ function PolarUI:MakeTab(tabConfig)
     end
 
     local meta = CategoryMeta[tabTitle] or {}
-    local displayTitle = meta.Display or string.upper(tabTitle)
-    local descText = (type(tabConfig) == "table" and (tabConfig.Desc or tabConfig.Description)) or meta.Desc or ("Opciones de " .. tabTitle)
+    local displayTitle = meta.Display or string.upper(compactText(tabTitle, 18))
+    local descText = (type(tabConfig) == "table" and (tabConfig.Desc or tabConfig.Description)) or meta.Desc or ("Features for " .. tabTitle)
     local iconAsset = meta.Icon or Tokens.Assets.IconConfig
-    if type(tabConfig) == "table" and type(tabConfig.Icon) == "string" and (tabConfig.Icon:find("rbxassetid://") or tabConfig.Icon:find("asset/%?id=")) then
-        iconAsset = meta.Icon or tabConfig.Icon
-    end
 
     win._TabOrderCounter = (win._TabOrderCounter or 0) + 1
     local explicitOrder = type(tabConfig) == "table" and tonumber(tabConfig.LayoutOrder) or nil
     local layoutOrd = explicitOrder or meta.Order or (win._TabOrderCounter * 10)
 
-    -- 1. V4 Category Card in MAIN_PAGES
+    -- Level 1 Card in MAIN_PAGES
     local cardBtn = make("TextButton", {
         Name = "MAIN_" .. tabTitle,
         BackgroundColor3 = Tokens.Palette.BgCard,
@@ -2795,8 +2778,8 @@ function PolarUI:MakeTab(tabConfig)
     local tl = make("TextLabel", {
         Name = "Title",
         AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.new(0.34, 0, 0.28707, 0),
-        Size = UDim2.new(0.54, 0, 0.38364, 0),
+        Position = UDim2.new(0.33, 0, 0.28707, 0),
+        Size = UDim2.new(0.54018, 0, 0.38364, 0),
         BackgroundTransparency = 1,
         Text = displayTitle,
         FontFace = Tokens.Fonts.Bold,
@@ -2805,13 +2788,13 @@ function PolarUI:MakeTab(tabConfig)
         TextXAlignment = Enum.TextXAlignment.Left,
         ZIndex = 2,
     }, cardBtn)
-    addTextLimit(tl, 10, 26)
+    addTextLimit(tl, 10, 28)
 
     local dl = make("TextLabel", {
         Name = "Desc",
         AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.new(0.34, 0, 0.64331, 0),
-        Size = UDim2.new(0.53, 0, 0.40174, 0),
+        Position = UDim2.new(0.33, 0, 0.64331, 0),
+        Size = UDim2.new(0.53074, 0, 0.40174, 0),
         BackgroundTransparency = 1,
         Text = descText,
         FontFace = Tokens.Fonts.Regular,
@@ -2821,51 +2804,24 @@ function PolarUI:MakeTab(tabConfig)
         TextXAlignment = Enum.TextXAlignment.Left,
         ZIndex = 2,
     }, cardBtn)
-    addTextLimit(dl, 8, 14)
+    addTextLimit(dl, 8, 15)
 
-    -- Favorite Star (pins card to Home Page 2)
-    local isFav = false
-    local star = make("TextButton", {
-        Name = "FavStar",
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.new(0.94, 0, 0.16, 0),
-        Size = UDim2.new(0, 20, 0, 20),
-        BackgroundTransparency = 1,
-        AutoButtonColor = false,
-        Text = "★",
-        FontFace = Tokens.Fonts.Bold,
-        TextColor3 = Tokens.Palette.TextWhite,
-        TextTransparency = 0.65,
-        TextSize = 14,
-        ZIndex = 6,
-    }, cardBtn)
+    -- Level 2 Container (MINI_PAGES for this category's sections)
+    local miniBox, miniScroll = win._MakeSectionBox(win._MiniHost, false)
+    miniBox.Name = "MINI_" .. tabTitle
+    miniBox.Visible = false
+    make("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 14), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }, miniScroll)
+    make("UIGridLayout", {
+        CellPadding = UDim2.new(0.0325, 0, 0, 12),
+        CellSize = UDim2.new(0.475, 0, 0, 88),
+        FillDirection = Enum.FillDirection.Horizontal,
+        SortOrder = Enum.SortOrder.LayoutOrder,
+    }, miniScroll)
 
-    -- 2. Dedicated 2-Column V4 CONFIG_PAGE for this Tab
-    local secBox, cfgScroll = win._MakeSectionBox(win._ConfigHost, true)
-    secBox.Name = "TabView_" .. tabTitle
-    secBox.Visible = false
-
-    local col1 = make("Frame", {
-        Name = "Tab1",
-        Position = UDim2.new(0, 0, 0, 0),
-        Size = UDim2.new(0.478, 0, 0, 0),
-        AutomaticSize = Enum.AutomaticSize.Y,
-        BackgroundTransparency = 1,
-        ZIndex = 4,
-    }, cfgScroll)
-    make("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 16), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }, col1)
-    make("UIListLayout", { FillDirection = Enum.FillDirection.Vertical, Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, col1)
-
-    local col2 = make("Frame", {
-        Name = "Tab2",
-        Position = UDim2.new(0.518, 0, 0, 0),
-        Size = UDim2.new(0.478, 0, 0, 0),
-        AutomaticSize = Enum.AutomaticSize.Y,
-        BackgroundTransparency = 1,
-        ZIndex = 4,
-    }, cfgScroll)
-    make("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 16), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }, col2)
-    make("UIListLayout", { FillDirection = Enum.FillDirection.Vertical, Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, col2)
+    -- Invisible hot-reload sentinel containers (100% compatible with polar_esp, polar_info, sea3 Col1/Col2 clearers)
+    local sentinelRoot = make("Folder", { Name = "Sentinels_" .. tabTitle }, miniBox)
+    local col1Sentinel = make("Folder", { Name = "Col1" }, sentinelRoot)
+    local col2Sentinel = make("Folder", { Name = "Col2" }, sentinelRoot)
 
     local tabData = setmetatable({
         Title = tabTitle,
@@ -2873,37 +2829,37 @@ function PolarUI:MakeTab(tabConfig)
         DisplayTitle = displayTitle,
         DescText = descText,
         IconAsset = iconAsset,
-        View = secBox,
-        Scroll = cfgScroll,
-        Col1 = col1,
-        Col2 = col2,
+        View = miniBox,
+        MiniBox = miniBox,
+        MiniScroll = miniScroll,
+        Col1 = col1Sentinel,
+        Col2 = col2Sentinel,
         Btn = cardBtn,
         Card = cardBtn,
         Window = win,
         SectionCount = 0,
         CurrentSection = nil,
+        _Sections = {},
     }, PolarUI)
+
+    function tabData:_GetActiveSections()
+        local list = {}
+        for _, s in ipairs(self._Sections) do
+            if s and s.Alive and s.ConfigBox and s.ConfigBox.Parent then
+                table.insert(list, s)
+            end
+        end
+        return list
+    end
+
+    function tabData:_ActiveSectionCount()
+        return #self:_GetActiveSections()
+    end
 
     win.TabFrames[tabTitle] = tabData
 
     cardBtn.MouseButton1Click:Connect(function()
-        win:_OpenTabConfig(tabData)
-    end)
-
-    star.MouseButton1Click:Connect(function()
-        isFav = not isFav
-        star.TextColor3 = isFav and Color3.fromRGB(255, 215, 80) or Tokens.Palette.TextWhite
-        star.TextTransparency = isFav and 0 or 0.65
-        if isFav then
-            table.insert(win._FavoriteTabs, tabData)
-        else
-            for i = #win._FavoriteTabs, 1, -1 do
-                if win._FavoriteTabs[i] == tabData then
-                    table.remove(win._FavoriteTabs, i)
-                end
-            end
-        end
-        win:_RefreshFavorites()
+        win:_OpenTab(tabData)
     end)
 
     return tabData
@@ -2913,246 +2869,406 @@ function PolarUI:SelectTab(tabTitle)
     local win = self.TabFrames and self or _activeWindow
     if not win then return end
     local td = win.TabFrames[tabTitle]
-    if td then
-        win:_OpenTabConfig(td)
-    end
+    if td then win:_OpenTab(td) end
 end
 
 -- ==============================================================================
--- 8. SECTION BUILDER (Tab:AddSection)
+-- 8. SECTION BUILDER (Level 2 MINI CARD + Level 3 2-Column CONFIG_PAGE)
 -- ==============================================================================
 function PolarUI:AddSection(sectionConfig)
     ensurePrivileges()
-    local titleText = type(sectionConfig) == "table" and (sectionConfig.Title or sectionConfig.Name or sectionConfig[1]) or tostring(sectionConfig)
+    local rawTitle = type(sectionConfig) == "table" and (sectionConfig.Title or sectionConfig.Name or sectionConfig[1]) or tostring(sectionConfig)
+    local meta = SectionMeta[rawTitle] or {}
+    local shortTitle = meta.Title or string.upper(compactText(rawTitle, 20))
+    local shortDesc = meta.Desc or ("Configure " .. compactText(rawTitle, 24))
+    local iconAsset = meta.Icon or self.IconAsset or Tokens.Assets.IconConfig
+    local win = self.Window or _activeWindow
 
     self.SectionCount = (self.SectionCount or 0) + 1
-    local targetCol = (self.SectionCount % 2 == 1) and self.Col1 or self.Col2
+    local secOrder = self.SectionCount
 
-    local section = make("Frame", {
-        Name = "Section_" .. titleText,
-        Size = UDim2.new(1, 0, 0, 0),
+    -- 1. Level 3 Dedicated 2-Column CONFIG_PAGE (clean split, zero header walls, 14px breathing room!)
+    local cfgBox, cfgScroll = win._MakeSectionBox(win._ConfigHost, true)
+    cfgBox.Name = "CfgBox_" .. tostring(self.Title) .. "_" .. tostring(secOrder)
+    cfgBox.Visible = false
+
+    local tab1 = make("Frame", {
+        Name = "Tab1",
+        Position = UDim2.new(0, 0, 0, 0),
+        Size = UDim2.new(0.475, 0, 0, 0),
         AutomaticSize = Enum.AutomaticSize.Y,
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        LayoutOrder = self.SectionCount,
         ZIndex = 4,
-    }, targetCol)
+    }, cfgScroll)
+    make("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 18), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }, tab1)
+    make("UIListLayout", { FillDirection = Enum.FillDirection.Vertical, Padding = UDim.new(0, 14), SortOrder = Enum.SortOrder.LayoutOrder }, tab1)
 
-    local innerSection = make("Frame", {
-        Name = "InnerSection",
-        Size = UDim2.new(1, 0, 0, 0),
+    local tab2 = make("Frame", {
+        Name = "Tab2",
+        Position = UDim2.new(0.518, 0, 0, 0),
+        Size = UDim2.new(0.475, 0, 0, 0),
         AutomaticSize = Enum.AutomaticSize.Y,
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         ZIndex = 4,
-    }, section)
-    make("UIListLayout", {
-        FillDirection = Enum.FillDirection.Vertical,
-        HorizontalAlignment = Enum.HorizontalAlignment.Center,
-        Padding = UDim.new(0, 6),
-        SortOrder = Enum.SortOrder.LayoutOrder,
-    }, innerSection)
-    innerSection:SetAttribute("Order", 1)
-    innerSection:SetAttribute("SectionTitle", titleText)
+    }, cfgScroll)
+    make("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 18), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }, tab2)
+    make("UIListLayout", { FillDirection = Enum.FillDirection.Vertical, Padding = UDim.new(0, 14), SortOrder = Enum.SortOrder.LayoutOrder }, tab2)
 
-    -- Sleek V4 Section Subheader
-    local subheader = make("Frame", {
-        Name = "Subheader",
-        LayoutOrder = 1,
-        Size = UDim2.new(1, 0, 0, 22),
-        BackgroundTransparency = 1,
-        ZIndex = 5,
-    }, innerSection)
+    -- 2. Level 2 MINI CARD in this Tab's MINI_PAGES grid (exact Gen4 Gen4 MINI card layout!)
+    local miniCard = make("TextButton", {
+        Name = "Mini_" .. shortTitle,
+        BackgroundColor3 = Tokens.Palette.BgCard,
+        BackgroundTransparency = 0.5,
+        AutoButtonColor = false,
+        Text = "",
+        LayoutOrder = secOrder,
+        ZIndex = 2,
+    }, self.MiniScroll)
+    make("UICorner", { CornerRadius = UDim.new(0.1, 0) }, miniCard)
+    local mGrad = addGradientFrame(miniCard, UDim.new(0.1, 0), Tokens.Gradients.TileFill, Tokens.Gradients.TileStroke, 2, -57, -57, 1)
+    attachCardHover(miniCard, mGrad, 0.52)
 
-    local function makeFlankLine(xPos)
-        local ln = make("Frame", {
-            AnchorPoint = Vector2.new(0, 0.5),
-            Position = UDim2.new(xPos, 0, 0.5, 0),
-            Size = UDim2.new(0.11, 0, 0, 2),
-            BackgroundColor3 = Tokens.Palette.AccentBright,
-            BorderSizePixel = 0,
-            ZIndex = 5,
-        }, subheader)
-        make("UICorner", { CornerRadius = UDim.new(1, 0) }, ln)
-    end
-    makeFlankLine(0)
-    makeFlankLine(0.89)
-
-    local titleLbl = make("TextLabel", {
+    local mTitle = make("TextLabel", {
         Name = "Title",
-        Position = UDim2.new(0.12, 0, 0, 0),
-        Size = UDim2.new(0.76, 0, 1, 0),
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.36, 0, 0.34, 0),
+        Size = UDim2.new(0.56, 0, 0.44, 0),
         BackgroundTransparency = 1,
-        Text = string.upper(titleText),
+        Text = shortTitle,
         FontFace = Tokens.Fonts.Bold,
-        TextColor3 = Tokens.Palette.AccentNeon,
-        TextSize = 11,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-        TextXAlignment = Enum.TextXAlignment.Center,
-        ZIndex = 5,
-    }, subheader)
-    addTextLimit(titleLbl, 9, 12)
+        TextColor3 = Tokens.Palette.TextWhite,
+        TextScaled = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        ZIndex = 2,
+    }, miniCard)
+    addTextLimit(mTitle, 10, 24)
 
-    self.CurrentSection = innerSection
+    -- Bottom dark pill bar (holds quick-toggle if linked + concise description)
+    local bgPill = make("Frame", {
+        Name = "Background",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.335, 0, 0.78, 0),
+        Size = UDim2.new(0.60, 0, 0.30, 0),
+        BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+        BackgroundTransparency = 0.6,
+        ZIndex = 1,
+    }, miniCard)
+    make("UICorner", { CornerRadius = UDim.new(0, 20) }, bgPill)
+
+    local mDesc = make("TextLabel", {
+        Name = "Desc",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.34, 0, 0.78, 0),
+        Size = UDim2.new(0.54, 0, 0.26, 0),
+        BackgroundTransparency = 1,
+        Text = shortDesc,
+        FontFace = Tokens.Fonts.SemiBold,
+        TextColor3 = Tokens.Palette.TextWhite,
+        TextScaled = true,
+        TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        ZIndex = 2,
+    }, miniCard)
+    addTextLimit(mDesc, 8, 13)
+
+    -- Mini card quick-toggle (hidden until the first Toggle is added to this section, then synced live!)
+    local quickTogBtn = make("TextButton", {
+        Name = "Toggle",
+        Visible = false,
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.115, 0, 0.78, 0),
+        Size = UDim2.new(0.135, 0, 0.24, 0),
+        BackgroundTransparency = 1,
+        AutoButtonColor = false,
+        Text = "",
+        ZIndex = 5,
+    }, miniCard)
+    local qHolder = make("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, 0, 0.5, 0),
+        Size = UDim2.new(0.88, 0, 0.72, 0),
+        BackgroundTransparency = 1,
+    }, quickTogBtn)
+    make("UICorner", { CornerRadius = UDim.new(0, 20) }, qHolder)
+    local qStroke = make("UIStroke", { Color = Tokens.Palette.TextWhite, Thickness = 1.6, Transparency = 0.75 }, qHolder)
+    local qMarker = make("ImageLabel", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.24, 0, 0.5, 0),
+        Size = UDim2.new(0.46, 0, 0.80, 0),
+        BackgroundTransparency = 1,
+        Image = Tokens.Assets.CircleMask,
+        ImageColor3 = Tokens.Palette.TextWhite,
+        ImageTransparency = 0.45,
+        ScaleType = Enum.ScaleType.Fit,
+    }, qHolder)
+
+    -- Favorite Star top-left (pins this sub-page to Home Page 2!)
+    local isFav = false
+    local star = make("TextButton", {
+        Name = "FavStar",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.055, 0, 0.14, 0),
+        Size = UDim2.new(0.07, 0, 0.24, 0),
+        BackgroundTransparency = 1,
+        AutoButtonColor = false,
+        Text = "★",
+        FontFace = Tokens.Fonts.Bold,
+        TextColor3 = Tokens.Palette.TextWhite,
+        TextTransparency = 0.6,
+        TextScaled = true,
+        ZIndex = 8,
+    }, miniCard)
+
+    if meta.Sync then
+        make("ImageLabel", {
+            Name = "SYNC",
+            AnchorPoint = Vector2.new(1, 0),
+            Position = UDim2.new(0.98, 0, -0.04, 0),
+            Size = UDim2.new(0, 18, 0, 18),
+            BackgroundTransparency = 1,
+            Image = Tokens.Assets.SyncBadge,
+            ImageTransparency = 0.35,
+            ScaleType = Enum.ScaleType.Fit,
+            ZIndex = 8,
+        }, miniCard)
+    end
+
+    local mIcon = make("ImageLabel", {
+        Name = "Logo",
+        Position = UDim2.new(0.65, 0, 0.15, 0),
+        Size = UDim2.new(0.30, 0, 0.70, 0),
+        BackgroundTransparency = 1,
+        Image = iconAsset,
+        ScaleType = Enum.ScaleType.Fit,
+        ZIndex = 3,
+    }, miniCard)
+    make("UIGradient", { Color = Tokens.Gradients.IconRed, Rotation = -144 }, mIcon)
+
+    -- Hot-reload sentinel in Col1/Col2 (exact "Section_" .. rawTitle name!)
+    local sentinelCol = (secOrder % 2 == 1) and self.Col1 or self.Col2
+    local sentinel = make("Frame", {
+        Name = "Section_" .. rawTitle,
+        Visible = false,
+        Size = UDim2.new(0, 0, 0, 0),
+        BackgroundTransparency = 1,
+    }, sentinelCol)
 
     local secObj = {
-        InnerParent = innerSection,
+        Alive = true,
         Tab = self,
-        Title = titleText,
-        Name = titleText,
-        Instance = section,
+        ParentTab = self,
+        Title = rawTitle,
+        Name = rawTitle,
+        ShortTitle = shortTitle,
+        ShortDesc = shortDesc,
+        IconAsset = iconAsset,
+        MiniCard = miniCard,
+        ConfigBox = cfgBox,
+        ConfigScroll = cfgScroll,
+        Tab1 = tab1,
+        Tab2 = tab2,
+        InnerParent = nil, -- resolved dynamically per widget into alternating Tab1 / Tab2
+        ControlCount = 0,
+        _PrimaryToggle = nil,
+        _QuickBtn = quickTogBtn,
+        _QuickStroke = qStroke,
+        _QuickMarker = qMarker,
+        _MiniDesc = mDesc,
+        Sentinel = sentinel,
     }
+    secObj.InnerParent = secObj
 
-    function secObj:AddToggle(cfg, def, cb) return self.Tab:AddToggle(cfg, def, cb, self.InnerParent) end
-    function secObj:AddSlider(cfg, min, max, def, cb) return self.Tab:AddSlider(cfg, min, max, def, cb, self.InnerParent) end
-    function secObj:AddDropdown(cfg, opt, def, cb) return self.Tab:AddDropdown(cfg, opt, def, cb, self.InnerParent) end
-    function secObj:AddButton(cfg, cb) return self.Tab:AddButton(cfg, cb, self.InnerParent) end
-    function secObj:AddParagraph(cfg, text) return self.Tab:AddParagraph(cfg, text, self.InnerParent) end
-    function secObj:AddTextBox(cfg, ph, def, cb) return self.Tab:AddTextBox(cfg, ph, def, cb, self.InnerParent) end
-    function secObj:AddColorPicker(cfg, def, cb) return self.Tab:AddColorPicker(cfg, def, cb, self.InnerParent) end
-    function secObj:Visible(bool)
-        if bool == nil then
-            section.Visible = not section.Visible
-        else
-            section.Visible = (bool == true)
+    function secObj:NextColumn()
+        self.ControlCount += 1
+        local col = (self.ControlCount % 2 == 1) and self.Tab1 or self.Tab2
+        return col, self.ControlCount
+    end
+
+    function secObj:BindPrimaryToggle(toggleApi, initialState)
+        if self._PrimaryToggle then return end
+        self._PrimaryToggle = toggleApi
+        quickTogBtn.Visible = true
+        -- Shift desc right to sit beside the mini pill toggle just like Gen4 Gen4!
+        mDesc.Position = UDim2.new(0.415, 0, 0.78, 0)
+        mDesc.Size = UDim2.new(0.39, 0, 0.26, 0)
+
+        local function syncPill(on)
+            TweenService:Create(qMarker, TweenInfo.new(0.15), {
+                Position = UDim2.new(on and 0.76 or 0.24, 0, 0.5, 0),
+                ImageColor3 = on and Tokens.Palette.AccentNeon or Tokens.Palette.TextWhite,
+                ImageTransparency = on and 0 or 0.45,
+            }):Play()
+            TweenService:Create(qStroke, TweenInfo.new(0.15), {
+                Color = on and Tokens.Palette.AccentNeon or Tokens.Palette.TextWhite,
+                Transparency = on and 0.1 or 0.75,
+            }):Play()
         end
+        self._SyncPrimaryPill = syncPill
+        syncPill(initialState == true)
+
+        quickTogBtn.MouseButton1Click:Connect(function()
+            if self._PrimaryToggle and self._PrimaryToggle.Set and self._PrimaryToggle.GetValue then
+                self._PrimaryToggle:Set(not self._PrimaryToggle:GetValue())
+            end
+        end)
+    end
+
+    -- Sentinel destruction cleanly removes Mini Card + Config Page on module hot-reload
+    sentinel.Destroying:Connect(function()
+        secObj.Alive = false
+        if miniCard and miniCard.Parent then miniCard:Destroy() end
+        if cfgBox and cfgBox.Parent then cfgBox:Destroy() end
+    end)
+
+    miniCard.MouseButton1Click:Connect(function()
+        win:_OpenSectionConfig(secObj)
+    end)
+
+    star.MouseButton1Click:Connect(function()
+        isFav = not isFav
+        star.TextColor3 = isFav and Color3.fromRGB(255, 215, 80) or Tokens.Palette.TextWhite
+        star.TextTransparency = isFav and 0 or 0.6
+        if isFav then
+            table.insert(win._FavoriteEntries, {
+                Title = shortTitle,
+                Desc = shortDesc,
+                Icon = iconAsset,
+                SecObj = secObj,
+                OnClick = function() win:_OpenSectionConfig(secObj) end,
+            })
+        else
+            for i = #win._FavoriteEntries, 1, -1 do
+                if win._FavoriteEntries[i].SecObj == secObj then
+                    table.remove(win._FavoriteEntries, i)
+                end
+            end
+        end
+        win:_RefreshFavorites()
+    end)
+
+    table.insert(self._Sections, secObj)
+    self.CurrentSection = secObj
+
+    function secObj:AddToggle(cfg, def, cb) return self.Tab:AddToggle(cfg, def, cb, self) end
+    function secObj:AddSlider(cfg, min, max, def, cb) return self.Tab:AddSlider(cfg, min, max, def, cb, self) end
+    function secObj:AddDropdown(cfg, opt, def, cb) return self.Tab:AddDropdown(cfg, opt, def, cb, self) end
+    function secObj:AddButton(cfg, cb) return self.Tab:AddButton(cfg, cb, self) end
+    function secObj:AddParagraph(cfg, text) return self.Tab:AddParagraph(cfg, text, self) end
+    function secObj:AddTextBox(cfg, ph, def, cb) return self.Tab:AddTextBox(cfg, ph, def, cb, self) end
+    function secObj:AddColorPicker(cfg, def, cb) return self.Tab:AddColorPicker(cfg, def, cb, self) end
+    function secObj:Visible(bool)
+        local v = (bool == nil) and (not miniCard.Visible) or (bool == true)
+        miniCard.Visible = v
     end
 
     return secObj
 end
 
-local function resolveParent(tabSelf, targetParent)
-    if targetParent then return targetParent end
-    if tabSelf.InnerParent then return tabSelf.InnerParent end
-    if tabSelf.CurrentSection then return tabSelf.CurrentSection end
-    local sec = tabSelf:AddSection("General")
-    return sec.InnerParent
+local function resolveSection(tabSelf, overrideSec)
+    if type(overrideSec) == "table" and overrideSec.NextColumn then
+        return overrideSec
+    end
+    if type(tabSelf.CurrentSection) == "table" and tabSelf.CurrentSection.Alive and tabSelf.CurrentSection.NextColumn then
+        return tabSelf.CurrentSection
+    end
+    return tabSelf:AddSection(tabSelf.Title or "General")
 end
 
-local function registerControlInSearch(tabSelf, innerParent, ctrlType, name, inst)
+local function registerControlInSearch(tabSelf, secObj, ctrlType, displayName, rawName, inst)
     local win = tabSelf.Window or _activeWindow
     if not win then return end
     if win.RegisteredControls then
-        table.insert(win.RegisteredControls, { Name = name, Instance = inst })
+        table.insert(win.RegisteredControls, { Name = rawName or displayName, Instance = inst })
     end
-    local secTitle = (innerParent and innerParent:GetAttribute("SectionTitle")) or "General"
     table.insert(win.SearchRegistry, {
         Type = ctrlType,
-        Name = name,
-        TabTitle = tabSelf.DisplayTitle or tabSelf.Title or "Tab",
-        SectionTitle = secTitle,
+        Name = displayName,
+        RawName = rawName or displayName,
+        TabTitle = tabSelf.DisplayTitle or tabSelf.Title or "Page",
+        SectionTitle = (secObj and secObj.ShortTitle) or "Config",
         Instance = inst,
         OnJump = function()
-            win:_OpenTabConfig(tabSelf)
-            task.defer(function()
-                if tabSelf.Scroll and inst and inst.Parent then
-                    local relY = math.max(0, inst.AbsolutePosition.Y - tabSelf.Scroll.AbsolutePosition.Y + tabSelf.Scroll.CanvasPosition.Y - 24)
-                    tabSelf.Scroll.CanvasPosition = Vector2.new(0, relY)
-                    local gr = inst:FindFirstChild("Gradient")
-                    if gr then
-                        TweenService:Create(gr, TweenInfo.new(0.18), { BackgroundTransparency = 0.25 }):Play()
-                        task.delay(0.55, function()
-                            if gr and gr.Parent then
-                                TweenService:Create(gr, TweenInfo.new(0.35), { BackgroundTransparency = 1 }):Play()
-                            end
-                        end)
+            if secObj and secObj.Alive then
+                win:_OpenSectionConfig(secObj)
+                task.defer(function()
+                    if secObj.ConfigScroll and inst and inst.Parent then
+                        local relY = math.max(0, inst.AbsolutePosition.Y - secObj.ConfigScroll.AbsolutePosition.Y + secObj.ConfigScroll.CanvasPosition.Y - 24)
+                        secObj.ConfigScroll.CanvasPosition = Vector2.new(0, relY)
+                        local gr = inst:FindFirstChild("Gradient")
+                        if gr then
+                            TweenService:Create(gr, TweenInfo.new(0.18), { BackgroundTransparency = 0.25 }):Play()
+                            task.delay(0.55, function()
+                                if gr and gr.Parent then
+                                    TweenService:Create(gr, TweenInfo.new(0.35), { BackgroundTransparency = 1 }):Play()
+                                end
+                            end)
+                        end
                     end
-                end
-            end)
+                end)
+            end
         end,
     })
 end
 
 -- ==============================================================================
--- 9. WIDGETS (V4 DARK GLASS + CRIMSON STROKE + 100% COMPATIBLE CONTRACTS)
+-- 9. WIDGETS (EXACT Gen4 GEN4 DIMENSIONS + SourceSansPro TextScaled)
 -- ==============================================================================
 
--- TOGGLE (V4 Checkbox)
+-- TOGGLE (Exact Gen4 50px Checkbox — clean single-line/auto-scaled title, NO bloated text!)
 function PolarUI:AddToggle(cfg, def, cb, overrideParent)
     ensurePrivileges()
-    local name, desc, defaultVal, callback, isWarn
+    local rawName, defaultVal, callback, isWarn
     if type(cfg) == "table" then
-        name = cfg.Name or cfg.Title or cfg[1] or "Toggle"
-        desc = cfg.Desc or cfg.Description or cfg.SubTitle
+        rawName = cfg.Name or cfg.Title or cfg[1] or "Toggle"
         defaultVal = (cfg.Default ~= nil) and cfg.Default or (cfg.Value == true)
         callback = cfg.Callback or function() end
         isWarn = (cfg.Warn == true)
     else
-        name = tostring(cfg)
+        rawName = tostring(cfg)
         defaultVal = (def == true)
         callback = cb or function() end
     end
 
-    local innerParent = resolveParent(self, overrideParent)
-    local ord = (innerParent:GetAttribute("Order") or 1) + 1
-    innerParent:SetAttribute("Order", ord)
+    local displayName = compactText(rawName, 26)
+    local secObj = resolveSection(self, overrideParent)
+    local col, ord = secObj:NextColumn()
 
     local state = (defaultVal == true)
     local row = make("TextButton", {
-        Name = "Toggle_" .. name,
-        Size = UDim2.new(1, 0, 0, desc and 0 or 40),
-        AutomaticSize = desc and Enum.AutomaticSize.Y or Enum.AutomaticSize.None,
+        Name = "Checkbox",
+        Size = UDim2.new(1, 0, 0, 50),
         BackgroundTransparency = 1,
         BorderSizePixel = 0,
         AutoButtonColor = false,
         Text = "",
         LayoutOrder = ord,
         ZIndex = 4,
-    }, innerParent)
+    }, col)
     local rowGrad = addGradientFrame(row, UDim.new(0, 10), Tokens.Gradients.RowFill, Tokens.Gradients.TileStroke, 2, -90, -85, 1)
     attachCardHover(row, rowGrad, 0.55)
 
-    local textBoxWrap = make("Frame", {
-        Position = UDim2.new(0, 10, 0, 0),
-        Size = UDim2.new(1, -50, desc and 0 or 1, 0),
-        AutomaticSize = desc and Enum.AutomaticSize.Y or Enum.AutomaticSize.None,
-        BackgroundTransparency = 1,
-        ZIndex = 2,
-    }, row)
-    if desc then
-        make("UIPadding", { PaddingTop = UDim.new(0, 7), PaddingBottom = UDim.new(0, 7) }, textBoxWrap)
-        make("UIListLayout", { FillDirection = Enum.FillDirection.Vertical, Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, textBoxWrap)
-    end
-
-    make("TextLabel", {
+    local titleLbl = make("TextLabel", {
         Name = "Title",
-        Size = desc and UDim2.new(1, 0, 0, 0) or UDim2.new(1, 0, 1, 0),
-        AutomaticSize = desc and Enum.AutomaticSize.Y or Enum.AutomaticSize.None,
+        AnchorPoint = Vector2.new(0, 0.5),
+        Position = UDim2.new(0.06, 0, 0.5, 0),
+        Size = UDim2.new(0.74, 0, 0.57, 0),
         BackgroundTransparency = 1,
         RichText = true,
-        Text = name,
+        Text = displayName,
         FontFace = Tokens.Fonts.SemiBold,
         TextColor3 = Tokens.Palette.TextWhite,
-        TextSize = 13,
+        TextScaled = true,
         TextWrapped = true,
         TextXAlignment = Enum.TextXAlignment.Left,
-        TextYAlignment = Enum.TextYAlignment.Center,
-        LayoutOrder = 1,
         ZIndex = 2,
-    }, textBoxWrap)
-
-    if desc and tostring(desc) ~= "" then
-        make("TextLabel", {
-            Name = "DescLabel",
-            Size = UDim2.new(1, 0, 0, 0),
-            AutomaticSize = Enum.AutomaticSize.Y,
-            BackgroundTransparency = 1,
-            Text = tostring(desc),
-            FontFace = Tokens.Fonts.Regular,
-            TextColor3 = Tokens.Palette.TextMuted,
-            TextSize = 10,
-            TextWrapped = true,
-            TextXAlignment = Enum.TextXAlignment.Left,
-            LayoutOrder = 2,
-            ZIndex = 2,
-        }, textBoxWrap)
-    end
+    }, row)
+    addTextLimit(titleLbl, 10, 21)
 
     local tog = make("TextButton", {
         Name = "Toggle",
-        AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, -8, 0.5, 0),
-        Size = UDim2.new(0, 28, 0, 28),
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.90, 0, 0.5, 0),
+        Size = UDim2.new(0.144, 0, 0.747, 0),
         BackgroundTransparency = 1,
         AutoButtonColor = false,
         Text = "",
@@ -3163,7 +3279,7 @@ function PolarUI:AddToggle(cfg, def, cb, overrideParent)
         Name = "Outer",
         AnchorPoint = Vector2.new(0.5, 0.5),
         Position = UDim2.new(0.5, 0, 0.5, 0),
-        Size = UDim2.new(0.84, 0, 0.84, 0),
+        Size = UDim2.new(0.68, 0, 0.86, 0),
         BackgroundTransparency = 1,
         Image = Tokens.Assets.CheckOuter,
         ImageColor3 = state and Tokens.Palette.AccentNeon or Color3.fromRGB(115, 115, 115),
@@ -3174,7 +3290,7 @@ function PolarUI:AddToggle(cfg, def, cb, overrideParent)
         Name = "Inner",
         AnchorPoint = Vector2.new(0.5, 0.5),
         Position = UDim2.new(0.5, 0, 0.5, 0),
-        Size = state and UDim2.new(0.68, 0, 0.68, 0) or UDim2.new(0, 0, 0, 0),
+        Size = state and UDim2.new(0.60, 0, 0.80, 0) or UDim2.new(0, 0, 0, 0),
         BackgroundTransparency = 1,
         Image = Tokens.Assets.CheckInner,
         ImageColor3 = Tokens.Palette.AccentNeon,
@@ -3187,7 +3303,7 @@ function PolarUI:AddToggle(cfg, def, cb, overrideParent)
             Name = "WARN",
             AnchorPoint = Vector2.new(1, 0),
             Position = UDim2.new(1, -4, 0, -4),
-            Size = UDim2.new(0, 15, 0, 15),
+            Size = UDim2.new(0, 16, 0, 16),
             BackgroundTransparency = 1,
             Image = Tokens.Assets.WarnBadge,
             ImageTransparency = 0.25,
@@ -3196,26 +3312,29 @@ function PolarUI:AddToggle(cfg, def, cb, overrideParent)
         }, row)
     end
 
+    local toggleApi
     local function applyVisual()
         TweenService:Create(outer, TweenInfo.new(0.15), {
             ImageColor3 = state and Tokens.Palette.AccentNeon or Color3.fromRGB(115, 115, 115),
         }):Play()
         TweenService:Create(inner, TweenInfo.new(0.15, Enum.EasingStyle.Back), {
-            Size = state and UDim2.new(0.68, 0, 0.68, 0) or UDim2.new(0, 0, 0, 0),
+            Size = state and UDim2.new(0.60, 0, 0.80, 0) or UDim2.new(0, 0, 0, 0),
             ImageTransparency = state and 0 or 1,
         }):Play()
+        if secObj._PrimaryToggle == toggleApi and secObj._SyncPrimaryPill then
+            secObj._SyncPrimaryPill(state)
+        end
     end
 
     local settingGuard = false
     local function setVal(v, silent)
-        local nextState = (v == true)
-        state = nextState
+        state = (v == true)
         applyVisual()
         if not silent and not settingGuard then
             settingGuard = true
             local ok, err = pcall(callback, state)
             settingGuard = false
-            if not ok then warn("[PolarUI V4 Toggle] " .. tostring(name) .. ": " .. tostring(err)) end
+            if not ok then warn("[PolarUI V4 Toggle] " .. tostring(rawName) .. ": " .. tostring(err)) end
         end
     end
 
@@ -3223,23 +3342,26 @@ function PolarUI:AddToggle(cfg, def, cb, overrideParent)
     row.MouseButton1Click:Connect(onClick)
     tog.MouseButton1Click:Connect(onClick)
 
-    registerControlInSearch(self, innerParent, "Toggle", name, row)
-
-    return {
+    toggleApi = {
         Instance = row,
-        Name = name,
+        Name = rawName,
         Set = function(_, val, silent) setVal(val, silent) end,
         GetValue = function(_) return state end,
         Visible = function(_, b) row.Visible = (b == nil) and (not row.Visible) or (b == true) end,
     }
+
+    -- Wire the section's first toggle directly onto its MINI card pill switch!
+    secObj:BindPrimaryToggle(toggleApi, state)
+    registerControlInSearch(self, secObj, "Toggle", displayName, rawName, row)
+    return toggleApi
 end
 
--- SLIDER (V4 Slider with draggable knob + editable value box)
+-- SLIDER (Exact Gen4 74px Slider + SourceSansPro TextScaled)
 function PolarUI:AddSlider(cfg, min, max, def, cb, overrideParent)
     ensurePrivileges()
-    local name, minVal, maxVal, defaultVal, callback
+    local rawName, minVal, maxVal, defaultVal, callback
     if type(cfg) == "table" then
-        name = cfg.Name or cfg.Title or cfg[1] or "Slider"
+        rawName = cfg.Name or cfg.Title or cfg[1] or "Slider"
         if type(cfg.Default) == "table" then
             minVal = cfg.Default.Min or cfg.Default.MinValue or cfg.Default[1] or 0
             maxVal = cfg.Default.Max or cfg.Default.MaxValue or cfg.Default[2] or 100
@@ -3255,7 +3377,7 @@ function PolarUI:AddSlider(cfg, min, max, def, cb, overrideParent)
         end
         callback = cfg.Callback or function() end
     else
-        name = tostring(cfg)
+        rawName = tostring(cfg)
         minVal = min or 0
         maxVal = max or 100
         defaultVal = def or minVal
@@ -3284,63 +3406,62 @@ function PolarUI:AddSlider(cfg, min, max, def, cb, overrideParent)
     end
 
     local function formatVal(v)
-        if decimals > 0 then
-            return string.format("%." .. decimals .. "f", v) .. suffix
-        end
+        if decimals > 0 then return string.format("%." .. decimals .. "f", v) .. suffix end
         return tostring(math.floor(v + 0.5)) .. suffix
     end
 
-    local innerParent = resolveParent(self, overrideParent)
-    local ord = (innerParent:GetAttribute("Order") or 1) + 1
-    innerParent:SetAttribute("Order", ord)
+    local displayName = compactText(rawName, 24)
+    local secObj = resolveSection(self, overrideParent)
+    local col, ord = secObj:NextColumn()
 
     local currentVal = defaultVal
     local card = make("Frame", {
-        Name = "Slider_" .. name,
-        Size = UDim2.new(1, 0, 0, 60),
+        Name = "Slider",
+        Size = UDim2.new(1, 0, 0, 74),
         BackgroundTransparency = 1,
         LayoutOrder = ord,
         ZIndex = 4,
-    }, innerParent)
+    }, col)
     local sGrad = addGradientFrame(card, UDim.new(0, 10), Tokens.Gradients.RowFill, Tokens.Gradients.TileStroke, 2, -90, -85, 1)
-    attachCardHover(card, sGrad, 0.6)
+    attachCardHover(card, sGrad, 0.58)
 
-    make("TextLabel", {
+    local lbl = make("TextLabel", {
         Name = "Title",
         AnchorPoint = Vector2.new(0, 0.5),
-        Position = UDim2.new(0, 10, 0.29, 0),
-        Size = UDim2.new(0.70, -10, 0, 18),
+        Position = UDim2.new(0.06, 0, 0.285, 0),
+        Size = UDim2.new(0.64, 0, 0.365, 0),
         BackgroundTransparency = 1,
         RichText = true,
-        Text = name,
+        Text = displayName,
         FontFace = Tokens.Fonts.SemiBold,
         TextColor3 = Tokens.Palette.TextWhite,
-        TextSize = 12,
-        TextTruncate = Enum.TextTruncate.AtEnd,
+        TextScaled = true,
         TextXAlignment = Enum.TextXAlignment.Left,
         ZIndex = 2,
     }, card)
+    addTextLimit(lbl, 10, 20)
 
     local amtBox = make("TextBox", {
         Name = "Amount",
         AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, -10, 0.29, 0),
-        Size = UDim2.new(0.28, 0, 0, 18),
+        Position = UDim2.new(0.94, 0, 0.285, 0),
+        Size = UDim2.new(0.28, 0, 0.365, 0),
         BackgroundTransparency = 1,
         Text = formatVal(currentVal),
         FontFace = Tokens.Fonts.SemiBoldItalic,
-        TextColor3 = Tokens.Palette.AccentNeon,
-        TextSize = 12,
+        TextColor3 = Tokens.Palette.TextWhite,
+        TextScaled = true,
         TextXAlignment = Enum.TextXAlignment.Right,
         ClearTextOnFocus = false,
         ZIndex = 3,
     }, card)
+    addTextLimit(amtBox, 10, 20)
 
     local track = make("Frame", {
         Name = "SliderFrame",
         AnchorPoint = Vector2.new(0.5, 0.5),
         Position = UDim2.new(0.5, 0, 0.72, 0),
-        Size = UDim2.new(0.88, 0, 0, 6),
+        Size = UDim2.new(0.88, 0, 0, 7),
         BackgroundColor3 = Tokens.Palette.TextWhite,
         BorderSizePixel = 0,
         ZIndex = 2,
@@ -3363,7 +3484,7 @@ function PolarUI:AddSlider(cfg, min, max, def, cb, overrideParent)
         Name = "Marker",
         AnchorPoint = Vector2.new(0.5, 0.5),
         Position = UDim2.new(initA, 0, 0.5, 0),
-        Size = UDim2.new(0, 18, 0, 18),
+        Size = UDim2.new(0, 20, 0, 20),
         BackgroundTransparency = 1,
         Image = Tokens.Assets.SliderKnob,
         ImageColor3 = Tokens.Palette.AccentNeon,
@@ -3375,7 +3496,7 @@ function PolarUI:AddSlider(cfg, min, max, def, cb, overrideParent)
         Name = "Hitbox",
         AnchorPoint = Vector2.new(0.5, 0.5),
         Position = UDim2.new(0.5, 0, 0.5, 0),
-        Size = UDim2.new(1, 14, 0, 26),
+        Size = UDim2.new(1, 14, 0, 28),
         BackgroundTransparency = 1,
         Text = "",
         ZIndex = 4,
@@ -3383,13 +3504,9 @@ function PolarUI:AddSlider(cfg, min, max, def, cb, overrideParent)
 
     local function setNum(newV, silent)
         local n = tonumber(newV) or minVal
-        if step and step > 0 then
-            n = math.floor((n - minVal) / step + 0.5) * step + minVal
-        end
+        if step and step > 0 then n = math.floor((n - minVal) / step + 0.5) * step + minVal end
         n = math.clamp(n, minVal, maxVal)
-        if decimals > 0 then
-            n = tonumber(string.format("%." .. decimals .. "f", n)) or n
-        end
+        if decimals > 0 then n = tonumber(string.format("%." .. decimals .. "f", n)) or n end
         currentVal = n
         local a = (maxVal > minVal) and ((n - minVal) / (maxVal - minVal)) or 0
         fill.Size = UDim2.new(a, 0, 1, 0)
@@ -3397,7 +3514,7 @@ function PolarUI:AddSlider(cfg, min, max, def, cb, overrideParent)
         amtBox.Text = formatVal(n)
         if not silent then
             local ok, err = pcall(callback, n)
-            if not ok then warn("[PolarUI V4 Slider] " .. tostring(name) .. ": " .. tostring(err)) end
+            if not ok then warn("[PolarUI V4 Slider] " .. tostring(rawName) .. ": " .. tostring(err)) end
         end
     end
 
@@ -3432,67 +3549,56 @@ function PolarUI:AddSlider(cfg, min, max, def, cb, overrideParent)
         if parsed then setNum(parsed, false) else amtBox.Text = formatVal(currentVal) end
     end)
 
-    registerControlInSearch(self, innerParent, "Slider", name, card)
+    registerControlInSearch(self, secObj, "Slider", displayName, rawName, card)
 
     return {
         Instance = card,
-        Name = name,
+        Name = rawName,
         Set = function(_, n, silent) setNum(n, silent) end,
         GetValue = function(_) return currentVal end,
         Visible = function(_, b) card.Visible = (b == nil) and (not card.Visible) or (b == true) end,
     }
 end
 
--- DROPDOWN (V4 Collapsible Single / Multi Selector with Built-In Search)
+-- DROPDOWN (Gen4 Selector_Single / Selector_Multiple — clean collapsible 50px -> 204px)
 function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
     ensurePrivileges()
-    local name, options, defaultOption, callback, isMulti
+    local rawName, options, defaultOption, callback, isMulti
     if type(cfg) == "table" then
-        name = cfg.Name or cfg.Title or cfg[1] or "Dropdown"
+        rawName = cfg.Name or cfg.Title or cfg[1] or "Dropdown"
         options = cfg.Options or cfg.Values or {}
         defaultOption = cfg.Default or cfg.Value
         callback = cfg.Callback or function() end
         isMulti = (cfg.Multi == true)
-        if not isMulti and defaultOption == nil then
-            defaultOption = options[1]
-        end
+        if not isMulti and defaultOption == nil then defaultOption = options[1] end
     else
-        name = tostring(cfg)
+        rawName = tostring(cfg)
         options = opt or {}
         defaultOption = def or options[1]
         callback = cb or function() end
         isMulti = false
     end
 
-    local innerParent = resolveParent(self, overrideParent)
-    local ord = (innerParent:GetAttribute("Order") or 1) + 1
-    innerParent:SetAttribute("Order", ord)
+    local displayName = compactText(rawName, 22)
+    local secObj = resolveSection(self, overrideParent)
+    local col, ord = secObj:NextColumn()
 
     local selectedVal = defaultOption or (options[1] or "None")
     local selectedMap = {}
     if isMulti and type(defaultOption) == "table" then
         if #defaultOption > 0 then
-            for _, v in ipairs(defaultOption) do
-                selectedMap[tostring(v)] = true
-            end
+            for _, v in ipairs(defaultOption) do selectedMap[tostring(v)] = true end
         else
-            for k, v in pairs(defaultOption) do
-                if v == true then selectedMap[tostring(k)] = true end
-            end
+            for k, v in pairs(defaultOption) do if v == true then selectedMap[tostring(k)] = true end end
         end
     end
 
     local function getSummaryText()
-        if not isMulti then
-            return tostring(selectedVal or "None")
-        end
-        local total = #options
-        local count = 0
-        for _, optName in ipairs(options) do
-            if selectedMap[tostring(optName)] then count += 1 end
-        end
+        if not isMulti then return compactText(tostring(selectedVal or "None"), 16) end
+        local total, count = #options, 0
+        for _, optName in ipairs(options) do if selectedMap[tostring(optName)] then count += 1 end end
         if total == 0 then return "0/0" end
-        if count == total then return "Todos (" .. tostring(total) .. ")" end
+        if count == total then return "All (" .. tostring(total) .. ")" end
         return tostring(count) .. "/" .. tostring(total)
     end
 
@@ -3505,21 +3611,21 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
             if on then table.insert(outList, optName) end
         end
         local ok, err = pcall(callback, outMap, outList)
-        if not ok then warn("[PolarUI V4 MultiDropdown] " .. tostring(name) .. ": " .. tostring(err)) end
+        if not ok then warn("[PolarUI V4 MultiDropdown] " .. tostring(rawName) .. ": " .. tostring(err)) end
     end
 
-    local collapsedH = 44
-    local expandedH = isMulti and 206 or 184
+    local collapsedH = 50
+    local expandedH = isMulti and 214 or 196
     local expanded = false
 
     local card = make("Frame", {
-        Name = "Dropdown_" .. name,
+        Name = isMulti and "Selector_Multiple" or "Selector_Single",
         Size = UDim2.new(1, 0, 0, collapsedH),
         BackgroundTransparency = 1,
         ClipsDescendants = true,
         LayoutOrder = ord,
         ZIndex = 4,
-    }, innerParent)
+    }, col)
     local dGrad = addGradientFrame(card, UDim.new(0, 10), Tokens.Gradients.PanelFill, Tokens.Gradients.TileStroke, 2, -90, -85, 1)
 
     local headerBtn = make("TextButton", {
@@ -3530,35 +3636,34 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
         Text = "",
         ZIndex = 5,
     }, card)
-    attachCardHover(headerBtn, dGrad, 0.58)
+    attachCardHover(headerBtn, dGrad, 0.56)
 
-    make("TextLabel", {
+    local hTitle = make("TextLabel", {
         Name = "Title",
         AnchorPoint = Vector2.new(0, 0.5),
-        Position = UDim2.new(0, 10, 0.5, 0),
-        Size = UDim2.new(0.54, -10, 0, 28),
+        Position = UDim2.new(0.06, 0, 0.5, 0),
+        Size = UDim2.new(0.54, 0, 0.56, 0),
         BackgroundTransparency = 1,
         RichText = true,
-        Text = name,
+        Text = displayName,
         FontFace = Tokens.Fonts.SemiBold,
         TextColor3 = Tokens.Palette.TextWhite,
-        TextSize = 12,
-        TextWrapped = true,
-        TextTruncate = Enum.TextTruncate.AtEnd,
+        TextScaled = true,
         TextXAlignment = Enum.TextXAlignment.Left,
         ZIndex = 5,
     }, headerBtn)
+    addTextLimit(hTitle, 10, 19)
 
     local badge = make("Frame", {
         AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, -10, 0.5, 0),
-        Size = UDim2.new(0.42, 0, 0, 24),
+        Position = UDim2.new(0.95, 0, 0.5, 0),
+        Size = UDim2.new(0.36, 0, 0, 26),
         BackgroundColor3 = Color3.fromRGB(28, 12, 16),
-        BackgroundTransparency = 0.2,
+        BackgroundTransparency = 0.25,
         ZIndex = 5,
     }, headerBtn)
     make("UICorner", { CornerRadius = UDim.new(0, 6) }, badge)
-    make("UIStroke", { Color = Tokens.Palette.AccentDark, Thickness = 1.2, Transparency = 0.25 }, badge)
+    make("UIStroke", { Color = Tokens.Palette.AccentDark, Thickness = 1.4, Transparency = 0.25 }, badge)
 
     local valLabel = make("TextLabel", {
         Name = "ValLabel",
@@ -3568,7 +3673,7 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
         Text = getSummaryText(),
         FontFace = Tokens.Fonts.SemiBold,
         TextColor3 = Tokens.Palette.TextWhite,
-        TextSize = 11,
+        TextSize = 13,
         TextTruncate = Enum.TextTruncate.AtEnd,
         TextXAlignment = Enum.TextXAlignment.Left,
         ZIndex = 6,
@@ -3582,21 +3687,20 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
         Text = "v",
         FontFace = Tokens.Fonts.Bold,
         TextColor3 = Tokens.Palette.AccentNeon,
-        TextSize = 11,
+        TextSize = 13,
         ZIndex = 6,
     }, badge)
 
-    -- Expanded Selector Area (SearchBox + optional Multi action bar + List)
-    local _, searchTb = buildSearchBox(card, UDim2.new(0.05, 0, 0, 46), UDim2.new(0.90, 0, 0, 24), nil, nil, UDim.new(0.25, 0))
+    local _, searchTb = buildSearchBox(card, UDim2.new(0.055, 0, 0, 52), UDim2.new(0.89, 0, 0, 24), nil, nil, UDim.new(0.25, 0))
 
-    local listTopY = 74
+    local listTopY = 80
     local refreshList
 
     if isMulti then
-        listTopY = 98
+        listTopY = 104
         local bar = make("Frame", {
-            Position = UDim2.new(0.05, 0, 0, 73),
-            Size = UDim2.new(0.90, 0, 0, 20),
+            Position = UDim2.new(0.055, 0, 0, 79),
+            Size = UDim2.new(0.89, 0, 0, 20),
             BackgroundTransparency = 1,
             ZIndex = 5,
         }, card)
@@ -3610,26 +3714,26 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
                 Text = lbl,
                 FontFace = Tokens.Fonts.Bold,
                 TextColor3 = Tokens.Palette.TextWhite,
-                TextSize = 10,
+                TextSize = 12,
                 ZIndex = 6,
             }, bar)
             make("UICorner", { CornerRadius = UDim.new(0, 5) }, qb)
             make("UIStroke", { Color = Tokens.Palette.AccentDark, Thickness = 1, Transparency = 0.35 }, qb)
             qb.MouseButton1Click:Connect(fn)
         end
-        makeQuick("Todos", 0, 0.34, function()
+        makeQuick("All", 0, 0.34, function()
             for _, o in ipairs(options) do selectedMap[tostring(o)] = true end
             valLabel.Text = getSummaryText()
             if refreshList then refreshList(searchTb.Text) end
             fireMultiCallback()
         end)
-        makeQuick("Ninguno", 0.34, 0.34, function()
+        makeQuick("None", 0.34, 0.34, function()
             table.clear(selectedMap)
             valLabel.Text = getSummaryText()
             if refreshList then refreshList(searchTb.Text) end
             fireMultiCallback()
         end)
-        makeQuick("Cerrar", 0.68, 0.32, function()
+        makeQuick("Done", 0.68, 0.32, function()
             expanded = false
             chev.Text = "v"
             TweenService:Create(card, TweenInfo.new(0.16, Enum.EasingStyle.Quart), { Size = UDim2.new(1, 0, 0, collapsedH) }):Play()
@@ -3649,12 +3753,7 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
         CanvasSize = UDim2.new(0, 0, 0, 0),
         ZIndex = 5,
     }, card)
-    make("UIListLayout", {
-        FillDirection = Enum.FillDirection.Vertical,
-        HorizontalAlignment = Enum.HorizontalAlignment.Center,
-        Padding = UDim.new(0, 2),
-        SortOrder = Enum.SortOrder.LayoutOrder,
-    }, list)
+    make("UIListLayout", { FillDirection = Enum.FillDirection.Vertical, HorizontalAlignment = Enum.HorizontalAlignment.Center, Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, list)
 
     refreshList = function(filter)
         local q = string.lower(tostring(filter or ""))
@@ -3667,9 +3766,9 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
                 local isOn = isMulti and (selectedMap[keyStr] == true) or (tostring(selectedVal) == keyStr)
                 local b = make("TextButton", {
                     Name = keyStr,
-                    Size = UDim2.new(0.96, 0, 0, 22),
+                    Size = UDim2.new(0.94, 0, 0, 24),
                     BackgroundColor3 = isOn and Color3.fromRGB(58, 12, 22) or Color3.fromRGB(22, 22, 22),
-                    BackgroundTransparency = isOn and 0.35 or 0.85,
+                    BackgroundTransparency = isOn and 0.45 or 0.92,
                     AutoButtonColor = false,
                     Text = "",
                     LayoutOrder = i,
@@ -3682,17 +3781,17 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
                         Name = "Tick",
                         AnchorPoint = Vector2.new(0, 0.5),
                         Position = UDim2.new(0, 6, 0.5, 0),
-                        Size = UDim2.new(0, 14, 0, 14),
+                        Size = UDim2.new(0, 15, 0, 15),
                         BackgroundTransparency = 1,
                         Image = Tokens.Assets.TickIcon,
                         ImageColor3 = isOn and Tokens.Palette.AccentNeon or Tokens.Palette.TextWhite,
-                        ImageTransparency = isOn and 0 or 0.65,
+                        ImageTransparency = isOn and 0 or 0.55,
                         ScaleType = Enum.ScaleType.Fit,
                         ZIndex = 6,
                     }, b)
                 end
 
-                make("TextLabel", {
+                local ot = make("TextLabel", {
                     Name = "Title",
                     Position = UDim2.new(0, isMulti and 26 or 8, 0, 0),
                     Size = UDim2.new(1, isMulti and -30 or -16, 1, 0),
@@ -3700,12 +3799,12 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
                     Text = keyStr,
                     FontFace = Tokens.Fonts.SemiBold,
                     TextColor3 = isOn and Tokens.Palette.AccentNeon or Tokens.Palette.TextWhite,
-                    TextTransparency = isOn and 0 or 0.25,
-                    TextSize = 12,
-                    TextTruncate = Enum.TextTruncate.AtEnd,
+                    TextTransparency = isOn and 0 or 0.40,
+                    TextScaled = true,
                     TextXAlignment = isMulti and Enum.TextXAlignment.Left or Enum.TextXAlignment.Center,
                     ZIndex = 6,
                 }, b)
+                addTextLimit(ot, 10, 15)
 
                 b.MouseButton1Click:Connect(function()
                     if isMulti then
@@ -3715,47 +3814,39 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
                         fireMultiCallback()
                     else
                         selectedVal = optItem
-                        valLabel.Text = keyStr
+                        valLabel.Text = getSummaryText()
                         expanded = false
                         chev.Text = "v"
                         TweenService:Create(card, TweenInfo.new(0.16, Enum.EasingStyle.Quart), { Size = UDim2.new(1, 0, 0, collapsedH) }):Play()
                         refreshList(searchTb.Text)
                         local ok, err = pcall(callback, optItem)
-                        if not ok then warn("[PolarUI V4 Dropdown] " .. tostring(name) .. ": " .. tostring(err)) end
+                        if not ok then warn("[PolarUI V4 Dropdown] " .. tostring(rawName) .. ": " .. tostring(err)) end
                     end
                 end)
             end
         end
     end
 
-    searchTb:GetPropertyChangedSignal("Text"):Connect(function()
-        refreshList(searchTb.Text)
-    end)
-
+    searchTb:GetPropertyChangedSignal("Text"):Connect(function() refreshList(searchTb.Text) end)
     headerBtn.MouseButton1Click:Connect(function()
         expanded = not expanded
         chev.Text = expanded and "^" or "v"
         if expanded then refreshList(searchTb.Text) end
-        TweenService:Create(card, TweenInfo.new(0.18, Enum.EasingStyle.Quart), {
-            Size = UDim2.new(1, 0, 0, expanded and expandedH or collapsedH),
-        }):Play()
+        TweenService:Create(card, TweenInfo.new(0.18, Enum.EasingStyle.Quart), { Size = UDim2.new(1, 0, 0, expanded and expandedH or collapsedH) }):Play()
     end)
 
     refreshList("")
-    registerControlInSearch(self, innerParent, isMulti and "MultiDrop" or "Dropdown", name, card)
+    registerControlInSearch(self, secObj, isMulti and "MultiDrop" or "Dropdown", displayName, rawName, card)
 
     return {
         Instance = card,
-        Name = name,
+        Name = rawName,
         Set = function(_, optVal)
             if type(optVal) == "table" then
                 if isMulti then
                     table.clear(selectedMap)
-                    if #optVal > 0 then
-                        for _, v in ipairs(optVal) do selectedMap[tostring(v)] = true end
-                    else
-                        for k, v in pairs(optVal) do if v == true then selectedMap[tostring(k)] = true end end
-                    end
+                    if #optVal > 0 then for _, v in ipairs(optVal) do selectedMap[tostring(v)] = true end
+                    else for k, v in pairs(optVal) do if v == true then selectedMap[tostring(k)] = true end end end
                     valLabel.Text = getSummaryText()
                     refreshList(searchTb.Text)
                 else
@@ -3764,21 +3855,13 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
                 end
             else
                 selectedVal = optVal
-                valLabel.Text = tostring(optVal)
+                valLabel.Text = getSummaryText()
                 refreshList(searchTb.Text)
                 pcall(callback, optVal)
             end
         end,
-        SetValues = function(_, newOpts)
-            options = type(newOpts) == "table" and newOpts or {}
-            valLabel.Text = getSummaryText()
-            refreshList(searchTb.Text)
-        end,
-        UpdateValues = function(_, newOpts)
-            options = type(newOpts) == "table" and newOpts or {}
-            valLabel.Text = getSummaryText()
-            refreshList(searchTb.Text)
-        end,
+        SetValues = function(_, newOpts) options = type(newOpts) == "table" and newOpts or {}; valLabel.Text = getSummaryText(); refreshList(searchTb.Text) end,
+        UpdateValues = function(_, newOpts) options = type(newOpts) == "table" and newOpts or {}; valLabel.Text = getSummaryText(); refreshList(searchTb.Text) end,
         Refresh = function(_, newOpts, optDefault)
             if type(newOpts) == "table" then
                 options = newOpts
@@ -3796,25 +3879,25 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
     }
 end
 
--- BUTTON (V4 Outlined Crimson Button)
+-- BUTTON (Exact Gen4 38px Outlined Crimson Button + SourceSansPro TextScaled)
 function PolarUI:AddButton(cfg, cb, overrideParent)
     ensurePrivileges()
-    local name, callback
+    local rawName, callback
     if type(cfg) == "table" then
-        name = cfg.Name or cfg.Title or cfg[1] or "Button"
+        rawName = cfg.Name or cfg.Title or cfg[1] or "Button"
         callback = cfg.Callback or function() end
     else
-        name = tostring(cfg)
+        rawName = tostring(cfg)
         callback = cb or function() end
     end
 
-    local innerParent = resolveParent(self, overrideParent)
-    local ord = (innerParent:GetAttribute("Order") or 1) + 1
-    innerParent:SetAttribute("Order", ord)
+    local displayName = compactText(rawName, 26)
+    local secObj = resolveSection(self, overrideParent)
+    local col, ord = secObj:NextColumn()
 
     local btn = make("TextButton", {
-        Name = "Btn_" .. name,
-        Size = UDim2.new(1, 0, 0, 34),
+        Name = "Button",
+        Size = UDim2.new(1, 0, 0, 38),
         BackgroundColor3 = Tokens.Palette.AccentBright,
         BackgroundTransparency = 1,
         BorderSizePixel = 0,
@@ -3823,28 +3906,23 @@ function PolarUI:AddButton(cfg, cb, overrideParent)
         Text = "",
         LayoutOrder = ord,
         ZIndex = 4,
-    }, innerParent)
+    }, col)
     make("UICorner", { CornerRadius = UDim.new(0, 10) }, btn)
-    make("UIStroke", {
-        Color = Tokens.Palette.AccentStroke,
-        Thickness = 1.5,
-        Transparency = 0.25,
-        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-    }, btn)
+    make("UIStroke", { Color = Tokens.Palette.AccentStroke, Thickness = 1.5, Transparency = 0.25, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, btn)
 
     local lbl = make("TextLabel", {
         Name = "Title",
         AnchorPoint = Vector2.new(0.5, 0.5),
         Position = UDim2.new(0.5, 0, 0.5, 0),
-        Size = UDim2.new(0.92, 0, 0.78, 0),
+        Size = UDim2.new(0.92, 0, 0.60, 0),
         BackgroundTransparency = 1,
-        Text = name,
+        Text = displayName,
         FontFace = Tokens.Fonts.SemiBold,
         TextColor3 = Tokens.Palette.AccentBright,
-        TextSize = 13,
-        TextTruncate = Enum.TextTruncate.AtEnd,
+        TextScaled = true,
         ZIndex = 2,
     }, btn)
+    addTextLimit(lbl, 11, 20)
 
     btn.MouseEnter:Connect(function()
         TweenService:Create(btn, TweenInfo.new(0.14), { BackgroundTransparency = 0.84 }):Play()
@@ -3857,26 +3935,24 @@ function PolarUI:AddButton(cfg, cb, overrideParent)
     btn.MouseButton1Click:Connect(function()
         TweenService:Create(btn, TweenInfo.new(0.08), { BackgroundTransparency = 0.65 }):Play()
         task.delay(0.1, function()
-            if btn and btn.Parent then
-                TweenService:Create(btn, TweenInfo.new(0.14), { BackgroundTransparency = 1 }):Play()
-            end
+            if btn and btn.Parent then TweenService:Create(btn, TweenInfo.new(0.14), { BackgroundTransparency = 1 }):Play() end
         end)
         local ok, err = pcall(callback)
-        if not ok then warn("[PolarUI V4 Button] " .. tostring(name) .. ": " .. tostring(err)) end
+        if not ok then warn("[PolarUI V4 Button] " .. tostring(rawName) .. ": " .. tostring(err)) end
     end)
 
-    registerControlInSearch(self, innerParent, "Button", name, btn)
+    registerControlInSearch(self, secObj, "Button", displayName, rawName, btn)
 
     return {
         Instance = btn,
-        Name = name,
-        Set = function(_, newName) lbl.Text = tostring(newName) end,
+        Name = rawName,
+        Set = function(_, newName) lbl.Text = compactText(newName, 26) end,
         Fire = function(_) pcall(callback) end,
         Visible = function(_, b) btn.Visible = (b == nil) and (not btn.Visible) or (b == true) end,
     }
 end
 
--- PARAGRAPH (V4 Auto-Sizing Telemetry / Status Card)
+-- PARAGRAPH (Exact Gen4 SourceSansPro SemiBold Info Card)
 function PolarUI:AddParagraph(cfg, textArg, overrideParent)
     ensurePrivileges()
     local titleText, descText
@@ -3888,18 +3964,17 @@ function PolarUI:AddParagraph(cfg, textArg, overrideParent)
         descText = tostring(textArg or "")
     end
 
-    local innerParent = resolveParent(self, overrideParent)
-    local ord = (innerParent:GetAttribute("Order") or 1) + 1
-    innerParent:SetAttribute("Order", ord)
+    local secObj = resolveSection(self, overrideParent)
+    local col, ord = secObj:NextColumn()
 
     local card = make("Frame", {
-        Name = "Card_" .. titleText,
+        Name = "Paragraph",
         Size = UDim2.new(1, 0, 0, 0),
         AutomaticSize = Enum.AutomaticSize.Y,
         BackgroundTransparency = 1,
         LayoutOrder = ord,
         ZIndex = 4,
-    }, innerParent)
+    }, col)
     addGradientFrame(card, UDim.new(0, 10), Tokens.Gradients.RowFill, Tokens.Gradients.TileStroke, 2, -90, -85, 1)
 
     local content = make("Frame", {
@@ -3909,52 +3984,42 @@ function PolarUI:AddParagraph(cfg, textArg, overrideParent)
         BackgroundTransparency = 1,
         ZIndex = 2,
     }, card)
-    make("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, content)
-    make("UIListLayout", { FillDirection = Enum.FillDirection.Vertical, Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, content)
+    make("UIPadding", { PaddingTop = UDim.new(0, 9), PaddingBottom = UDim.new(0, 9), PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, content)
+    make("UIListLayout", { FillDirection = Enum.FillDirection.Vertical, Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, content)
 
     local titleLbl = make("TextLabel", {
         Name = "Title",
-        Size = UDim2.new(1, 0, 0, 16),
+        Size = UDim2.new(1, 0, 0, 18),
         BackgroundTransparency = 1,
         RichText = true,
-        Text = tostring(titleText),
+        Text = compactText(titleText, 28),
         FontFace = Tokens.Fonts.Bold,
-        TextColor3 = Tokens.Palette.TextWhite,
-        TextSize = 12,
+        TextColor3 = Tokens.Palette.AccentNeon,
+        TextSize = 15,
         TextTruncate = Enum.TextTruncate.AtEnd,
         TextXAlignment = Enum.TextXAlignment.Left,
         LayoutOrder = 1,
         ZIndex = 2,
     }, content)
 
-    make("Frame", {
-        Name = "Divider",
-        Size = UDim2.new(1, 0, 0, 1),
-        BackgroundColor3 = Tokens.Palette.AccentDark,
-        BackgroundTransparency = 0.55,
-        BorderSizePixel = 0,
-        LayoutOrder = 2,
-        ZIndex = 2,
-    }, content)
-
     local descLbl = make("TextLabel", {
         Name = "DescLabel",
-        Size = UDim2.new(1, 0, 0, 14),
+        Size = UDim2.new(1, 0, 0, 16),
         AutomaticSize = Enum.AutomaticSize.Y,
         BackgroundTransparency = 1,
         RichText = true,
         Text = tostring(descText),
-        FontFace = Tokens.Fonts.Regular,
-        TextColor3 = Tokens.Palette.TextLight,
-        TextSize = 11,
+        FontFace = Tokens.Fonts.SemiBold,
+        TextColor3 = Tokens.Palette.TextWhite,
+        TextSize = 13,
         TextWrapped = true,
         TextXAlignment = Enum.TextXAlignment.Left,
         TextYAlignment = Enum.TextYAlignment.Top,
-        LayoutOrder = 3,
+        LayoutOrder = 2,
         ZIndex = 2,
     }, content)
 
-    registerControlInSearch(self, innerParent, "Info", titleText, card)
+    registerControlInSearch(self, secObj, "Info", compactText(titleText, 24), titleText, card)
 
     return {
         Instance = card,
@@ -3962,7 +4027,7 @@ function PolarUI:AddParagraph(cfg, textArg, overrideParent)
         Desc = descLbl,
         Set = function(_, newCfg)
             if type(newCfg) == "table" then
-                if newCfg.Title then titleLbl.Text = tostring(newCfg.Title) end
+                if newCfg.Title then titleLbl.Text = compactText(newCfg.Title, 28) end
                 if newCfg.Text or newCfg.Desc or newCfg.Content then
                     descLbl.Text = tostring(newCfg.Text or newCfg.Desc or newCfg.Content)
                 end
@@ -3970,159 +4035,151 @@ function PolarUI:AddParagraph(cfg, textArg, overrideParent)
                 descLbl.Text = tostring(newCfg)
             end
         end,
-        SetTitle = function(_, t) titleLbl.Text = tostring(t) end,
+        SetTitle = function(_, t) titleLbl.Text = compactText(t, 28) end,
         SetDesc = function(_, d) descLbl.Text = tostring(d) end,
         SetText = function(_, d) descLbl.Text = tostring(d) end,
         Visible = function(_, b) card.Visible = (b == nil) and (not card.Visible) or (b == true) end,
     }
 end
 
--- TEXTBOX (V4 Textbox2)
+-- TEXTBOX (Exact Gen4 86px Textbox2 + SourceSansPro TextScaled)
 function PolarUI:AddTextBox(cfg, ph, def, cb, overrideParent)
     ensurePrivileges()
-    local name, placeholder, defaultVal, callback
+    local rawName, placeholder, defaultVal, callback
     if type(cfg) == "table" then
-        name = cfg.Name or cfg.Title or cfg[1] or "Input"
-        placeholder = cfg.PlaceholderText or cfg.Placeholder or "Escribe aqui..."
+        rawName = cfg.Name or cfg.Title or cfg[1] or "Input"
+        placeholder = cfg.PlaceholderText or cfg.Placeholder or "Type something ..."
         defaultVal = cfg.Default or cfg.Value or ""
         callback = cfg.Callback or function() end
     else
-        name = tostring(cfg)
-        placeholder = ph or "Escribe aqui..."
+        rawName = tostring(cfg)
+        placeholder = ph or "Type something ..."
         defaultVal = def or ""
         callback = cb or function() end
     end
 
-    local innerParent = resolveParent(self, overrideParent)
-    local ord = (innerParent:GetAttribute("Order") or 1) + 1
-    innerParent:SetAttribute("Order", ord)
+    local displayName = compactText(rawName, 26)
+    local secObj = resolveSection(self, overrideParent)
+    local col, ord = secObj:NextColumn()
 
     local card = make("Frame", {
-        Name = "TextBox_" .. name,
-        Size = UDim2.new(1, 0, 0, 66),
+        Name = "Textbox2",
+        Size = UDim2.new(1, 0, 0, 86),
         BackgroundTransparency = 1,
         LayoutOrder = ord,
         ZIndex = 4,
-    }, innerParent)
+    }, col)
     addGradientFrame(card, UDim.new(0, 10), Tokens.Gradients.RowFill, Tokens.Gradients.TileStroke, 2, -90, -85, 1)
 
-    make("TextLabel", {
+    local lbl = make("TextLabel", {
         Name = "Title",
         AnchorPoint = Vector2.new(0, 0.5),
-        Position = UDim2.new(0, 10, 0.24, 0),
-        Size = UDim2.new(1, -20, 0, 18),
+        Position = UDim2.new(0.06, 0, 0.22, 0),
+        Size = UDim2.new(0.88, 0, 0.29, 0),
         BackgroundTransparency = 1,
         RichText = true,
-        Text = name,
+        Text = displayName,
         FontFace = Tokens.Fonts.SemiBold,
         TextColor3 = Tokens.Palette.TextWhite,
-        TextSize = 12,
-        TextTruncate = Enum.TextTruncate.AtEnd,
+        TextScaled = true,
         TextXAlignment = Enum.TextXAlignment.Left,
         ZIndex = 2,
     }, card)
+    addTextLimit(lbl, 10, 19)
 
     local boxWrap = make("Frame", {
         AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.new(0.5, 0, 0.67, 0),
-        Size = UDim2.new(0.92, 0, 0, 26),
+        Position = UDim2.new(0.5, 0, 0.65, 0),
+        Size = UDim2.new(0.91, 0, 0, 34),
         BackgroundColor3 = Color3.fromRGB(0, 0, 0),
-        BackgroundTransparency = 0.72,
+        BackgroundTransparency = 0.75,
         BorderSizePixel = 0,
         ZIndex = 2,
     }, card)
     make("UICorner", { CornerRadius = UDim.new(0, 8) }, boxWrap)
-    local bst = make("UIStroke", { Color = Color3.fromRGB(255, 255, 255), Thickness = 2, ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual }, boxWrap)
+    local bst = make("UIStroke", { Color = Color3.fromRGB(255, 255, 255), Thickness = 2.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual }, boxWrap)
     make("UIGradient", {
-        Color = ColorSequence.new({
-            ColorSequenceKeypoint.new(0, Tokens.Palette.AccentDark),
-            ColorSequenceKeypoint.new(1, Tokens.Palette.AccentDark),
-        }),
-        Transparency = NumberSequence.new({
-            NumberSequenceKeypoint.new(0, 0),
-            NumberSequenceKeypoint.new(0.18, 1),
-            NumberSequenceKeypoint.new(1, 1),
-        }),
+        Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Tokens.Palette.AccentDark), ColorSequenceKeypoint.new(1, Tokens.Palette.AccentDark) }),
+        Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0), NumberSequenceKeypoint.new(0.14, 1), NumberSequenceKeypoint.new(1, 1) }),
         Rotation = -90,
     }, bst)
 
     local tb = make("TextBox", {
         Name = "Box",
-        Position = UDim2.new(0, 6, 0, 0),
-        Size = UDim2.new(1, -12, 1, 0),
+        Position = UDim2.new(0, 8, 0, 0),
+        Size = UDim2.new(1, -16, 1, 0),
         BackgroundTransparency = 1,
         Text = tostring(defaultVal),
         PlaceholderText = tostring(placeholder),
         PlaceholderColor3 = Color3.fromRGB(128, 128, 128),
         FontFace = Tokens.Fonts.SemiBoldItalic,
         TextColor3 = Tokens.Palette.TextWhite,
-        TextSize = 12,
+        TextScaled = true,
         ClearTextOnFocus = false,
         ZIndex = 3,
     }, boxWrap)
+    addTextLimit(tb, 10, 18)
 
     tb.FocusLost:Connect(function()
         local ok, err = pcall(callback, tb.Text)
-        if not ok then warn("[PolarUI V4 TextBox] " .. tostring(name) .. ": " .. tostring(err)) end
+        if not ok then warn("[PolarUI V4 TextBox] " .. tostring(rawName) .. ": " .. tostring(err)) end
     end)
 
-    registerControlInSearch(self, innerParent, "Input", name, card)
+    registerControlInSearch(self, secObj, "Input", displayName, rawName, card)
 
     return {
         Instance = card,
-        Name = name,
-        Set = function(_, val)
-            tb.Text = tostring(val)
-            pcall(callback, tb.Text)
-        end,
+        Name = rawName,
+        Set = function(_, val) tb.Text = tostring(val); pcall(callback, tb.Text) end,
         GetValue = function(_) return tb.Text end,
         Visible = function(_, b) card.Visible = (b == nil) and (not card.Visible) or (b == true) end,
     }
 end
 
--- COLOR PICKER (V4 Expandable HSV ColorPicker)
+-- COLOR PICKER (Exact Gen4 54px -> 146px HSV ColorPicker)
 function PolarUI:AddColorPicker(cfg, def, cb, overrideParent)
     ensurePrivileges()
-    local name = (type(cfg) == "table" and (cfg.Name or cfg.Title)) or tostring(cfg or "Color")
+    local rawName = (type(cfg) == "table" and (cfg.Name or cfg.Title)) or tostring(cfg or "Color")
+    local displayName = compactText(rawName, 22)
     local curColor = (type(cfg) == "table" and cfg.Default) or def or Tokens.Palette.AccentBright
     local callback = (type(cfg) == "table" and cfg.Callback) or cb or function() end
 
-    local innerParent = resolveParent(self, overrideParent)
-    local ord = (innerParent:GetAttribute("Order") or 1) + 1
-    innerParent:SetAttribute("Order", ord)
+    local secObj = resolveSection(self, overrideParent)
+    local col, ord = secObj:NextColumn()
 
     local h, s, v = curColor:ToHSV()
     local expanded = false
 
     local card = make("Frame", {
-        Name = "ColorPicker_" .. name,
-        Size = UDim2.new(1, 0, 0, 44),
+        Name = "ColorPicker",
+        Size = UDim2.new(1, 0, 0, 52),
         BackgroundTransparency = 1,
         ClipsDescendants = true,
         LayoutOrder = ord,
         ZIndex = 4,
-    }, innerParent)
+    }, col)
     addGradientFrame(card, UDim.new(0, 10), Tokens.Gradients.RowFill, Tokens.Gradients.TileStroke, 2, -90, -85, 1)
 
-    make("TextLabel", {
+    local lbl = make("TextLabel", {
         Name = "Title",
         AnchorPoint = Vector2.new(0, 0.5),
-        Position = UDim2.new(0, 10, 0, 22),
-        Size = UDim2.new(0.62, -10, 0, 20),
+        Position = UDim2.new(0.06, 0, 0, 26),
+        Size = UDim2.new(0.60, 0, 0, 26),
         BackgroundTransparency = 1,
-        Text = name,
+        Text = displayName,
         FontFace = Tokens.Fonts.SemiBold,
         TextColor3 = Tokens.Palette.TextWhite,
-        TextSize = 12,
+        TextScaled = true,
         TextXAlignment = Enum.TextXAlignment.Left,
         ZIndex = 2,
     }, card)
+    addTextLimit(lbl, 10, 19)
 
     local swatch = make("TextButton", {
         Name = "Colorbox",
         AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, -10, 0, 22),
-        Size = UDim2.new(0, 52, 0, 20),
+        Position = UDim2.new(0.94, 0, 0, 26),
+        Size = UDim2.new(0, 56, 0, 22),
         BackgroundColor3 = curColor,
         BorderSizePixel = 0,
         AutoButtonColor = false,
@@ -4134,47 +4191,18 @@ function PolarUI:AddColorPicker(cfg, def, cb, overrideParent)
 
     local ctrl = make("Frame", {
         AnchorPoint = Vector2.new(0.5, 0),
-        Position = UDim2.new(0.5, 0, 0, 48),
-        Size = UDim2.new(0.92, 0, 0, 84),
+        Position = UDim2.new(0.5, 0, 0, 54),
+        Size = UDim2.new(0.92, 0, 0, 86),
         BackgroundTransparency = 1,
         ZIndex = 5,
     }, card)
-    local rgb = make("ImageLabel", {
-        AnchorPoint = Vector2.new(0, 0.5),
-        Position = UDim2.new(0, 0, 0.5, 0),
-        Size = UDim2.new(0.82, 0, 0.88, 0),
-        Image = Tokens.Assets.ColorWheel,
-        ScaleType = Enum.ScaleType.Stretch,
-        ZIndex = 5,
-    }, ctrl)
+    local rgb = make("ImageLabel", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.new(0.82, 0, 0.86, 0), Image = Tokens.Assets.ColorWheel, ScaleType = Enum.ScaleType.Stretch, ZIndex = 5 }, ctrl)
     make("UICorner", { CornerRadius = UDim.new(0, 5) }, rgb)
-    local rgbDot = make("Frame", {
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.new(h, 0, 1 - s, 0),
-        Size = UDim2.new(0, 6, 0, 6),
-        BackgroundColor3 = Color3.fromRGB(255, 255, 255),
-        BorderSizePixel = 1,
-        ZIndex = 6,
-    }, rgb)
+    local rgbDot = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(h, 0, 1 - s, 0), Size = UDim2.new(0, 6, 0, 6), BackgroundColor3 = Color3.fromRGB(255, 255, 255), BorderSizePixel = 1, ZIndex = 6 }, rgb)
 
-    local valBar = make("ImageLabel", {
-        AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, 0, 0.5, 0),
-        Size = UDim2.new(0.12, 0, 0.88, 0),
-        Image = Tokens.Assets.ColorValue,
-        ImageColor3 = Color3.fromHSV(h, s, 1),
-        BackgroundColor3 = Color3.fromRGB(0, 0, 0),
-        ZIndex = 5,
-    }, ctrl)
+    local valBar = make("ImageLabel", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.new(0.12, 0, 0.86, 0), Image = Tokens.Assets.ColorValue, ImageColor3 = Color3.fromHSV(h, s, 1), BackgroundColor3 = Color3.fromRGB(0, 0, 0), ZIndex = 5 }, ctrl)
     make("UICorner", { CornerRadius = UDim.new(0, 5) }, valBar)
-    local valMark = make("Frame", {
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.new(0.5, 0, 1 - v, 0),
-        Size = UDim2.new(1.2, 2, 0, 4),
-        BackgroundColor3 = Color3.fromRGB(255, 255, 255),
-        BorderSizePixel = 0,
-        ZIndex = 6,
-    }, valBar)
+    local valMark = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 1 - v, 0), Size = UDim2.new(1.2, 2, 0, 4), BackgroundColor3 = Color3.fromRGB(255, 255, 255), BorderSizePixel = 0, ZIndex = 6 }, valBar)
 
     local function applyColor()
         curColor = Color3.fromHSV(h, s, v)
@@ -4222,22 +4250,15 @@ function PolarUI:AddColorPicker(cfg, def, cb, overrideParent)
 
     swatch.MouseButton1Click:Connect(function()
         expanded = not expanded
-        TweenService:Create(card, TweenInfo.new(0.18, Enum.EasingStyle.Quart), {
-            Size = UDim2.new(1, 0, 0, expanded and 140 or 44),
-        }):Play()
+        TweenService:Create(card, TweenInfo.new(0.18, Enum.EasingStyle.Quart), { Size = UDim2.new(1, 0, 0, expanded and 146 or 52) }):Play()
     end)
 
-    registerControlInSearch(self, innerParent, "Color", name, card)
+    registerControlInSearch(self, secObj, "Color", displayName, rawName, card)
 
     return {
         Instance = card,
-        Name = name,
-        Set = function(_, col)
-            if typeof(col) == "Color3" then
-                h, s, v = col:ToHSV()
-                applyColor()
-            end
-        end,
+        Name = rawName,
+        Set = function(_, col3) if typeof(col3) == "Color3" then h, s, v = col3:ToHSV(); applyColor() end end,
         GetValue = function(_) return curColor end,
         Visible = function(_, b) card.Visible = (b == nil) and (not card.Visible) or (b == true) end,
     }

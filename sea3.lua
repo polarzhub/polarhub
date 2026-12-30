@@ -1901,7 +1901,7 @@ if TabQuest then
     })
 
     HornedManToggleObj = TabQuest:AddToggle({
-        Name = "Auto Horned Man (Rainbow Haki)",
+        Name = "Auto Horned Man",
         Default = getgenv().PolarAutoHornedManEnabled == true,
         Callback = function(Value)
             getgenv().PolarAutoHornedManEnabled = Value
@@ -1931,7 +1931,7 @@ if TabQuest then
     })
 
     CitizenToggleObj = TabQuest:AddToggle({
-        Name = "Auto Citizen Quest (Musketeer Hat)",
+        Name = "Auto Citizen Quest",
         Default = getgenv().PolarAutoCitizenEnabled == true,
         Callback = function(Value)
             getgenv().PolarAutoCitizenEnabled = Value
@@ -1964,7 +1964,7 @@ if TabQuest then
     })
 
     TabQuest:AddButton({
-        Name = "Actualizar Estado Misiones",
+        Name = "Actualizar Misiones",
         Callback = function()
             task.spawn(function()
                 local hInfo = Polar.Functions:GetHornedManStatus()
@@ -2027,7 +2027,7 @@ if TabQuest then
     })
 
     TabQuest:AddButton({
-        Name = "Aceptar Mision Seleccionada",
+        Name = "Aceptar Mision",
         Callback = function()
             if not selectedSea3Quest or not CommF then return end
             task.spawn(function()

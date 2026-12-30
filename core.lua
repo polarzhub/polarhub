@@ -3100,7 +3100,7 @@ Polar.Registry:BindToggle(SecBossFarm, {
 local SecSpecialFarm = TabHome:AddSection("Tyrant & Special Farm")
 
 Polar.Registry:BindToggle(SecSpecialFarm, {
-	Name = "Auto Summon Kill Tyrant Of The Skies",
+	Name = "Auto Tyrant Skies",
 	Desc = "turn on auto skill or gun shooting for destroying vases",
 	Default = false,
 	Callback = function(Value)
@@ -3118,7 +3118,7 @@ Polar.Registry:BindToggle(SecSpecialFarm, {
 }, "Polar.AutoDoughKing")
 
 Polar.Registry:BindToggle(SecSpecialFarm, {
-	Name = "Ignore Farm Dough King Item",
+	Name = "Ignore Dough Items",
 	Desc = "only focus on boss and will not try to get chalice",
 	Default = false,
 	Callback = function(Value)

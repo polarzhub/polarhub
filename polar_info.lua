@@ -610,7 +610,7 @@ local function BuildUI()
         Text = (ver and ver.FormatChangelog and ver.FormatChangelog(2)) or "Sin changelog",
     })
     SecVer:AddButton({
-        Name = "Buscar Actualizaciones",
+        Name = "Check Updates",
         Callback = function()
             task.spawn(function()
                 local v = Polar.Version or getgenv().PolarVersion
@@ -626,7 +626,7 @@ local function BuildUI()
         end,
     })
     SecVer:AddButton({
-        Name = "Recargar Polar Hub (Ultima Version)",
+        Name = "Reload Polar Hub",
         Callback = function()
             task.spawn(function()
                 notifyInfo("Polar Hub", "Descargando y recargando ultima version...", 3)
@@ -644,7 +644,7 @@ local function BuildUI()
         end,
     })
     SecVer:AddButton({
-        Name = "Copiar Diagnostico",
+        Name = "Copy Diagnostics",
         Callback = function()
             local report = Info.BuildDiagnosticReport()
             if type(setclipboard) == "function" then
@@ -675,14 +675,14 @@ local function BuildUI()
         end,
     })
     SecLive:AddButton({
-        Name = "Actualizar Monitor Ahora",
+        Name = "Refresh Monitor",
         Callback = function()
             Info.RefreshUI()
             notifyInfo("Info", "Monitor actualizado.", 2)
         end,
     })
     SecLive:AddButton({
-        Name = "Detener Todas las Funciones",
+        Name = "Stop All Features",
         Callback = function()
             Info.StopAllActive()
             notifyInfo("Polar Hub", "Todas las funciones detenidas.", 3)

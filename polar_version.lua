@@ -17,18 +17,25 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 4,
-    Current = "1.5.4",
-    Tag = "v1.5.4",
+    Patch = 5,
+    Current = "1.5.5",
+    Tag = "v1.5.5",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 154,
+    BuildNumber = 155,
     ReleaseDate = "2026-12-29",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.5",
+            date = "2026-12-29",
+            highlights = {
+                "UI V4.1: tipografia 100% SourceSansPro TextScaled exacta, navegacion real en 3 niveles (Pages -> Mini Cards con switch rapido + favoritos -> Config 2 columnas) y etiquetas cortas en todos los modulos",
+            },
+        },
         {
             version = "1.5.4",
             date = "2026-12-29",

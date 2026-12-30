@@ -3360,22 +3360,22 @@ local function BuildStatsUI()
     })
 
     UI.CategoryToggles.Players = BindOrAddToggle(SecMain, {
-        Name = "ESP Jugadores (Marine / Pirata / 20M+ / Aliados)",
+        Name = "ESP Jugadores",
         Default = Config.Players,
         Callback = function(v) GlobalESP:SetLayerEnabled("Players", v); UpdateStatsParagraph() end,
     }, "Polar.ESP.Players")
     UI.CategoryToggles.Bosses = BindOrAddToggle(SecMain, {
-        Name = "ESP Bosses Spawn (Vivos + Timers)",
+        Name = "ESP Bosses Spawn",
         Default = Config.Bosses,
         Callback = function(v) GlobalESP:SetLayerEnabled("Bosses", v); UpdateStatsParagraph() end,
     }, "Polar.ESP.Bosses")
     UI.CategoryToggles.RaidBosses = BindOrAddToggle(SecMain, {
-        Name = "ESP Raid Bosses (Invocados / Tiempo)",
+        Name = "ESP Raid Bosses",
         Default = Config.RaidBosses,
         Callback = function(v) GlobalESP:SetLayerEnabled("RaidBosses", v); UpdateStatsParagraph() end,
     }, "Polar.ESP.RaidBosses")
     UI.CategoryToggles.Boats = BindOrAddToggle(SecMain, {
-        Name = "ESP Barcos (Nombre + Dueno)",
+        Name = "ESP Barcos",
         Default = Config.Boats,
         Callback = function(v) GlobalESP:SetLayerEnabled("Boats", v); UpdateStatsParagraph() end,
     }, "Polar.ESP.Boats")
@@ -3383,12 +3383,12 @@ local function BuildStatsUI()
     -- Seccion Mundo, Islas, Mobs (3) y NPCs (6)
     local SecWorld = TabStats:AddSection("ESP Global - Mundo, Mobs y Frutas")
     UI.CategoryToggles.Mobs = BindOrAddToggle(SecWorld, {
-        Name = "ESP Mobs (3 Islas Mas Cercanas)",
+        Name = "ESP Mobs (3 Islas)",
         Default = Config.Mobs,
         Callback = function(v) GlobalESP:SetLayerEnabled("Mobs", v); UpdateStatsParagraph() end,
     }, "Polar.ESP.Mobs")
     UI.CategoryToggles.NPCs = BindOrAddToggle(SecWorld, {
-        Name = "ESP NPCs (6 Islas Mas Cercanas)",
+        Name = "ESP NPCs (6 Islas)",
         Default = Config.NPCs,
         Callback = function(v) GlobalESP:SetLayerEnabled("NPCs", v); UpdateStatsParagraph() end,
     }, "Polar.ESP.NPCs")
@@ -3398,27 +3398,27 @@ local function BuildStatsUI()
         Callback = function(v) GlobalESP:SetLayerEnabled("Islands", v); UpdateStatsParagraph() end,
     }, "Polar.ESP.Islands")
     UI.CategoryToggles.Fruits = BindOrAddToggle(SecWorld, {
-        Name = "ESP Frutas (Tiradas / Spawneadas)",
+        Name = "ESP Frutas",
         Default = Config.Fruits,
         Callback = function(v) GlobalESP:SetLayerEnabled("Fruits", v); UpdateStatsParagraph() end,
     }, "Polar.ESP.Fruits")
     UI.CategoryToggles.InstinctFruits = BindOrAddToggle(SecWorld, {
-        Name = "ESP Frutas Instinct V2 (Pina / Manzana / Banana)",
+        Name = "ESP Frutas V2",
         Default = Config.InstinctFruits,
         Callback = function(v) GlobalESP:SetLayerEnabled("InstinctFruits", v); UpdateStatsParagraph() end,
     }, "Polar.ESP.InstinctFruits")
     UI.CategoryToggles.Chests = BindOrAddToggle(SecWorld, {
-        Name = "ESP Cofres (Todos los Tipos)",
+        Name = "ESP Cofres",
         Default = Config.Chests,
         Callback = function(v) GlobalESP:SetLayerEnabled("Chests", v); UpdateStatsParagraph() end,
     }, "Polar.ESP.Chests")
     UI.CategoryToggles.Specials = BindOrAddToggle(SecWorld, {
-        Name = "ESP Flores V2 / Mirage Gear / Egg / Raros",
+        Name = "ESP Raros / Mirage",
         Default = Config.Specials,
         Callback = function(v) GlobalESP:SetLayerEnabled("Specials", v); UpdateStatsParagraph() end,
     }, "Polar.ESP.Specials")
     UI.CategoryToggles.Berries = BindOrAddToggle(SecWorld, {
-        Name = "ESP Bayas (Berry Bushes)",
+        Name = "ESP Bayas",
         Default = Config.Berries,
         Callback = function(v) GlobalESP:SetLayerEnabled("Berries", v); UpdateStatsParagraph() end,
     }, "Polar.ESP.Berries")
@@ -3426,27 +3426,27 @@ local function BuildStatsUI()
     -- Seccion Visual y Filtros
     local SecVis = TabStats:AddSection("ESP Global - Visual y Filtros")
     BindOrAddToggle(SecVis, {
-        Name = "Cajas 2D (Jugadores / Mobs / Bosses / Barcos)",
+        Name = "Cajas 2D",
         Default = Config.ShowBoxes2D,
         Callback = function(v) Config.ShowBoxes2D = v; if IsESPEffectivelyActive() then GlobalESP.Refresh() end end,
     }, "Polar.ESP.ShowBoxes2D")
     BindOrAddToggle(SecVis, {
-        Name = "Barras de Vida (HP)",
+        Name = "Barras HP",
         Default = Config.ShowHealthBars,
         Callback = function(v) Config.ShowHealthBars = v; if IsESPEffectivelyActive() then GlobalESP.Refresh() end end,
     }, "Polar.ESP.ShowHealthBars")
     BindOrAddToggle(SecVis, {
-        Name = "Highlights 3D (Cercanos, Max 20)",
+        Name = "Highlights 3D",
         Default = Config.ShowHighlights,
         Callback = function(v) Config.ShowHighlights = v; if IsESPEffectivelyActive() then GlobalESP.Refresh() else ClearHighlights() end end,
     }, "Polar.ESP.ShowHighlights")
     BindOrAddToggle(SecVis, {
-        Name = "Trazadores (Lineas Guia)",
+        Name = "Trazadores",
         Default = Config.ShowTracers,
         Callback = function(v) Config.ShowTracers = v; if IsESPEffectivelyActive() then GlobalESP.Refresh() end end,
     }, "Polar.ESP.ShowTracers")
     BindOrAddToggle(SecVis, {
-        Name = "Modo HUD 2D Roblox (Sin Limite de Distancia)",
+        Name = "HUD 2D Sin Limite",
         Default = Config.UseRobloxBillboards,
         Callback = function(v)
             Config.UseRobloxBillboards = v
@@ -3456,22 +3456,22 @@ local function BuildStatsUI()
         end,
     }, "Polar.ESP.UseRobloxBillboards")
     BindOrAddToggle(SecVis, {
-        Name = "Mostrar Timers Respawn Boss",
+        Name = "Timers Boss Respawn",
         Default = Config.ShowBossTimers,
         Callback = function(v) Config.ShowBossTimers = v; if Config.Enabled then GlobalESP.Refresh() end end,
     }, "Polar.ESP.ShowBossTimers")
     BindOrAddToggle(SecVis, {
-        Name = "Mostrar Instinct V2 en Cooldown",
+        Name = "Instinct V2 Cooldown",
         Default = Config.ShowInactiveInstinct,
         Callback = function(v) Config.ShowInactiveInstinct = v; if Config.Enabled then GlobalESP.Refresh() end end,
     }, "Polar.ESP.ShowInactiveInstinct")
     BindOrAddToggle(SecVis, {
-        Name = "Marines Mismo Equipo = Verde Aliado",
+        Name = "Marines = Aliados",
         Default = Config.TreatMarineTeamAsAlly,
         Callback = function(v) Config.TreatMarineTeamAsAlly = v; if Config.Enabled then GlobalESP.Refresh() end end,
     }, "Polar.ESP.TreatMarineTeamAsAlly")
     BindOrAddSlider(SecVis, {
-        Name = "Distancia Maxima ESP (m)",
+        Name = "Max Distance ESP",
         Min = 1000,
         Max = 35000,
         Default = Config.MaxDistance,
