@@ -40,14 +40,22 @@ end)
 local Polar = getgenv().Polar or {}
 getgenv().Polar = Polar
 
+local function travelTokenIsCurrent(token)
+    local travel = Polar.Travel or getgenv().PolarTravel
+    return token == nil or (travel and travel._cancelToken == token) == true
+end
+
 -- Clean cancel of any prior tween on hot-reload while preserving user preferences
 local myTeleportSession = (tonumber(getgenv()._PolarTeleportSessionId) or 0) + 1
 getgenv()._PolarTeleportSessionId = myTeleportSession
 if Polar.Teleport and type(Polar.Teleport.Cancel) == "function" then
     pcall(function() Polar.Teleport:Cancel() end)
 end
+if Polar.Travel and type(Polar.Travel.Cancel) == "function" then
+    pcall(Polar.Travel.Cancel, Polar.Travel)
+end
 
-local _prevTweenSpeed = (Polar.Teleport and Polar.Teleport.TweenSpeed) or getgenv().PolarTweenSpeed or 175
+local _prevTweenSpeed = math.clamp(tonumber((Polar.Teleport and Polar.Teleport.TweenSpeed) or getgenv().PolarTweenSpeed) or 175, 50, 230)
 local _prevTravel = type(Polar.Travel) == "table" and {
     Enabled = Polar.Travel.Enabled,
     AllowHomeTeleport = Polar.Travel.AllowHomeTeleport,
@@ -62,7 +70,7 @@ Polar.Teleport = Polar.Teleport or {}
 Polar.Teleport.IsTeleporting = false
 Polar.Teleport.ActiveTween = nil
 Polar.Teleport._moveToken = 0
-Polar.Teleport.TweenSpeed = Polar.Teleport.TweenSpeed or getgenv().PolarTweenSpeed or 175
+Polar.Teleport.TweenSpeed = _prevTweenSpeed
 getgenv().PolarTweenSpeed = Polar.Teleport.TweenSpeed
 
 local activeTween = nil
@@ -170,11 +178,12 @@ local function MoveDirectly(targetCFrame, opts)
 
  local arrived = false
  local function GetConfiguredTweenSpeed()
-  if opts.speed and tonumber(opts.speed) and tonumber(opts.speed) > 10 then
-   return math.clamp(tonumber(opts.speed), 10, 350)
+   local requestedSpeed = tonumber(opts.speed)
+   if requestedSpeed and requestedSpeed > 10 then
+    return math.clamp(requestedSpeed, 10, 230)
   end
   local raw = (Polar.Teleport and Polar.Teleport.TweenSpeed) or getgenv().PolarTweenSpeed or 175
-  return math.clamp(tonumber(raw) or 175, 10, 250)
+  return math.clamp(tonumber(raw) or 175, 10, 230)
  end
 
  local function DoTween(cframeTarget)
@@ -670,7 +679,8 @@ local function ExitSubmergedViaSubmarine(targetPos)
  return false
 end
 
-local function EnterSubmergedViaTiki()
+local function EnterSubmergedViaTiki(cancelToken)
+ if not travelTokenIsCurrent(cancelToken) then return false end
  EnsureSubmergedMapLoaded()
  local cChar = LocalPlayer.Character
  local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
@@ -699,6 +709,7 @@ local function EnterSubmergedViaTiki()
   cChar = LocalPlayer.Character
   cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
  end
+ if not travelTokenIsCurrent(cancelToken) then return false end
  if cHrp and (cHrp.Position - swCF.Position).Magnitude > 14 then
   MoveDirectly(swCF * CFrame.new(0, 2, 3))
  end
@@ -711,6 +722,7 @@ local function EnterSubmergedViaTiki()
 
  -- Wait briefly after arrival so server position and NPC streaming sync before remote invoke
  for _ = 1, 8 do
+  if not travelTokenIsCurrent(cancelToken) then return false end
   local npcs = workspace:FindFirstChild("NPCs")
   local npc = npcs and npcs:FindFirstChild("Submarine Worker")
   if npc then
@@ -725,11 +737,13 @@ local function EnterSubmergedViaTiki()
  task.wait(0.25)
 
  for attempt = 1, 3 do
+  if not travelTokenIsCurrent(cancelToken) then return false end
   local okTravel, resTravel = pcall(function()
    return Net:RemoteFunction("SubmarineWorkerSpeak"):InvokeServer("TravelToSubmergedIsland")
   end)
   if okTravel and resTravel then
    for _ = 1, 12 do
+    if not travelTokenIsCurrent(cancelToken) then return false end
     task.wait(0.25)
     local aChar = LocalPlayer.Character
     local aHrp = aChar and aChar:FindFirstChild("HumanoidRootPart")
@@ -777,6 +791,10 @@ getgenv().PolarTravel = Polar.Travel
 do
  local Travel = Polar.Travel
  Travel.Enabled = (Travel.Enabled ~= false)
+ Travel._cancelToken = tonumber(Travel._cancelToken) or 0
+ function Travel:Cancel()
+  self._cancelToken = (tonumber(self._cancelToken) or 0) + 1
+ end
  Travel.AllowHomeTeleport = (Travel.AllowHomeTeleport ~= false)
  Travel.MinSaveSeconds = Travel.MinSaveSeconds or 4.0
  Travel.HomeOverheadSec = 2.4
@@ -1470,12 +1488,13 @@ do
 
  -- Wait stationary for >= 1.0s (up to 3.0s if destination island is still streaming via NewIslandLOD)
  -- after stepping through a Castle portal or Home teleport.
- local function waitForPortalIslandLoad(destCF, destIslandName, clearPadOffset)
+ local function waitForPortalIslandLoad(destCF, destIslandName, clearPadOffset, cancelToken)
   local minWait = tonumber(Travel.PortalLoadWaitSec) or 1.0
   local maxWait = math.max(minWait, tonumber(Travel.PortalMaxStreamWaitSec) or 3.0)
   local holdCF = clearPadOffset and (destCF + clearPadOffset) or destCF
   local tStart = os.clock()
   while true do
+   if not travelTokenIsCurrent(cancelToken) then return false end
    local cChar = LocalPlayer.Character
    local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
    if not cHrp then return false end
@@ -1498,7 +1517,8 @@ do
  end
  Travel.WaitForPortalIslandLoad = waitForPortalIslandLoad
 
- local function execHomeTeleport(step)
+ local function execHomeTeleport(step, cancelToken)
+  if not travelTokenIsCurrent(cancelToken) then return false end
   local canHome, _, homeInfo = Travel.CanUseHomeTeleport({})
   if not canHome or not homeInfo then return false end
   local cChar = LocalPlayer.Character
@@ -1513,9 +1533,24 @@ do
   if busyVal and busyVal:IsA("ValueBase") and busyVal.Value == true then
    local tBusy = os.clock()
    while busyVal.Parent and busyVal.Value == true and (os.clock() - tBusy) < 0.5 do
+    if not travelTokenIsCurrent(cancelToken) then return false end
     task.wait(0.05)
    end
   end
+
+  -- Home teleport needs a stationary character; clear any tween left by the prior route.
+  if not travelTokenIsCurrent(cancelToken) then return false end
+  if Polar.Teleport and type(Polar.Teleport.Cancel) == "function" then
+   pcall(Polar.Teleport.Cancel, Polar.Teleport)
+  end
+  local stopDeadline = os.clock() + 0.75
+  while Polar.Teleport and Polar.Teleport.IsTeleporting == true do
+   if not travelTokenIsCurrent(cancelToken) or os.clock() >= stopDeadline then return false end
+   task.wait(0.05)
+  end
+  if not travelTokenIsCurrent(cancelToken) then return false end
+  canHome, _, homeInfo = Travel.CanUseHomeTeleport({})
+  if not canHome or not homeInfo then return false end
 
   local beforePos = cHrp.Position
 
@@ -1535,6 +1570,7 @@ do
   local arrived = false
   local tStart = os.clock()
   while (os.clock() - tStart) < 2.8 do
+   if not travelTokenIsCurrent(cancelToken) then return false end
    task.wait(0.1)
    local nChar = LocalPlayer.Character
    local nHrp = nChar and nChar:FindFirstChild("HumanoidRootPart")
@@ -1552,16 +1588,17 @@ do
    local aChar = LocalPlayer.Character
    local aHrp = aChar and aChar:FindFirstChild("HumanoidRootPart")
    if aHrp then
-    waitForPortalIslandLoad(aHrp.CFrame, meta.destName or homeInfo.islandName, nil)
+    return waitForPortalIslandLoad(aHrp.CFrame, meta.destName or homeInfo.islandName, nil, cancelToken)
    end
-   return true
+   return travelTokenIsCurrent(cancelToken)
   end
 
   _homeRetryAfter = os.clock() + 12
   return false
  end
 
- local function execRequestEntrancePortal(step)
+ local function execRequestEntrancePortal(step, cancelToken)
+  if not travelTokenIsCurrent(cancelToken) then return false end
   local cChar = LocalPlayer.Character
   local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
   if not cHrp or not CommF then return false end
@@ -1601,6 +1638,7 @@ do
   if okTag and isNativeTp then
    local tWait = os.clock()
    while (os.clock() - tWait) < 1.5 do
+    if not travelTokenIsCurrent(cancelToken) then return false end
     task.wait(0.1)
     cChar = LocalPlayer.Character
     cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
@@ -1617,6 +1655,7 @@ do
   end
 
   for attempt = 1, 2 do
+   if not travelTokenIsCurrent(cancelToken) then return false end
    cChar = LocalPlayer.Character
    cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
    if not cHrp then return false end
@@ -1628,6 +1667,7 @@ do
    cHrp.AssemblyLinearVelocity = Vector3.zero
    cHrp.AssemblyAngularVelocity = Vector3.zero
    task.wait(0.15)
+   if not travelTokenIsCurrent(cancelToken) then return false end
 
    local ok, ret = pcall(function()
     return CommF:InvokeServer("requestEntrance", destVec)
@@ -1656,7 +1696,8 @@ do
   return false
  end
 
- local function execBoatCastlePortalC(step)
+ local function execBoatCastlePortalC(step, cancelToken)
+  if not travelTokenIsCurrent(cancelToken) then return false end
   local cChar = LocalPlayer.Character
   local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
   if not cHrp or not Net then return false end
@@ -1696,6 +1737,7 @@ do
 
   local srcModel = nil
   for _ = 1, 10 do
+   if not travelTokenIsCurrent(cancelToken) then return false end
    local refreshed = {}
    pcall(function() refreshed = CollectionService:GetTagged("BoatCastleTeleporter") end)
    for _, m in ipairs(refreshed) do
@@ -1729,6 +1771,7 @@ do
   cHrp.AssemblyLinearVelocity = Vector3.zero
   cHrp.AssemblyAngularVelocity = Vector3.zero
   task.wait(0.15)
+  if not travelTokenIsCurrent(cancelToken) then return false end
   local tpOk, tpRes = pcall(function()
    return Net:RemoteFunction("BoatCastleTeleporters"):InvokeServer("InitiateTeleport", srcModel)
   end)
@@ -1741,7 +1784,8 @@ do
   return false
  end
 
- local function execSubmarineExitStop(locName)
+ local function execSubmarineExitStop(locName, cancelToken)
+  if not travelTokenIsCurrent(cancelToken) then return false end
   if not Net or not locName then return false end
   local cChar = LocalPlayer.Character
   local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
@@ -1763,6 +1807,7 @@ do
 
   local left = false
   for attempt = 1, 2 do
+   if not travelTokenIsCurrent(cancelToken) then return false end
    local okT, resT = pcall(function()
     return Net:RemoteFunction("SubmarineTransportation"):InvokeServer("InitiateTeleport", locName)
    end)
@@ -1781,6 +1826,7 @@ do
    pcall(function() Net:RemoteFunction("SubmarineTransportation"):InvokeServer("LeaveAbnormally") end)
   end
   for _ = 1, 12 do
+   if not travelTokenIsCurrent(cancelToken) then return false end
    task.wait(0.25)
    local aChar = LocalPlayer.Character
    local aHrp = aChar and aChar:FindFirstChild("HumanoidRootPart")
@@ -1796,6 +1842,7 @@ do
   if not plan or type(plan.steps) ~= "table" or #plan.steps == 0 then
    return false, false
   end
+  local cancelToken = Travel._cancelToken
   Travel.LastRoute = {
    at = os.time(),
    mode = plan.mode,
@@ -1806,18 +1853,26 @@ do
   local anyOk = false
   local allOk = true
   for _, step in ipairs(plan.steps) do
+   if not travelTokenIsCurrent(cancelToken) then
+    allOk = false
+    break
+   end
    local ok = false
    if step.kind == "home_tp" then
-    ok = execHomeTeleport(step)
+    ok = execHomeTeleport(step, cancelToken)
    elseif step.kind == "portal_req" then
-    ok = execRequestEntrancePortal(step)
+    ok = execRequestEntrancePortal(step, cancelToken)
    elseif step.kind == "portal_c" then
-    ok = execBoatCastlePortalC(step)
+    ok = execBoatCastlePortalC(step, cancelToken)
    elseif step.kind == "sub_enter" then
-    ok = EnterSubmergedViaTiki()
+    ok = EnterSubmergedViaTiki(cancelToken)
     if not ok then _portalCooldown["SubEnter"] = os.clock() + 20 end
    elseif step.kind == "sub_exit" then
-    ok = execSubmarineExitStop(step.meta and step.meta.locName or "Tiki Outpost")
+    ok = execSubmarineExitStop(step.meta and step.meta.locName or "Tiki Outpost", cancelToken)
+   end
+   if not travelTokenIsCurrent(cancelToken) then
+    allOk = false
+    break
    end
    if not ok then
     allOk = false
@@ -1834,13 +1889,16 @@ do
   end
   -- Hasta 2 intentos: si el 1er paso falla (ej. Home en combate/CD o portal ocupado), replanifica inmediatamente sin caer en tween manual largo
   local curHrp = hrp
+  local cancelToken = Travel._cancelToken
   for _ = 1, 2 do
+   if not travelTokenIsCurrent(cancelToken) then break end
    if not curHrp or not curHrp.Parent then break end
    local plan = Travel.PlanRoute(curHrp.Position, targetPos, opts)
    if #plan.steps == 0 then
     break
    end
    local _, allOk = Travel.ExecutePlan(plan)
+   if not travelTokenIsCurrent(cancelToken) then break end
    local cChar = LocalPlayer.Character
    curHrp = (cChar and cChar:FindFirstChild("HumanoidRootPart")) or curHrp
    if allOk then
@@ -1871,6 +1929,7 @@ end
 
 function Polar.Teleport:To(targetCFrame, opts)
  opts = type(opts) == "table" and opts or {}
+ local routeCancelToken = Polar.Travel and Polar.Travel._cancelToken
  if typeof(targetCFrame) == "Vector3" then
   targetCFrame = CFrame.new(targetCFrame)
  end
@@ -2162,6 +2221,7 @@ function Polar.Teleport:To(targetCFrame, opts)
   local exited = (Polar.Travel and type(Polar.Travel.ExitSubmergedSmart) == "function")
    and Polar.Travel.ExitSubmergedSmart(targetPos, opts)
    or ExitSubmergedViaSubmarine(targetPos)
+  if not travelTokenIsCurrent(routeCancelToken) then return false end
   local aChar = LocalPlayer.Character
   hrp = (aChar and aChar:FindFirstChild("HumanoidRootPart")) or hrp
   if (not exited) or (not hrp) or IsSea3SubmergedPos(hrp.Position) then
@@ -2173,6 +2233,7 @@ function Polar.Teleport:To(targetCFrame, opts)
  -- Global smart router: Home Point (Sea 1/2/3) + Castle Portals A/B/C (0 Beli, 1-hop/2-hop) & Tiki Submarine shortcut
  if _canUseShortcuts and (not IsSea3SubmergedPos(hrp.Position)) and (not IsSea3SubmergedPos(targetPos)) and (not IsSea3BeautifulDomainPos(hrp.Position)) and (not IsSea3BeautifulDomainPos(targetPos)) then
   hrp = MoveViaSea3SurfaceShortcuts(hrp, targetPos, opts)
+  if not travelTokenIsCurrent(routeCancelToken) then return false end
  end
 
  return MoveDirectly(targetCFrame, opts)

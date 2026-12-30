@@ -229,29 +229,23 @@ local function getChar()
     return c, c:FindFirstChild("HumanoidRootPart"), c:FindFirstChildOfClass("Humanoid")
 end
 
+local DojoMoveGeneration = 0
+
 local function safeMoveTo(cf)
     if typeof(cf) ~= "CFrame" then return false end
-    local _, hrp = getChar()
-    if hrp and (hrp.Position - cf.Position).Magnitude > 2200 then
-        local tr = Polar.Travel or getgenv().PolarTravel
-        if tr and type(tr.PlanRoute) == "function" and type(tr.ExecutePlan) == "function" then
-            local okP, plan = pcall(tr.PlanRoute, hrp.Position, cf.Position)
-            if okP and plan and type(plan) == "table" and plan.steps and #plan.steps > 1 then
-                local okE, moved = pcall(tr.ExecutePlan, plan)
-                if okE and moved ~= false then return true end
-            end
-        end
-    end
+    local moveGeneration = DojoMoveGeneration
     local tp = Polar.Teleport or getgenv().PolarTeleport
     if tp and type(tp.To) == "function" then
-        local ok, moved = pcall(tp.To, tp, cf, { Speed = 340, NoClip = true })
-        if ok and moved ~= false then return true end
+        -- Keep Polar's smart shortcuts, while the generation token cancels stale Dojo routes.
+        local ok, moved = pcall(tp.To, tp, cf)
+        if moveGeneration ~= DojoMoveGeneration then return false end
+        return ok and moved ~= false
     end
-    if hrp then hrp.CFrame = cf; return true end
     return false
 end
 
 local function cancelMove()
+    DojoMoveGeneration += 1
     local tp = Polar.Teleport or getgenv().PolarTeleport
     if tp and type(tp.Cancel) == "function" then pcall(tp.Cancel, tp) end
     local tr = Polar.Travel or getgenv().PolarTravel

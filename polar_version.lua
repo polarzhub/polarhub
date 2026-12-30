@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 33,
-    Current = "1.5.33",
-    Tag = "v1.5.33",
+    Patch = 34,
+    Current = "1.5.34",
+    Tag = "v1.5.34",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 183,
+    BuildNumber = 184,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.34",
+            date = "2026-12-30",
+            highlights = {
+                "Dojo: cancela el movimiento al detectar el cooldown de 12h",
+                "Dojo: conserva atajos con cancelacion inmediata entre pasos",
+                "Tween Polar: limite maximo de velocidad reducido a 230",
+            },
+        },
         {
             version = "1.5.33",
             date = "2026-12-30",

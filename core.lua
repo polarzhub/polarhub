@@ -2954,8 +2954,8 @@ SecMainFarm:AddSlider({
 Polar.Registry:BindSlider(SecMainFarm, {
 	Name = "Tween Speed",
 	Min = 50,
-	Max = 250,
-	Default = math.clamp((Polar.Teleport and Polar.Teleport.TweenSpeed) or getgenv().PolarTweenSpeed or 175, 50, 250),
+	Max = 230,
+	Default = math.clamp((Polar.Teleport and Polar.Teleport.TweenSpeed) or getgenv().PolarTweenSpeed or 175, 50, 230),
 	Step = 5,
 	Callback = function(Value)
 		if Polar.Teleport then Polar.Teleport.TweenSpeed = Value end
