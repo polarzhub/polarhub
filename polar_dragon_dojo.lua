@@ -2108,7 +2108,8 @@ local function BuildUI()
         Callback = function(v)
             Config.AutoUnlockDraco = (v == true)
             if v then
-                if not enforceDracoUnlockContract(State.Snap) then return end
+                -- Let the toggle callback finish before the contract can turn
+                -- this control back off; Set(false, true) waits for this callback.
                 if State.BeltTimeout and not beltCooldownIsActive() then State.BeltRecheckRequested = true end
                 State.DracoTrackedGoal = nil
                 State.WizardStatus = nil

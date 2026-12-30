@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 7,
-    Patch = 1,
-    Current = "1.7.1",
-    Tag = "v1.7.1",
+    Patch = 2,
+    Current = "1.7.2",
+    Tag = "v1.7.2",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 171,
+    BuildNumber = 172,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.7.2",
+            date = "2026-12-30",
+            highlights = {
+                "Forge: reconstruye leases desde el catalogo de recursos y valida los contextos",
+                "Dojo: el cooldown apaga Auto Unlock sin bloquear el callback del toggle",
+                "Dragon Scale: el farm vuelve a recibir movimiento y combate bajo Forge",
+            },
+        },
         {
             version = "1.7.1",
             date = "2026-12-30",

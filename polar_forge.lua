@@ -1332,7 +1332,12 @@ local function arbiterTick()
         end
     end
 
-    for resource in pairs(Forge.Leases) do Forge.Leases[resource] = owners[resource] end
+    -- Released leases are stored as nil, which removes their keys from the table.
+    -- Iterate the canonical resource set or the first released lease would leave
+    -- the table empty and no task context could ever become current again.
+    for resource in pairs(RESOURCE_NAMES) do
+        Forge.Leases[resource] = owners[resource]
+    end
     for _, entry in ipairs(candidates) do
         local t = entry.task
         local grant = grants[t.id]
