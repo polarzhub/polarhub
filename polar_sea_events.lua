@@ -905,6 +905,11 @@ function Util.CancelMovement()
         end
     end)
     pcall(function()
+        if Polar.Travel and type(Polar.Travel.Cancel) == "function" then
+            Polar.Travel:Cancel()
+        end
+    end)
+    pcall(function()
         if Polar.Combat and type(Polar.Combat.ReleaseHover) == "function" then
             Polar.Combat:ReleaseHover()
         end
@@ -11590,6 +11595,10 @@ local function FullStopAll()
     if SeaEvents.Leviathan and type(SeaEvents.Leviathan.Stop) == "function" then
         pcall(SeaEvents.Leviathan.Stop)
     end
+    -- Config.AutoSail=false alone does not release the helm's last throttle/steer.
+    if Boat and type(Boat.StopDrivingNow) == "function" then
+        pcall(Boat.StopDrivingNow)
+    end
     Intel.StopAll()
     Support.RestorePerfectClickAssist()
     Support.RestoreRepairM1UpHook()
@@ -11604,6 +11613,16 @@ local function FullStopAll()
         pcall(function() State.WaterPad:Destroy() end)
         State.WaterPad = nil
     end
+end
+
+function SeaEvents.StopHuntEvents()
+    Config.AutoHuntEvents = false
+    State.ActiveCombat = false
+    State.FastCombatTarget = nil
+    if Combat and type(Combat.StopDodgeWatchers) == "function" then
+        pcall(Combat.StopDodgeWatchers)
+    end
+    Util.CancelMovement()
 end
 
 getgenv()._PolarSeaEventsCleanup = function()

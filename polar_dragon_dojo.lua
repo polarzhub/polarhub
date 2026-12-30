@@ -759,14 +759,28 @@ end
 
 local function restoreSeaEventsMode()
     local se = Polar.SeaEvents or getgenv().PolarSeaEvents
-    if State.SavedSeaConfig and se and se.Config then
-        for key, saved in pairs(State.SavedSeaConfig) do
+    local savedConfig = State.SavedSeaConfig
+    local stopOwnedSail = false
+    local stopOwnedHunt = false
+    if savedConfig and se and se.Config then
+        for key, saved in pairs(savedConfig) do
+            if key == "AutoSail" and saved.value ~= true and saved.managed == true then
+                stopOwnedSail = true
+            elseif key == "AutoHuntEvents" and saved.value ~= true and saved.managed == true then
+                stopOwnedHunt = true
+            end
             if saved.managed ~= nil and se.Config[key] == saved.managed then
                 se.Config[key] = saved.value
             end
         end
     end
     State.SavedSeaConfig = nil
+    if stopOwnedSail and se and se.Boat and type(se.Boat.StopDrivingNow) == "function" then
+        pcall(se.Boat.StopDrivingNow)
+    end
+    if stopOwnedHunt and se and type(se.StopHuntEvents) == "function" then
+        pcall(se.StopHuntEvents)
+    end
 end
 
 local function setEliteAutomation(enabled)

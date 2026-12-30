@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 34,
-    Current = "1.5.34",
-    Tag = "v1.5.34",
+    Patch = 35,
+    Current = "1.5.35",
+    Tag = "v1.5.35",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 184,
+    BuildNumber = 185,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.35",
+            date = "2026-12-30",
+            highlights = {
+                "Dojo: detiene rutas, caza y timon que el Belt habia iniciado",
+                "Stop All: invalida el enrutador y deja el barco sin throttle ni steer",
+                "Sea Events: apaga caza activa cuando Dojo restaura sus opciones",
+            },
+        },
         {
             version = "1.5.34",
             date = "2026-12-30",
