@@ -171,15 +171,15 @@ local State = {
     LastDataFetchAt = 0,
     NoIslandSince = nil,
     AllyMemory = {}, -- [userId] = { role = "Volcano"|"Defend"|"Flex", at = os.clock(), distRelic = num }
-    VisitedBones = setmetatable({}, { __mode = "k" }),
-    FailedEggs = setmetatable({}, { __mode = "k" }),
+    VisitedBones = setmetatable({} :: any, { __mode = "k" }) :: any,
+    FailedEggs = setmetatable({} :: any, { __mode = "k" }) :: any,
     _allyListCache = {},
     _allyNameToId = {},
 }
 
 local _conns = {}
 local _drawings = {}
-local _ui = {}
+local _ui: any = {}
 local _savedYield = nil
 
 local Prehistoric = {
@@ -234,6 +234,16 @@ local function getChar()
     return c, c:FindFirstChild("HumanoidRootPart"), c:FindFirstChildOfClass("Humanoid")
 end
 
+local function currentAutomationContext()
+    local forge = Polar.Forge or getgenv().PolarForge
+    return forge and type(forge.GetCurrentContext) == "function" and forge:GetCurrentContext() or nil
+end
+
+local function automationCurrent()
+    local ctx = currentAutomationContext()
+    return ctx == nil or ctx:IsCurrent()
+end
+
 local function getInstPos(inst)
     if not inst then return nil, nil end
     if inst:IsA("BasePart") then return inst.Position, inst end
@@ -249,32 +259,30 @@ end
 
 local function cancelMove()
     local tp = Polar.Teleport or getgenv().PolarTeleport
-    if tp and type(tp.Cancel) == "function" then pcall(tp.Cancel, tp) end
+    if tp and type(tp.CancelOwner) == "function" then
+        pcall(tp.CancelOwner, tp, "prehistoric_island")
+    elseif tp and type(tp.Cancel) == "function" then
+        pcall(tp.Cancel, tp)
+    end
     local tr = Polar.Travel or getgenv().PolarTravel
-    if tr and type(tr.Cancel) == "function" then pcall(tr.Cancel, tr) end
+    if tr and type(tr.CancelOwner) == "function" then
+        pcall(tr.CancelOwner, tr, "prehistoric_island")
+    elseif tr and type(tr.Cancel) == "function" then
+        pcall(tr.Cancel, tr)
+    end
 end
 
 local function safeMoveTo(cf)
     if typeof(cf) ~= "CFrame" then return false end
-    local _, hrp = getChar()
-    if hrp and (hrp.Position - cf.Position).Magnitude > 2200 then
-        local tr = Polar.Travel or getgenv().PolarTravel
-        if tr and type(tr.PlanRoute) == "function" and type(tr.ExecutePlan) == "function" then
-            local okP, plan = pcall(tr.PlanRoute, hrp.Position, cf.Position)
-            if okP and plan and type(plan) == "table" and plan.steps and #plan.steps > 1 then
-                local okE = pcall(tr.ExecutePlan, plan)
-                if okE then return true end
-            end
-        end
-    end
+    local ctx = currentAutomationContext()
+    if ctx and not ctx:IsCurrent() then return false end
     local tp = Polar.Teleport or getgenv().PolarTeleport
     if tp and type(tp.To) == "function" then
-        local ok = pcall(tp.To, tp, cf, { Speed = 340, NoClip = true })
-        if ok then return true end
-    end
-    if hrp then
-        hrp.CFrame = cf
-        return true
+        local opts = { speed = 230 }
+        if ctx then opts.context = ctx; opts.owner = ctx.id end
+        local teleportTo = tp.To :: any
+        local ok, moved = pcall(function() return teleportTo(tp, cf, opts) end)
+        return ok and moved == true and automationCurrent()
     end
     return false
 end
@@ -282,7 +290,10 @@ end
 local function firePrompt(prompt, holdExtra)
     if not prompt or not prompt.Parent then return false end
     if type(fireproximityprompt) == "function" then
-        local ok = pcall(fireproximityprompt, prompt, (prompt.HoldDuration or 0) + (holdExtra or 0.25))
+        local firePromptFn = fireproximityprompt :: any
+        local ok = pcall(function()
+            firePromptFn(prompt, (prompt.HoldDuration or 0) + (holdExtra or 0.25))
+        end)
         if ok then return true end
     end
     local ok = pcall(function()
@@ -318,13 +329,20 @@ local function equipCombatTool()
 end
 
 local function performAttack(targetModel, targetPos)
+    if not automationCurrent() then return false end
     ensureBuso()
     local tool = equipCombatTool()
 
     local cb = Polar.Combat or getgenv().PolarCombat
     if cb and targetModel and type(cb.ExecuteAttack) == "function" then
         local hitPart = (type(cb.GetValidHitPart) == "function" and cb.GetValidHitPart(targetModel)) or targetModel:FindFirstChild("HumanoidRootPart")
-        local ok, did = pcall(cb.ExecuteAttack, cb, targetModel, hitPart, { minCooldown = 0.03, skipAutoBuso = true })
+        local ctx = currentAutomationContext()
+        local ok, did
+        if ctx then
+            ok, did = ctx:Use("combat", "ExecuteAttack", targetModel, hitPart, { minCooldown = 0.03, skipAutoBuso = true, owner = "prehistoric_island" })
+        else
+            ok, did = pcall(cb.ExecuteAttack, cb, targetModel, hitPart, { minCooldown = 0.03, skipAutoBuso = true, owner = "prehistoric_island" })
+        end
         if ok and did then return true end
     end
     local now = os.clock()
@@ -476,7 +494,9 @@ function Prehistoric.GetOwnedItems(checkCraft)
         if type(inv.GetCount) == "function" then
             local function gc(name)
                 local ok, c = pcall(inv.GetCount, name)
-                return (ok and tonumber(c)) and math.max(0, math.floor(tonumber(c))) or 0
+                local count = tonumber(c)
+                if not ok or not count then return 0 end
+                return math.max(0, math.floor(count))
             end
             res.dinoBones = gc("Dinosaur Bones")
             res.dragonEggs = gc("Dragon Egg")
@@ -1022,6 +1042,7 @@ function Prehistoric.TeleportToRelic()
 end
 
 function Prehistoric.StartEventOnce(silent)
+    if not automationCurrent() then return false end
     local isl = Prehistoric.FindIsland()
     if not isl then
         if not silent then notify("Prehistoric", "Island not active.", 3) end
@@ -1040,7 +1061,9 @@ function Prehistoric.StartEventOnce(silent)
     State.LastStartAttemptAt = os.clock()
     safeMoveTo(CFrame.new(pos + Vector3.new(0, 4, 0)))
     task.wait(0.2)
+    if not automationCurrent() then return false end
     local ok = firePrompt(pp, 0.35)
+    if not automationCurrent() then return false end
     if ok then
         State.DidContribute = false
         State.EggCollectedThisEvent = false
@@ -1140,6 +1163,7 @@ local function fireDestructibleGunAt(targetPos, targetPart)
 end
 
 function Prehistoric.PatchVolcanoRockOnce(rocks)
+    if not automationCurrent() then return false end
     rocks = rocks or Prehistoric.GetActiveVolcanoRocks()
     if #rocks == 0 then return false end
     local target = rocks[1]
@@ -1157,10 +1181,12 @@ function Prehistoric.PatchVolcanoRockOnce(rocks)
         safeMoveTo(aimCF)
         return true
     end
+    if not automationCurrent() then return false end
     pcall(function() hrp.CFrame = aimCF end)
 
     if target.prompt and target.prompt.Enabled then
         if firePrompt(target.prompt, 0.25) then
+            if not automationCurrent() then return false end
             State.RocksPatchedSession += 1
             State.LastCrackClosedAt = os.clock()
             State.DidContribute = true
@@ -1185,11 +1211,12 @@ end
 local function releasePrehistoricHover()
     local cb = Polar.Combat or getgenv().PolarCombat
     if cb and type(cb.ReleaseHover) == "function" then
-        pcall(cb.ReleaseHover, cb, "prehistoric")
+        pcall(cb.ReleaseHover, cb, "prehistoric_island")
     end
 end
 
 function Prehistoric.DefendRelicOnce(enemies)
+    if not automationCurrent() then return false end
     enemies = enemies or Prehistoric.GetRelicEnemies(nil, 550)
     if #enemies == 0 then
         releasePrehistoricHover()
@@ -1200,12 +1227,15 @@ function Prehistoric.DefendRelicOnce(enemies)
     State.LastAction = string.format("Defend %s (%.0fm)", target.model.Name, target.distRelic / 3.57)
     local cb = Polar.Combat or getgenv().PolarCombat
     if cb and type(cb.MaintainHover) == "function" then
-        pcall(cb.MaintainHover, cb, target.hrp, hoverY, {
-            owner = "prehistoric",
+        local ctx = currentAutomationContext()
+        local opts = {
+            owner = "prehistoric_island",
             preventFallState = true,
             snapDist = 16,
             usePlatform = true,
-        })
+        }
+        if ctx then ctx:Use("combat", "MaintainHover", target.hrp, hoverY, opts)
+        else pcall(cb.MaintainHover, cb, target.hrp, hoverY, opts) end
     else
         local _, hrp = getChar()
         if hrp then
@@ -1215,6 +1245,7 @@ function Prehistoric.DefendRelicOnce(enemies)
             end
         end
     end
+    if not automationCurrent() then return false end
     performAttack(target.model, target.pos)
     State.DidContribute = true
     State.MobsHitSession += 1
@@ -1222,6 +1253,7 @@ function Prehistoric.DefendRelicOnce(enemies)
 end
 
 function Prehistoric.CollectEggOnce(silent)
+    if not automationCurrent() then return false end
     if LocalPlayer:GetAttribute("PrehistoricIslandParticipant") ~= true then
         if not silent then notify("Dragon Egg", "Not marked as event participant.", 3) end
         return false
@@ -1252,11 +1284,14 @@ function Prehistoric.CollectEggOnce(silent)
         safeMoveTo(CFrame.new(target.pos + Vector3.new(0, 3, 0)))
         task.wait(0.2)
     end
+    if not automationCurrent() then return false end
     State.LastEggAttemptAt = os.clock()
     State.LastAction = "Collecting Dragon Egg..."
     local before = items.dragonEggs
     local ok = firePrompt(target.prompt, 0.35)
+    if not automationCurrent() then return false end
     task.wait(0.3)
+    if not automationCurrent() then return false end
     local inv = Polar.Inventory or getgenv().PolarInventory
     if inv and type(inv.Refresh) == "function" then
         pcall(inv.Refresh, true)
@@ -1284,6 +1319,7 @@ function Prehistoric.CollectEggOnce(silent)
 end
 
 function Prehistoric.CollectBoneOnce()
+    if not automationCurrent() then return false end
     local items = Prehistoric.GetOwnedItems(false)
     if items.dinoBones >= MAX_DINO_BONES then return false end
     local bones = Prehistoric.GetDinoBonePickups()
@@ -1294,6 +1330,7 @@ function Prehistoric.CollectBoneOnce()
     State.LastAction = string.format("Dino Bone (%.0fm)", target.dist / 3.57)
     safeMoveTo(CFrame.new(target.pos + Vector3.new(0, 2.5, 0)))
     task.wait(0.15)
+    if not automationCurrent() then return false end
     if target.prompt and target.prompt.Enabled then
         firePrompt(target.prompt, 0.2)
     elseif target.touch and target.part and type(firetouchinterest) == "function" then
@@ -1850,7 +1887,11 @@ function Prehistoric.FormatStatusCard()
         if rt and rt:IsA("TextLabel") and rt.Visible then
             local mm, ss = string.match(rt.Text or "", "(%d+):(%d+)")
             if mm and ss then
-                realSec, isRealTimer = tonumber(mm) * 60 + tonumber(ss), true
+                local minutes = tonumber(mm)
+                local seconds = tonumber(ss)
+                if minutes and seconds then
+                    realSec, isRealTimer = minutes * 60 + seconds, true
+                end
             end
         end
     end
@@ -1947,6 +1988,18 @@ local function syncForgeIntent()
     getgenv()._PolarForgeWantPrehistoric = isPrehistoricOwned()
 end
 
+local function setSeaAutoSail(seaEvents, enabled)
+    if not seaEvents or type(seaEvents.Config) ~= "table" then return false end
+    seaEvents.Config.AutoSail = enabled == true
+    if seaEvents.State and type(seaEvents.State._ForgeSavedSeaMode) == "table" then
+        seaEvents.State._ForgeSavedSeaMode.AutoSail = seaEvents.Config.AutoSail == true
+        seaEvents.State._ForgeSavedSeaMode.AutoHuntEvents = seaEvents.Config.AutoHuntEvents == true
+        seaEvents.State._ForgeSavedSeaMode.AutoCollectGems = seaEvents.Config.AutoCollectGems == true
+    end
+    getgenv()._PolarForgeWantSeaEvents = (seaEvents.Config.AutoSail == true or seaEvents.Config.AutoHuntEvents == true)
+    return true
+end
+
 local function setPara(p, txt)
     if not p then return end
     if p.SetDesc then pcall(p.SetDesc, p, txt)
@@ -1954,7 +2007,7 @@ local function setPara(p, txt)
 end
 
 local function stepAutomation()
-    if not isSea3() then return end
+    if not automationCurrent() or not isSea3() then return end
     local isl = Prehistoric.FindIsland()
     local hasIsl = (isl ~= nil)
 
@@ -1987,11 +2040,11 @@ local function stepAutomation()
             local se = Polar.SeaEvents or getgenv().PolarSeaEvents
             if items.volcanicMagnet == 0 then
                 if Config.MagnetMode == "Pause Without Magnet" then
-                    if se and se.Config and se.Config.AutoSail then se.Config.AutoSail = false end
+                    if se and se.Config and se.Config.AutoSail then setSeaAutoSail(se, false) end
                     State.LastAction = string.format("PAUSED: 0 Magnet (BE:%d/15 SM:%d/10)", items.blazeEmber, items.scrapMetal)
                     return
                 elseif Config.MagnetMode == "Auto Craft / Farm" then
-                    if se and se.Config and se.Config.AutoSail then se.Config.AutoSail = false end
+                    if se and se.Config and se.Config.AutoSail then setSeaAutoSail(se, false) end
                     local dojo = Polar.DragonDojo or getgenv().PolarDragonDojo
                     local snap = dojo and dojo.State and dojo.State.Snap or State.CraftSnapshot
                     local hasYellow = (snap and snap.belts and snap.belts.Yellow ~= nil)
@@ -2020,7 +2073,7 @@ local function stepAutomation()
 
             State.NoIslandSince = State.NoIslandSince or os.clock()
             if se and se.Config and not se.Config.AutoSail then
-                se.Config.AutoSail = true
+                setSeaAutoSail(se, true)
                 se.Config.TargetDanger = 6
             end
             State.LastAction = (items.volcanicMagnet > 0)
@@ -2040,7 +2093,7 @@ local function stepAutomation()
         State.NoIslandSince = nil
         local se = Polar.SeaEvents or getgenv().PolarSeaEvents
         if se and se.Config and se.Config.AutoSail then
-            se.Config.AutoSail = false
+            setSeaAutoSail(se, false)
         end
 
         -- Phase 2: Post-event loot (Dragon Egg + Dinosaur Bones)
@@ -2099,12 +2152,12 @@ local function stepAutomation()
         if isl then
             State.NoIslandSince = nil
             local se = Polar.SeaEvents or getgenv().PolarSeaEvents
-            if se and se.Config and se.Config.AutoSail then se.Config.AutoSail = false end
+            if se and se.Config and se.Config.AutoSail then setSeaAutoSail(se, false) end
         else
             State.NoIslandSince = State.NoIslandSince or os.clock()
             local se = Polar.SeaEvents or getgenv().PolarSeaEvents
             if se and se.Config and not se.Config.AutoSail then
-                se.Config.AutoSail = true
+                setSeaAutoSail(se, true)
                 se.Config.TargetDanger = 6
                 State.LastAction = "Sailing Danger 6"
             end
@@ -2147,6 +2200,31 @@ local function stepAutomation()
     end
 end
 
+local function prehistoricNeeds()
+    local island = Prehistoric.FindIsland()
+    local localWork = island ~= nil and (
+        Config.FullyPrehistoric == true
+        or Config.AutoVolcano == true
+        or Config.AutoDefend == true
+        or Config.AutoEggs == true
+        or Config.AutoBones == true
+    )
+    if localWork then
+        return { body = true, travel = true, combat = true, haki = true }
+    end
+
+    -- With no island, sailing belongs to Sea Events. Only claim the avatar when
+    -- Fully Prehistoric is deliberately farming materials for a missing magnet.
+    if island == nil and Config.FullyPrehistoric == true
+        and Config.MagnetMode == "Auto Craft / Farm" then
+        local items = Prehistoric.GetOwnedItems(false)
+        if items and (tonumber(items.volcanicMagnet) or 0) <= 0 then
+            return { body = true, travel = true, combat = true, haki = true }
+        end
+    end
+    return {}
+end
+
 -- ==============================================================================
 -- POLAR FORGE INTEGRATION (Priority 77: above Kitsune 76 & Dough/Cake 75!)
 -- ==============================================================================
@@ -2157,7 +2235,7 @@ if Polar.Forge and type(Polar.Forge.Register) == "function" then
         category = "Sea",
         seas = { 3 },
         priority = 77,
-        needs = { body = true, haki = true },
+        needs = prehistoricNeeds,
         requires = {
             remotes = { "RE/PrehistoricEvent", "RE/CollectedDragonEgg", "RE/PlayRelicHitEffect" },
         },
@@ -2169,33 +2247,21 @@ if Polar.Forge and type(Polar.Forge.Register) == "function" then
             return Prehistoric.FindIsland() ~= nil
         end,
         onYield = function()
-            _savedYield = {
-                FullyPrehistoric = Config.FullyPrehistoric,
-                AutoHuntIsland = Config.AutoHuntIsland,
-                AutoVolcano = Config.AutoVolcano,
-                AutoDefend = Config.AutoDefend,
-                AutoEggs = Config.AutoEggs,
-                AutoBones = Config.AutoBones,
-            }
-            Config.FullyPrehistoric = false
-            Config.AutoHuntIsland = false
-            Config.AutoVolcano = false
-            Config.AutoDefend = false
-            Config.AutoEggs = false
-            Config.AutoBones = false
             releasePrehistoricHover()
             cancelMove()
         end,
         onResume = function()
-            if getgenv()._PolarForgeWantPrehistoric and _savedYield then
-                for k, v in pairs(_savedYield) do Config[k] = v end
-            end
             _savedYield = nil
         end,
         stop = function()
             _savedYield = nil
             Prehistoric.StopAll()
         end,
+        onSuspend = function()
+            releasePrehistoricHover()
+            cancelMove()
+        end,
+        step = stepAutomation,
     })
 end
 
@@ -2315,13 +2381,13 @@ local function BuildUI()
         Min = 10, Max = 36, Default = Config.CrackHoverY, Step = 2, Decimals = 0, Suffix = " st",
         Callback = function(v) Config.CrackHoverY = math.clamp(tonumber(v) or 18, 10, 36) end,
     })
-    Sec:AddDropdown({
+    _ui.DdAllyMode = Sec:AddDropdown({
         Name = "Ally Mode",
         Options = { "Auto", "Manual", "Solo" },
         Default = Config.AllyMode,
         Callback = function(v) Config.AllyMode = tostring(v) end,
     })
-    Sec:AddDropdown({
+    _ui.DdPolarRole = Sec:AddDropdown({
         Name = "Polar Role",
         Options = { "Auto", "Volcano", "Defend" },
         Default = Config.PolarRole,
@@ -2338,13 +2404,13 @@ local function BuildUI()
         Callback = function(v) selectedAlly = tostring(v) end,
     })
     _ui.SetSelectedAlly = function(v) selectedAlly = tostring(v) end
-    Sec:AddDropdown({
+    _ui.DdAllyRole = Sec:AddDropdown({
         Name = "Ally Role",
         Options = { "Auto", "Volcano (Holes)", "Defend (NPCs)", "Both (Flex)", "Ignore" },
         Default = selectedAllyRole,
         Callback = function(v) selectedAllyRole = tostring(v) end,
     })
-    Sec:AddButton({
+    _ui.BtnApplyRole = Sec:AddButton({
         Name = "Apply Role / Refresh Allies",
         Callback = function()
             local uid = State._allyNameToId[selectedAlly]
@@ -2360,7 +2426,7 @@ local function BuildUI()
             end
         end,
     })
-    Sec:AddButton({
+    _ui.BtnClearRoles = Sec:AddButton({
         Name = "Clear Manual Roles",
         Callback = function()
             table.clear(Config.ManualRoles)
@@ -2376,7 +2442,7 @@ local function BuildUI()
     }
     local safeDef = {}
     for lbl, k in pairs(safeMap) do safeDef[lbl] = Config[k] == true end
-    Sec:AddDropdown({
+    _ui.DdSafetyOverrides = Sec:AddDropdown({
         Name = "Safety Overrides",
         Multi = true,
         Options = {
@@ -2388,16 +2454,30 @@ local function BuildUI()
             for lbl, k in pairs(safeMap) do Config[k] = sel[lbl] == true end
         end,
     })
-    Sec:AddSlider({
+    _ui.SliderEmergencyRelic = Sec:AddSlider({
         Name = "Emergency Relic %",
         Min = 85, Max = 99, Default = Config.EmergencyRelicPct, Step = 1, Decimals = 0, Suffix = "%",
         Callback = function(v) Config.EmergencyRelicPct = math.clamp(tonumber(v) or 93, 85, 99) end,
     })
-    Sec:AddSlider({
+    _ui.SliderEmergencyPressure = Sec:AddSlider({
         Name = "Emergency Pressure %",
         Min = 50, Max = 95, Default = Config.EmergencyPressurePct, Step = 1, Decimals = 0, Suffix = "%",
         Callback = function(v) Config.EmergencyPressurePct = math.clamp(tonumber(v) or 78, 50, 95) end,
     })
+
+    local forge = Polar.LiveGraph or Polar.Forge or getgenv().PolarForge
+    if forge and type(forge.BindUI) == "function" then
+        local manualOnly = function() return Config.AllyMode == "Manual" end
+        local notSolo = function() return Config.AllyMode ~= "Solo" end
+        forge:BindUI(_ui.DdAllies, { visibleWhen = manualOnly })
+        forge:BindUI(_ui.DdAllyRole, { visibleWhen = manualOnly })
+        forge:BindUI(_ui.BtnApplyRole, { visibleWhen = manualOnly })
+        forge:BindUI(_ui.BtnClearRoles, { visibleWhen = manualOnly })
+        forge:BindUI(_ui.DdPolarRole, { visibleWhen = notSolo })
+        forge:BindUI(_ui.DdSafetyOverrides, { visibleWhen = notSolo })
+        forge:BindUI(_ui.SliderEmergencyRelic, { visibleWhen = notSolo })
+        forge:BindUI(_ui.SliderEmergencyPressure, { visibleWhen = notSolo })
+    end
 
     local selectedAction = "TP Prehistoric Island"
     Sec:AddDropdown({
@@ -2474,10 +2554,6 @@ task.spawn(function()
         end)
     end
     while isAlive() do
-        local ok, err = pcall(stepAutomation)
-        if not ok then
-            logError("Prehistoric.Step", err)
-        end
         local now = os.clock()
         if (now - lastUI) >= 0.75 then
             lastUI = now
@@ -2503,7 +2579,7 @@ task.spawn(function()
                 end
             end
         end
-        task.wait(State.LastPolarRole == "Defend" and 0.04 or 0.25)
+        task.wait(0.25)
     end
 end)
 

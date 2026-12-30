@@ -16,19 +16,28 @@ getgenv().Polar = Polar
 
 local Version = {
     Major = 1,
-    Minor = 5,
-    Patch = 35,
-    Current = "1.5.35",
-    Tag = "v1.5.35",
+    Minor = 6,
+    Patch = 0,
+    Current = "1.6.0",
+    Tag = "v1.6.0",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 185,
+    BuildNumber = 160,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.6.0",
+            date = "2026-12-30",
+            highlights = {
+                "Polar Live Graph: permisos atomicos y cancelacion revocable para Dojo/Prehistoric/Sea Events",
+                "Polar SyncUI: visibilidad reactiva de controles Manual y Solo",
+                "Combat y Teleport: capacidades con propietario, Home coordinado y tween maximo 230",
+            },
+        },
         {
             version = "1.5.35",
             date = "2026-12-30",

@@ -69,12 +69,14 @@ local RegisterAttack = Net and Net:RemoteEvent("RegisterAttack")
 local RegisterHit = Net and Net:RemoteEvent("RegisterHit", true)
 local GlobalModule = nil
 pcall(function()
-    GlobalModule = require(ReplicatedStorage:WaitForChild("Global", 5))
+    local requireModule = require :: any
+    GlobalModule = requireModule(ReplicatedStorage:WaitForChild("Global", 5))
 end)
 
 local MouseModule = nil
 pcall(function()
-    MouseModule = require(ReplicatedStorage:WaitForChild("Mouse", 5))
+    local requireModule = require :: any
+    MouseModule = requireModule(ReplicatedStorage:WaitForChild("Mouse", 5))
 end)
 
 local atkMeleeCached = nil
@@ -101,7 +103,7 @@ local function needsFrontPitch(tool)
     end
     local needs = false
     if WeaponDataModule then
-        local pure = string.lower(string.gsub(wName, "%s", ""))
+        local pure = string.lower((string.gsub(wName, "%s", "")))
         local wd = WeaponDataModule[wName] or WeaponDataModule[pure]
         if wd and wd.ValidateFrontHits == true then
             needs = true
@@ -192,7 +194,8 @@ function PolarCombat:ResetDebounces()
         local now = os.clock()
         if (now - (self._lastAtkMeleeScan or 0)) >= 2.0 then
             self._lastAtkMeleeScan = now
-            local ok, fn = pcall(filtergc, "function", {Name = "attackMelee"}, true)
+            local filter = filtergc :: any
+            local ok, fn = pcall(function() return filter("function", {Name = "attackMelee"}, true) end)
             if ok and fn then
                 atkMeleeCached = fn
             end
@@ -226,6 +229,21 @@ local function cleanupLegacyHoverBVs(root)
     end
 end
 
+local function combatContextCurrent(opts)
+    local ctx = type(opts) == "table" and opts.context or nil
+    if ctx then
+        return type(ctx.IsCurrent) == "function" and ctx:IsCurrent() == true
+            and (type(ctx.Owns) ~= "function" or ctx:Owns("combat") == true)
+    end
+    local owner = type(opts) == "table" and opts.owner or nil
+    local forge = getgenv().Polar and getgenv().Polar.Forge or getgenv().PolarForge
+    local ownerTask = owner and forge and forge.Tasks and forge.Tasks[owner]
+    if ownerTask and type(forge.Owns) == "function" then
+        return forge:Owns(owner, "combat") == true
+    end
+    return true
+end
+
 -- AcquireHover(root, opts): unica BodyVelocity del jugador compartida entre modulos
 --   opts.owner (string): etiqueta del modulo dueno ("core_farm", "mastery", "tree_farm", "sea3", "combat")
 --   opts.maxForce (Vector3): por defecto 1e9
@@ -233,6 +251,10 @@ end
 --   opts.preventFallState (bool): cambia Freefall/FallingDown/Ragdoll a RunningNoPhysics
 function PolarCombat:AcquireHover(root, opts)
     opts = type(opts) == "table" and opts or {}
+    if not combatContextCurrent(opts) then
+        self:ReleaseHover(opts.owner)
+        return nil
+    end
     if not root or not root.Parent then
         self:ReleaseHover(opts.owner)
         return nil
@@ -268,6 +290,10 @@ end
 
 function PolarCombat:MaintainHover(targetRoot, height, opts)
     opts = type(opts) == "table" and opts or {}
+    if not combatContextCurrent(opts) then
+        self:ReleaseHover(opts.owner)
+        return false
+    end
     height = height or self.HoverHeight or 16.5
     local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
@@ -311,7 +337,11 @@ function PolarCombat:MaintainHover(targetRoot, height, opts)
     if dist > snapDist then
         local Polar = getgenv().Polar
         if Polar and Polar.Teleport and type(Polar.Teleport.To) == "function" then
-            Polar.Teleport:To(self.TargetHoverCFrame)
+            Polar.Teleport:To(self.TargetHoverCFrame, {
+                context = opts.context,
+                owner = opts.owner,
+                snapDist = snapDist,
+            })
         else
             root.CFrame = self.TargetHoverCFrame
         end
@@ -320,6 +350,7 @@ function PolarCombat:MaintainHover(targetRoot, height, opts)
         root.AssemblyLinearVelocity = Vector3.zero
         root.AssemblyAngularVelocity = Vector3.zero
     end
+    return combatContextCurrent(opts)
 end
 
 function PolarCombat:ReleaseHover(owner)
@@ -577,6 +608,7 @@ end
 
 function PolarCombat:ExecuteAttack(targetMob, targetHitPart, opts)
     opts = type(opts) == "table" and opts or {}
+    if not combatContextCurrent(opts) then return false end
     if not targetMob or not targetMob.Parent then return false end
     local char = LocalPlayer.Character
     if not char then return false end
@@ -627,6 +659,7 @@ function PolarCombat:ExecuteAttack(targetMob, targetHitPart, opts)
     local cluster = resolveAttackCluster(self, targetMob, hitPart, hrp.Position, aoeRange, opts)
 
     -- 6. Dispatch Hits to Server through CombatUtil/Global session token v3 (every frame at max throughput)
+    if not combatContextCurrent(opts) then return false end
     pcall(dispatchServerHits, cd, combo, hitPart, cluster, opts.skipRegisterAttack)
 
     -- 7. Trigger non-blocking Fruit TAP + smooth cosmetic Tool Activation
@@ -640,14 +673,15 @@ end
 -- ==============================================================================
 function PolarCombat:CastKey(key, holdSeconds, targetRoot, opts)
     opts = type(opts) == "table" and opts or {}
+    if not combatContextCurrent(opts) then return false end
     local keyCode = Enum.KeyCode[key]
-    if not keyCode then return end
+    if not keyCode then return false end
 
     if not opts.skipAutoBuso then
         self:EnsureBuso(LocalPlayer.Character)
     end
 
-    pcall(function()
+    local ok = pcall(function()
         local tPart = targetRoot or (self.CurrentTarget and self:GetValidHitPart(self.CurrentTarget))
         if tPart then
             self:SetAimTarget(tPart, opts)
@@ -663,15 +697,21 @@ function PolarCombat:CastKey(key, holdSeconds, targetRoot, opts)
             }
             GlobalModule.casFunc("DevilFruit", Enum.UserInputState.Begin, fakeInput)
             task.wait(0.08)
+            if not combatContextCurrent(opts) then
+                fakeInput.UserInputState = Enum.UserInputState.End
+                pcall(function() GlobalModule.casFunc("DevilFruit", Enum.UserInputState.End, fakeInput) end)
+                ev:Destroy()
+                return
+            end
 
             local duration = math.min(holdSeconds or 0, 0.8)
             if GlobalModule.busy and duration > 0.08 then
                 local startTime = os.clock()
-                while (os.clock() - startTime) < duration and GlobalModule.busy do
+                while (os.clock() - startTime) < duration and GlobalModule.busy and combatContextCurrent(opts) do
                     if targetRoot and targetRoot.Parent then
                         self:SetAimTarget(targetRoot, opts)
                         if not opts.noHover then
-                            self:MaintainHover(targetRoot, self.HoverHeight)
+                            self:MaintainHover(targetRoot, self.HoverHeight, opts)
                         end
                     end
                     task.wait(0.05)
@@ -687,11 +727,11 @@ function PolarCombat:CastKey(key, holdSeconds, targetRoot, opts)
             local duration = math.min(holdSeconds or 0, 0.8)
             if duration > 0 then
                 local startTime = os.clock()
-                while (os.clock() - startTime) < duration do
+                while (os.clock() - startTime) < duration and combatContextCurrent(opts) do
                     if targetRoot and targetRoot.Parent then
                         self:SetAimTarget(targetRoot, opts)
                         if not opts.noHover then
-                            self:MaintainHover(targetRoot, self.HoverHeight)
+                            self:MaintainHover(targetRoot, self.HoverHeight, opts)
                         end
                     end
                     task.wait(0.05)
@@ -704,6 +744,7 @@ function PolarCombat:CastKey(key, holdSeconds, targetRoot, opts)
 
         self:ResetDebounces()
     end)
+    return ok and combatContextCurrent(opts)
 end
 
 -- Stepped collision disable during combat (disconnect previous connection on hot-reload)
@@ -729,5 +770,10 @@ local Polar = getgenv().Polar or {}
 getgenv().Polar = Polar
 Polar.Combat = PolarCombat
 getgenv().PolarCombat = PolarCombat
+if Polar.Forge and type(Polar.Forge.RegisterModule) == "function" then
+    pcall(Polar.Forge.RegisterModule, Polar.Forge, "combat", PolarCombat, {
+        "MaintainHover", "ReleaseHover", "ExecuteAttack", "CastKey",
+    })
+end
 
 return PolarCombat

@@ -45,6 +45,22 @@ local function travelTokenIsCurrent(token)
     return token == nil or (travel and travel._cancelToken == token) == true
 end
 
+local function getTaskContext(opts)
+    if type(opts) == "table" and type(opts.context) == "table" then return opts.context end
+    local forge = Polar.Forge or getgenv().PolarForge
+    if forge and type(forge.GetCurrentContext) == "function" then
+        return forge:GetCurrentContext()
+    end
+    return nil
+end
+
+local function movementContextIsCurrent(ctx)
+ if ctx == nil then return true end
+ if type(ctx.IsCurrent) ~= "function" or ctx:IsCurrent() ~= true then return false end
+ if type(ctx.Owns) == "function" and ctx:Owns("travel") ~= true then return false end
+ return true
+end
+
 -- Clean cancel of any prior tween on hot-reload while preserving user preferences
 local myTeleportSession = (tonumber(getgenv()._PolarTeleportSessionId) or 0) + 1
 getgenv()._PolarTeleportSessionId = myTeleportSession
@@ -89,6 +105,31 @@ end
 function Polar.Teleport:Cancel()
  CancelActiveTween()
  self.IsTeleporting = false
+ self._activeOwner = nil
+ self._routeState = nil
+ local travel = Polar.Travel or getgenv().PolarTravel
+ if travel and type(travel.Cancel) == "function" then
+  pcall(travel.Cancel, travel)
+ end
+end
+
+function Polar.Teleport:CancelOwner(owner)
+ if owner == nil then return false end
+ local travel = Polar.Travel or getgenv().PolarTravel
+ local ownsTeleport = self._activeOwner == owner
+ local ownsTravel = travel and travel._activeOwner == owner
+ local ownsRoute = self._routeState and self._routeState.owner == owner
+ if not ownsTeleport and not ownsTravel and not ownsRoute then return false end
+ CancelActiveTween()
+ self.IsTeleporting = false
+ if ownsTeleport then self._activeOwner = nil end
+ if ownsRoute then self._routeState = nil end
+ if ownsTravel and type(travel.CancelOwner) == "function" then
+  pcall(travel.CancelOwner, travel, owner)
+ elseif ownsTravel and type(travel.Cancel) == "function" then
+  pcall(travel.Cancel, travel)
+ end
+ return true
 end
 
 local CORE_COLLIDABLE_PARTS = {
@@ -112,6 +153,15 @@ end
 
 local function MoveDirectly(targetCFrame, opts)
  opts = type(opts) == "table" and opts or {}
+ local ctx = getTaskContext(opts)
+ if not movementContextIsCurrent(ctx) then return false end
+ opts.context = ctx
+ local routeOwner = ctx and ctx.id or opts.owner or Polar.Teleport._activeOwner
+  or (Polar.Travel and Polar.Travel._activeOwner) or "manual_travel"
+ Polar.Teleport._activeOwner = routeOwner
+ if Polar.Travel and Polar.Travel._activeOwner == nil then
+  Polar.Travel._activeOwner = routeOwner
+ end
  if typeof(targetCFrame) == "Vector3" then
   targetCFrame = CFrame.new(targetCFrame)
  end
@@ -187,7 +237,7 @@ local function MoveDirectly(targetCFrame, opts)
  end
 
  local function DoTween(cframeTarget)
-  while Polar.Teleport._moveToken == myToken and hrp.Parent and hum.Parent and hum.Health > 0 do
+  while Polar.Teleport._moveToken == myToken and movementContextIsCurrent(ctx) and hrp.Parent and hum.Parent and hum.Health > 0 do
    local tDist = (hrp.Position - cframeTarget.Position).Magnitude
    if tDist <= 5 then
     arrived = true
@@ -209,7 +259,7 @@ local function MoveDirectly(targetCFrame, opts)
    tween:Play()
 
    while not finished do
-    if Polar.Teleport._moveToken ~= myToken or not hrp.Parent or not hum.Parent or hum.Health <= 0 then
+    if Polar.Teleport._moveToken ~= myToken or not movementContextIsCurrent(ctx) or not hrp.Parent or not hum.Parent or hum.Health <= 0 then
      pcall(function() tween:Cancel() end)
      if completedConn then pcall(function() completedConn:Disconnect() end) end
      if activeTween == tween then activeTween = nil end
@@ -240,7 +290,7 @@ local function MoveDirectly(targetCFrame, opts)
 
  DoTween(targetCFrame)
 
- if Polar.Teleport._moveToken == myToken and hrp and hrp.Parent and hum and hum.Parent and hum.Health > 0 then
+ if Polar.Teleport._moveToken == myToken and movementContextIsCurrent(ctx) and hrp and hrp.Parent and hum and hum.Parent and hum.Health > 0 then
   if (hrp.Position - targetCFrame.Position).Magnitude <= 15 then
    hrp.CFrame = targetCFrame
    hrp.AssemblyLinearVelocity = Vector3.zero
@@ -260,82 +310,56 @@ local function MoveDirectly(targetCFrame, opts)
  return arrived
 end
 
-local function FindCursedShipEntrance()
- local entryPos = Vector3.new(943, 121, 1269)
+local function hasNameKeyword(value, keywords)
+ local lower = string.lower(tostring(value or ""))
+ for _, keyword in ipairs(keywords) do
+  if string.find(lower, keyword, 1, true) then return true end
+ end
+ return false
+end
+
+local function isNpcOrEntityTouchPart(part)
+ local excluded = { "npc", "quest", "giver", "enemy", "player", "character", "chest", "haki" }
+ if hasNameKeyword(part.Name, excluded) then return true end
+ local parent = part.Parent
+ return parent ~= nil and hasNameKeyword(parent.Name, excluded)
+end
+
+local function findCursedShipDoor(origin, radius, keywords)
  local bestDoor = nil
- local bestDist = 999999
- 
+ local bestDist = radius
  for _, obj in ipairs(workspace:GetDescendants()) do
- if obj:IsA("TouchTransmitter") then
- local parent = obj.Parent
- if parent and parent:IsA("BasePart") then
- local dist = (parent.Position - entryPos).Magnitude
- if dist < 400 then
- local pName = string.lower(parent.Name)
- local isEntity = string.find(pName, "npc") or string.find(pName, "quest") or string.find(pName, "giver") or 
- string.find(pName, "enemy") or string.find(pName, "player") or string.find(pName, "character") or
- string.find(pName, "chest") or string.find(pName, "haki")
- if not isEntity and parent.Parent then
- local ppName = string.lower(parent.Parent.Name)
- isEntity = string.find(ppName, "npc") or string.find(ppName, "quest") or string.find(ppName, "giver") or 
- string.find(ppName, "enemy") or string.find(ppName, "player") or string.find(ppName, "character") or
- string.find(ppName, "chest") or string.find(ppName, "haki")
- end
- if not isEntity then
- local hasKeyword = string.find(pName, "ship") or string.find(pName, "cursed") or 
- string.find(pName, "entrance") or string.find(pName, "portal") or 
- string.find(pName, "door")
- if hasKeyword then
- return parent
- elseif dist < bestDist then
- bestDoor = parent
- bestDist = dist
- end
- end
- end
- end
- end
+  if obj:IsA("TouchTransmitter") then
+   local part = obj.Parent
+   if part and part:IsA("BasePart") then
+    local dist = (part.Position - origin).Magnitude
+    if dist < radius and not isNpcOrEntityTouchPart(part) then
+     if hasNameKeyword(part.Name, keywords) then return part end
+     if dist < bestDist then
+      bestDoor = part
+      bestDist = dist
+     end
+    end
+   end
+  end
  end
  return bestDoor
 end
 
+local function FindCursedShipEntrance()
+ return findCursedShipDoor(
+  Vector3.new(943, 121, 1269),
+  400,
+  { "ship", "cursed", "entrance", "portal", "door" }
+ )
+end
+
 local function FindCursedShipExit()
- local spawnPos = Vector3.new(920, 125, 32800)
- local bestDoor = nil
- local bestDist = 999999
- 
- for _, obj in ipairs(workspace:GetDescendants()) do
- if obj:IsA("TouchTransmitter") then
- local parent = obj.Parent
- if parent and parent:IsA("BasePart") then
- local dist = (parent.Position - spawnPos).Magnitude
- if dist < 500 then
- local pName = string.lower(parent.Name)
- local isEntity = string.find(pName, "npc") or string.find(pName, "quest") or string.find(pName, "giver") or 
- string.find(pName, "enemy") or string.find(pName, "player") or string.find(pName, "character") or
- string.find(pName, "chest") or string.find(pName, "haki")
- if not isEntity and parent.Parent then
- local ppName = string.lower(parent.Parent.Name)
- isEntity = string.find(ppName, "npc") or string.find(ppName, "quest") or string.find(ppName, "giver") or 
- string.find(ppName, "enemy") or string.find(ppName, "player") or string.find(ppName, "character") or
- string.find(ppName, "chest") or string.find(ppName, "haki")
- end
- if not isEntity then
- local hasKeyword = string.find(pName, "exit") or string.find(pName, "leave") or 
- string.find(pName, "door") or string.find(pName, "ship") or 
- string.find(pName, "portal")
- if hasKeyword then
- return parent
- elseif dist < bestDist then
- bestDoor = parent
- bestDist = dist
- end
- end
- end
- end
- end
- end
- return bestDoor
+ return findCursedShipDoor(
+  Vector3.new(920, 125, 32800),
+  500,
+  { "exit", "leave", "door", "ship", "portal" }
+ )
 end
 
 local _sea3PortalLockCache = {}
@@ -611,7 +635,10 @@ local function GetExactNpcCFrame(npcName, fallbackPos, requireSubmerged)
   or CFrame.new(fallbackPos)
 end
 
-local function ExitSubmergedViaSubmarine(targetPos)
+local function ExitSubmergedViaSubmarine(targetPos, cancelToken)
+ local ctx = getTaskContext()
+ cancelToken = cancelToken or (Polar.Travel and Polar.Travel._cancelToken)
+ if not travelTokenIsCurrent(cancelToken) or not movementContextIsCurrent(ctx) then return false end
  if not Net then return false end
  local cChar = LocalPlayer.Character
  local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
@@ -620,6 +647,7 @@ local function ExitSubmergedViaSubmarine(targetPos)
  local sw2CF = GetExactNpcCFrame("Submarine Worker2", Vector3.new(11427.92, -2156.36, 9726.24), true)
  if (cHrp.Position - sw2CF.Position).Magnitude > 14 then
   MoveDirectly(sw2CF * CFrame.new(0, 2, 3))
+  if not travelTokenIsCurrent(cancelToken) or not movementContextIsCurrent(ctx) then return false end
  end
 
  cChar = LocalPlayer.Character
@@ -629,6 +657,7 @@ local function ExitSubmergedViaSubmarine(targetPos)
  if (cHrp.Position - sw2CF.Position).Magnitude > 24 then return false end
 
  for _ = 1, 6 do
+  if not travelTokenIsCurrent(cancelToken) or not movementContextIsCurrent(ctx) then return false end
   local npcs = workspace:FindFirstChild("NPCs")
   local npc = npcs and npcs:FindFirstChild("Submarine Worker2")
   if npc then
@@ -641,10 +670,12 @@ local function ExitSubmergedViaSubmarine(targetPos)
  cHrp.CFrame = sw2CF * CFrame.new(0, 2, 3)
  cHrp.AssemblyLinearVelocity = Vector3.zero
  task.wait(0.2)
+ if not travelTokenIsCurrent(cancelToken) or not movementContextIsCurrent(ctx) then return false end
 
  local left = false
  local pickName = PickBestSubmarineDestination(targetPos) or "Tiki Outpost"
  for attempt = 1, 2 do
+  if not travelTokenIsCurrent(cancelToken) or not movementContextIsCurrent(ctx) then return false end
   local okT, resT = pcall(function()
    return Net:RemoteFunction("SubmarineTransportation"):InvokeServer("InitiateTeleport", pickName)
   end)
@@ -668,6 +699,7 @@ local function ExitSubmergedViaSubmarine(targetPos)
   end)
  end
  for _ = 1, 12 do
+  if not travelTokenIsCurrent(cancelToken) or not movementContextIsCurrent(ctx) then return false end
   task.wait(0.25)
   local aChar = LocalPlayer.Character
   local aHrp = aChar and aChar:FindFirstChild("HumanoidRootPart")
@@ -794,6 +826,13 @@ do
  Travel._cancelToken = tonumber(Travel._cancelToken) or 0
  function Travel:Cancel()
   self._cancelToken = (tonumber(self._cancelToken) or 0) + 1
+  self._activeOwner = nil
+ end
+ function Travel:CancelOwner(owner)
+  if owner == nil or self._activeOwner ~= owner then return false end
+  self._cancelToken = (tonumber(self._cancelToken) or 0) + 1
+  self._activeOwner = nil
+  return true
  end
  Travel.AllowHomeTeleport = (Travel.AllowHomeTeleport ~= false)
  Travel.MinSaveSeconds = Travel.MinSaveSeconds or 4.0
@@ -1099,6 +1138,11 @@ do
  -- Valida si el jugador puede usar el boton Home (TeleportToSpawn) en este preciso momento
  function Travel.CanUseHomeTeleport(opts)
   opts = type(opts) == "table" and opts or {}
+  local ctx = getTaskContext(opts)
+  local requestedOwner = ctx and ctx.id or opts.owner
+  if Travel._activeOwner and Travel._activeOwner ~= requestedOwner then
+   return false, "route_busy", nil
+  end
   if Travel.AllowHomeTeleport == false or opts.allowHome == false then
    return false, "disabled", nil
   end
@@ -1517,9 +1561,9 @@ do
  end
  Travel.WaitForPortalIslandLoad = waitForPortalIslandLoad
 
- local function execHomeTeleport(step, cancelToken)
+ local function execHomeTeleport(step, cancelToken, opts)
   if not travelTokenIsCurrent(cancelToken) then return false end
-  local canHome, _, homeInfo = Travel.CanUseHomeTeleport({})
+  local canHome, _, homeInfo = Travel.CanUseHomeTeleport(opts)
   if not canHome or not homeInfo then return false end
   local cChar = LocalPlayer.Character
   local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
@@ -1540,16 +1584,15 @@ do
 
   -- Home teleport needs a stationary character; clear any tween left by the prior route.
   if not travelTokenIsCurrent(cancelToken) then return false end
-  if Polar.Teleport and type(Polar.Teleport.Cancel) == "function" then
-   pcall(Polar.Teleport.Cancel, Polar.Teleport)
-  end
+  CancelActiveTween()
+  if Polar.Teleport then Polar.Teleport.IsTeleporting = false end
   local stopDeadline = os.clock() + 0.75
   while Polar.Teleport and Polar.Teleport.IsTeleporting == true do
    if not travelTokenIsCurrent(cancelToken) or os.clock() >= stopDeadline then return false end
    task.wait(0.05)
   end
   if not travelTokenIsCurrent(cancelToken) then return false end
-  canHome, _, homeInfo = Travel.CanUseHomeTeleport({})
+  canHome, _, homeInfo = Travel.CanUseHomeTeleport(opts)
   if not canHome or not homeInfo then return false end
 
   local beforePos = cHrp.Position
@@ -1838,10 +1881,14 @@ do
   return false
  end
 
- function Travel.ExecutePlan(plan)
+ function Travel.ExecutePlan(plan, opts)
   if not plan or type(plan.steps) ~= "table" or #plan.steps == 0 then
    return false, false
   end
+  opts = type(opts) == "table" and opts or {}
+  local ctx = getTaskContext(opts)
+  if not movementContextIsCurrent(ctx) then return false, false end
+  Travel._activeOwner = ctx and ctx.id or opts.owner or "manual_travel"
   local cancelToken = Travel._cancelToken
   Travel.LastRoute = {
    at = os.time(),
@@ -1853,13 +1900,13 @@ do
   local anyOk = false
   local allOk = true
   for _, step in ipairs(plan.steps) do
-   if not travelTokenIsCurrent(cancelToken) then
+   if not travelTokenIsCurrent(cancelToken) or not movementContextIsCurrent(ctx) then
     allOk = false
     break
    end
    local ok = false
    if step.kind == "home_tp" then
-    ok = execHomeTeleport(step, cancelToken)
+    ok = execHomeTeleport(step, cancelToken, opts)
    elseif step.kind == "portal_req" then
     ok = execRequestEntrancePortal(step, cancelToken)
    elseif step.kind == "portal_c" then
@@ -1870,7 +1917,7 @@ do
    elseif step.kind == "sub_exit" then
     ok = execSubmarineExitStop(step.meta and step.meta.locName or "Tiki Outpost", cancelToken)
    end
-   if not travelTokenIsCurrent(cancelToken) then
+   if not travelTokenIsCurrent(cancelToken) or not movementContextIsCurrent(ctx) then
     allOk = false
     break
    end
@@ -1887,18 +1934,21 @@ do
   if not Travel.Enabled or not hrp or not targetPos then
    return hrp
   end
+  local ctx = getTaskContext(opts)
+  if not movementContextIsCurrent(ctx) then return hrp end
+  Travel._activeOwner = ctx and ctx.id or opts.owner or "manual_travel"
   -- Hasta 2 intentos: si el 1er paso falla (ej. Home en combate/CD o portal ocupado), replanifica inmediatamente sin caer en tween manual largo
   local curHrp = hrp
   local cancelToken = Travel._cancelToken
   for _ = 1, 2 do
-   if not travelTokenIsCurrent(cancelToken) then break end
+   if not travelTokenIsCurrent(cancelToken) or not movementContextIsCurrent(ctx) then break end
    if not curHrp or not curHrp.Parent then break end
    local plan = Travel.PlanRoute(curHrp.Position, targetPos, opts)
    if #plan.steps == 0 then
     break
    end
-   local _, allOk = Travel.ExecutePlan(plan)
-   if not travelTokenIsCurrent(cancelToken) then break end
+   local _, allOk = Travel.ExecutePlan(plan, opts)
+   if not travelTokenIsCurrent(cancelToken) or not movementContextIsCurrent(ctx) then break end
    local cChar = LocalPlayer.Character
    curHrp = (cChar and cChar:FindFirstChild("HumanoidRootPart")) or curHrp
    if allOk then
@@ -1909,30 +1959,66 @@ do
  end
 
  function Travel.ExitSubmergedSmart(targetPos, opts)
+  opts = type(opts) == "table" and opts or {}
+  local ctx = getTaskContext(opts)
+  if not movementContextIsCurrent(ctx) then return false end
+  Travel._activeOwner = ctx and ctx.id or opts.owner or "manual_travel"
   if not isSea3Active() then
-   return ExitSubmergedViaSubmarine(targetPos)
+   return ExitSubmergedViaSubmarine(targetPos, Travel._cancelToken)
   end
   local cChar = LocalPlayer.Character
   local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
   if not cHrp or not IsSea3SubmergedPos(cHrp.Position) then return false end
   local plan = Travel.PlanRoute(cHrp.Position, targetPos, opts)
   if #plan.steps > 0 and (plan.steps[1].kind == "sub_exit" or plan.steps[1].kind == "home_tp") then
-   if Travel.ExecutePlan(plan) then
+   if Travel.ExecutePlan(plan, opts) then
     local aChar = LocalPlayer.Character
     local aHrp = aChar and aChar:FindFirstChild("HumanoidRootPart")
     return aHrp ~= nil and not IsSea3SubmergedPos(aHrp.Position)
    end
   end
-  return ExitSubmergedViaSubmarine(targetPos)
+  return ExitSubmergedViaSubmarine(targetPos, Travel._cancelToken)
  end
 end
 
 function Polar.Teleport:To(targetCFrame, opts)
  opts = type(opts) == "table" and opts or {}
- local routeCancelToken = Polar.Travel and Polar.Travel._cancelToken
+ local ctx = getTaskContext(opts)
+ if not movementContextIsCurrent(ctx) then return false end
+ opts.context = ctx
  if typeof(targetCFrame) == "Vector3" then
   targetCFrame = CFrame.new(targetCFrame)
  end
+ if typeof(targetCFrame) ~= "CFrame" then return false end
+ local routeOwner = ctx and ctx.id or opts.owner or "manual_travel"
+ opts.owner = routeOwner
+ local targetPos = targetCFrame.Position
+ local activeRoute = self._routeState
+ if activeRoute and activeRoute.owner == routeOwner
+  and (activeRoute.targetPos - targetPos).Magnitude <= 12 then
+  return false, "route_in_progress"
+ end
+ local previousOwner = (activeRoute and activeRoute.owner)
+  or self._activeOwner
+  or (Polar.Travel and Polar.Travel._activeOwner)
+ if previousOwner ~= nil then
+  self:CancelOwner(previousOwner)
+ elseif self.IsTeleporting then
+  self:Cancel()
+ end
+ if routeOwner == "manual_travel" then
+  local forge = Polar.Forge or getgenv().PolarForge
+  if forge and type(forge.YieldForExternalTravel) == "function" then
+   pcall(forge.YieldForExternalTravel, forge, routeOwner)
+  end
+ end
+ self._routeSerial = (tonumber(self._routeSerial) or 0) + 1
+ local routeId = self._routeSerial
+ self._routeState = { id = routeId, owner = routeOwner, targetPos = targetPos }
+ self._activeOwner = routeOwner
+ if Polar.Travel then Polar.Travel._activeOwner = routeOwner end
+ local routeCancelToken = Polar.Travel and Polar.Travel._cancelToken
+ local function runRoute()
  local char = LocalPlayer.Character
  local hrp = char and char:FindFirstChild("HumanoidRootPart")
  if not hrp then return end
@@ -1949,6 +2035,7 @@ function Polar.Teleport:To(targetCFrame, opts)
     task.wait(1.2)
    end
   end)
+  if not movementContextIsCurrent(ctx) then return false end
   local cChar = LocalPlayer.Character
   hrp = (cChar and cChar:FindFirstChild("HumanoidRootPart")) or hrp
  end
@@ -1966,6 +2053,7 @@ function Polar.Teleport:To(targetCFrame, opts)
    MoveDirectly(portalCF + Vector3.new(0, 3, 0))
   end
   for i = 1, 8 do
+   if not movementContextIsCurrent(ctx) then return false end
    local cChar = LocalPlayer.Character
    local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
    if cHrp and cHrp.Position.X > 50000 then break end
@@ -1997,6 +2085,7 @@ function Polar.Teleport:To(targetCFrame, opts)
    MoveDirectly(exitCF + Vector3.new(0, 3, 0))
   end
   for i = 1, 8 do
+   if not movementContextIsCurrent(ctx) then return false end
    local cChar = LocalPlayer.Character
    local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
    if cHrp and cHrp.Position.X < 50000 then break end
@@ -2035,6 +2124,7 @@ function Polar.Teleport:To(targetCFrame, opts)
  task.wait(0.2)
  local entered = false
  for i = 1, 6 do
+ if not movementContextIsCurrent(ctx) then return false end
  if firetouchinterest then
  pcall(function()
  firetouchinterest(hrp, door, 0)
@@ -2074,6 +2164,7 @@ function Polar.Teleport:To(targetCFrame, opts)
  MoveDirectly(door.CFrame)
  task.wait(0.2)
  for i = 1, 6 do
+ if not movementContextIsCurrent(ctx) then return false end
  if firetouchinterest then
  pcall(function()
  firetouchinterest(hrp, door, 0)
@@ -2101,6 +2192,7 @@ function Polar.Teleport:To(targetCFrame, opts)
  CommF:InvokeServer("GoHome")
  end)
  for i = 1, 10 do
+ if not movementContextIsCurrent(ctx) then return false end
  task.wait(0.3)
  local cChar = LocalPlayer.Character
  local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
@@ -2126,6 +2218,7 @@ function Polar.Teleport:To(targetCFrame, opts)
   local ok, ret = pcall(function()
    return CommF:InvokeServer("requestEntrance", "WaterfallBossHitbox")
   end)
+  if not movementContextIsCurrent(ctx) then return false end
   if not (ok and typeof(ret) == "Vector3") then
    local mapF = workspace:FindFirstChild("Map")
    local tDoor = mapF and mapF:FindFirstChild("Turtle") and mapF.Turtle:FindFirstChild("Entrance")
@@ -2138,14 +2231,16 @@ function Polar.Teleport:To(targetCFrame, opts)
     hrp = (aChar and aChar:FindFirstChild("HumanoidRootPart")) or hrp
    end
    hrp = MoveViaSea3SurfaceShortcuts(hrp, doorCF.Position)
+   if not movementContextIsCurrent(ctx) then return false end
    if (hrp.Position - doorCF.Position).Magnitude > 14 then
-    MoveDirectly(doorCF)
+    if not MoveDirectly(doorCF, opts) then return false end
    end
    ok, ret = pcall(function()
     return CommF:InvokeServer("requestEntrance", "WaterfallBossHitbox")
    end)
   end
   if ok and typeof(ret) == "Vector3" then
+   if not movementContextIsCurrent(ctx) then return false end
    local aChar = LocalPlayer.Character
    local aHrp = (aChar and aChar:FindFirstChild("HumanoidRootPart")) or hrp
    aHrp.CFrame = CFrame.new(ret)
@@ -2161,6 +2256,7 @@ function Polar.Teleport:To(targetCFrame, opts)
   local ok, ret = pcall(function()
    return CommF:InvokeServer("requestEntrance", "TurtleEntranceBoss")
   end)
+  if not movementContextIsCurrent(ctx) then return false end
   if not (ok and typeof(ret) == "Vector3") then
    local mapF = workspace:FindFirstChild("Map")
    local wDoor = mapF and mapF:FindFirstChild("Waterfall") and mapF.Waterfall:FindFirstChild("BossRoom")
@@ -2168,13 +2264,14 @@ function Polar.Teleport:To(targetCFrame, opts)
     and mapF.Waterfall.BossRoom.Door.BossDoor:FindFirstChild("Hitbox")
    local exitCF = (wDoor and wDoor:IsA("BasePart") and wDoor.CFrame) or CFrame.new(5369.0, 34.1, -497.1)
    if (hrp.Position - exitCF.Position).Magnitude > 14 then
-    MoveDirectly(exitCF)
+    if not MoveDirectly(exitCF, opts) then return false end
    end
    ok, ret = pcall(function()
     return CommF:InvokeServer("requestEntrance", "TurtleEntranceBoss")
    end)
   end
   if ok and typeof(ret) == "Vector3" then
+   if not movementContextIsCurrent(ctx) then return false end
    local aChar = LocalPlayer.Character
    local aHrp = (aChar and aChar:FindFirstChild("HumanoidRootPart")) or hrp
    aHrp.CFrame = CFrame.new(ret)
@@ -2199,6 +2296,7 @@ function Polar.Teleport:To(targetCFrame, opts)
     local canH, _, hInfo = Polar.Travel.CanUseHomeTeleport(opts)
     if canH and hInfo and hInfo.isSubmerged then
      Polar.Travel.RunSurfaceShortcuts(hrp, targetPos, opts)
+     if not movementContextIsCurrent(ctx) then return false end
      local hChar = LocalPlayer.Character
      local hHrp = hChar and hChar:FindFirstChild("HumanoidRootPart")
      if hHrp and IsSea3SubmergedPos(hHrp.Position) then
@@ -2208,7 +2306,8 @@ function Polar.Teleport:To(targetCFrame, opts)
     end
    end
    if not entered then
-    entered = EnterSubmergedViaTiki()
+    entered = EnterSubmergedViaTiki(routeCancelToken)
+    if not movementContextIsCurrent(ctx) then return false end
    end
    local aChar = LocalPlayer.Character
    hrp = (aChar and aChar:FindFirstChild("HumanoidRootPart")) or hrp
@@ -2220,8 +2319,9 @@ function Polar.Teleport:To(targetCFrame, opts)
  elseif IsSea3SubmergedPos(hrp.Position) and not IsSea3SubmergedPos(targetPos) then
   local exited = (Polar.Travel and type(Polar.Travel.ExitSubmergedSmart) == "function")
    and Polar.Travel.ExitSubmergedSmart(targetPos, opts)
-   or ExitSubmergedViaSubmarine(targetPos)
+   or ExitSubmergedViaSubmarine(targetPos, routeCancelToken)
   if not travelTokenIsCurrent(routeCancelToken) then return false end
+  if not movementContextIsCurrent(ctx) then return false end
   local aChar = LocalPlayer.Character
   hrp = (aChar and aChar:FindFirstChild("HumanoidRootPart")) or hrp
   if (not exited) or (not hrp) or IsSea3SubmergedPos(hrp.Position) then
@@ -2233,10 +2333,25 @@ function Polar.Teleport:To(targetCFrame, opts)
  -- Global smart router: Home Point (Sea 1/2/3) + Castle Portals A/B/C (0 Beli, 1-hop/2-hop) & Tiki Submarine shortcut
  if _canUseShortcuts and (not IsSea3SubmergedPos(hrp.Position)) and (not IsSea3SubmergedPos(targetPos)) and (not IsSea3BeautifulDomainPos(hrp.Position)) and (not IsSea3BeautifulDomainPos(targetPos)) then
   hrp = MoveViaSea3SurfaceShortcuts(hrp, targetPos, opts)
-  if not travelTokenIsCurrent(routeCancelToken) then return false end
+  if not travelTokenIsCurrent(routeCancelToken) or not movementContextIsCurrent(ctx) then return false end
  end
 
+ if not movementContextIsCurrent(ctx) then return false end
  return MoveDirectly(targetCFrame, opts)
+ end
+ local ok, moved = xpcall(runRoute, debug.traceback)
+ if self._routeState and self._routeState.id == routeId then
+  self._routeState = nil
+  if self._activeOwner == routeOwner then self._activeOwner = nil end
+  if Polar.Travel and Polar.Travel._activeOwner == routeOwner then
+   Polar.Travel._activeOwner = nil
+  end
+ end
+ if not ok then
+  warn("[Polar Hub] Teleport route failed: " .. tostring(moved))
+  return false
+ end
+ return moved == true
 end
 
 function Polar.Teleport:ToIsland(islandName)
@@ -2279,7 +2394,7 @@ function Polar.Teleport:ToIsland(islandName)
   ["kingdom of rose"] = Vector3.new(-195.1, 155.3, 279.9),
   ["cafe"] = Vector3.new(-380.4, 72.8, 303.2),
   ["factory"] = Vector3.new(431.0, 238.4, -433.2),
-  ["colosseum"] = Vector3.new(-1836.4, 72.8, 1360.2),
+  ["sea 2 colosseum"] = Vector3.new(-1836.4, 72.8, 1360.2),
   ["swan's room"] = Vector3.new(2293.7, 12.5, 663.1),
   ["dark arena"] = Vector3.new(3807.1, 11.8, -3452.2),
   ["green zone"] = Vector3.new(-2340.8, 155.3, -3396.3),
@@ -2320,6 +2435,12 @@ function Polar.Teleport:ToIsland(islandName)
  }
 
  local pos = fallbacks[lowerIsland]
+ if lowerIsland == "colosseum" and type(Polar.GetSea) == "function" then
+  local okSea, currentSea = pcall(function() return Polar.GetSea() end)
+  if okSea and tonumber(currentSea) == 2 then
+   pos = Vector3.new(-1836.4, 72.8, 1360.2)
+  end
+ end
  if not pos then
   local origin = workspace:FindFirstChild("_WorldOrigin")
   local locs = origin and origin:FindFirstChild("Locations")

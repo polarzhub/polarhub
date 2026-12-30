@@ -31,7 +31,8 @@ end
 local Polar = getgenv().Polar or {}
 getgenv().Polar = Polar
 
-local SeaEvents = {}
+local gameRequire: any = require
+local SeaEvents: any = {}
 Polar.SeaEvents = SeaEvents
 getgenv().PolarSeaEvents = SeaEvents
 
@@ -332,7 +333,7 @@ local Config = {
     NotifySeaBossMode = false,
 }
 
-local State = {
+local State: any = {
     OriginalSampleAxes = nil,
     InputHooked = false,
     InputModule = nil,
@@ -541,13 +542,13 @@ local State = {
     },
 }
 
-local Cache = {
+local Cache: any = {
     Modules = {},
     ModuleRetryAt = {},
     Remotes = {},
 }
 
-local UI = {}
+local UI: any = {}
 local Crew = {}
 
 -- ==============================================================================
@@ -622,7 +623,7 @@ end
 
 function Util.GetNet()
     return Util.SafeRequire("Net", function()
-        return require(ReplicatedStorage.Modules.Net)
+        return gameRequire(ReplicatedStorage.Modules.Net)
     end)
 end
 
@@ -709,25 +710,25 @@ end
 
 function Util.GetSeaWaves()
     return Util.SafeRequire("SeaWaves", function()
-        return require(ReplicatedStorage.Modules.World.SeaWaves)
+        return gameRequire(ReplicatedStorage.Modules.World.SeaWaves)
     end)
 end
 
 function Util.GetDangerDisplay()
     return Util.SafeRequire("DangerDisplay", function()
-        return require(ReplicatedStorage.Util.DangerDisplay)
+        return gameRequire(ReplicatedStorage.Util.DangerDisplay)
     end)
 end
 
 function Util.GetWaterLevel()
     local waterMod = Util.SafeRequire("Water", function()
-        return require(ReplicatedStorage.Modules.World.Water)
+        return gameRequire(ReplicatedStorage.Modules.World.Water)
     end)
     if waterMod and type(waterMod.SEA_LEVEL) == "number" then
         return waterMod.SEA_LEVEL
     end
     local boatCfg = Util.SafeRequire("BoatsConfig", function()
-        return require(ReplicatedStorage.Modules.Boats.Config)
+        return gameRequire(ReplicatedStorage.Modules.Boats.Config)
     end)
     if boatCfg and type(boatCfg.SEA_LEVEL) == "number" then
         return boatCfg.SEA_LEVEL
@@ -806,7 +807,7 @@ function Util.GetIslandPosition(islandName, chartKind)
     end
     if chartKind then
         local islesMod = Util.SafeRequire("SeaChartIsles", function()
-            return require(ReplicatedStorage.React.Components.SeaChart.Isles)
+            return gameRequire(ReplicatedStorage.React.Components.SeaChart.Isles)
         end)
         if islesMod and type(islesMod.get) == "function" then
             local _, hrp = Util.GetCharacter()
@@ -883,35 +884,54 @@ function Util.EquipToolMatching(predicate)
     return nil
 end
 
+local function seaEventsOwns(resource)
+    local forge = Polar.Forge or getgenv().PolarForge
+    if not forge or not forge.Tasks or not forge.Tasks.sea_events then return true end
+    return type(forge.Owns) == "function" and forge:Owns("sea_events", resource) == true
+end
+
 function Util.SafeMoveTo(targetCF)
     local _, hrp = Util.GetCharacter()
-    if not hrp or not targetCF then return end
+    if not hrp or not targetCF then return false end
+    local saved = State._ForgeSavedSeaMode
+    local seaAutomationRequested = Config.AutoSail == true or Config.AutoHuntEvents == true or Config.AutoCollectGems == true
+        or (saved and (saved.AutoSail == true or saved.AutoHuntEvents == true or saved.AutoCollectGems == true))
+    if seaAutomationRequested and not seaEventsOwns("travel") then
+        return false
+    end
     local dist = (hrp.Position - targetCF.Position).Magnitude
     if dist > 22 and Polar.Teleport and type(Polar.Teleport.To) == "function" then
-        pcall(function() Polar.Teleport:To(targetCF) end)
+        local ok, moved = pcall(function() return Polar.Teleport:To(targetCF, { owner = "sea_events" }) end)
+        return ok and moved ~= false
     else
         pcall(function()
             hrp.CFrame = targetCF
             hrp.AssemblyLinearVelocity = Vector3.zero
             hrp.AssemblyAngularVelocity = Vector3.zero
         end)
+        return true
     end
 end
 
 function Util.CancelMovement()
+    local forge = Polar.Forge or getgenv().PolarForge
     pcall(function()
-        if Polar.Teleport and type(Polar.Teleport.Cancel) == "function" then
+        if Polar.Teleport and type(Polar.Teleport.CancelOwner) == "function" then
+            Polar.Teleport:CancelOwner("sea_events")
+        elseif not forge and Polar.Teleport and type(Polar.Teleport.Cancel) == "function" then
             Polar.Teleport:Cancel()
         end
     end)
     pcall(function()
-        if Polar.Travel and type(Polar.Travel.Cancel) == "function" then
+        if Polar.Travel and type(Polar.Travel.CancelOwner) == "function" then
+            Polar.Travel:CancelOwner("sea_events")
+        elseif not forge and Polar.Travel and type(Polar.Travel.Cancel) == "function" then
             Polar.Travel:Cancel()
         end
     end)
     pcall(function()
         if Polar.Combat and type(Polar.Combat.ReleaseHover) == "function" then
-            Polar.Combat:ReleaseHover()
+            Polar.Combat:ReleaseHover("sea_events")
         end
     end)
 end
@@ -923,55 +943,55 @@ local Boat, Hazards, Combat = {}, {}, {}
 
 function Boat.GetBoatUtil()
     return Util.SafeRequire("BoatUtil", function()
-        return require(ReplicatedStorage.Util.BoatUtil)
+        return gameRequire(ReplicatedStorage.Util.BoatUtil)
     end)
 end
 
 function Boat.GetServerSeatUtil()
     return Util.SafeRequire("ServerSeatUtil", function()
-        return require(ReplicatedStorage.Util.ServerSeatUtil)
+        return gameRequire(ReplicatedStorage.Util.ServerSeatUtil)
     end)
 end
 
 function Boat.GetSeatUtil()
     return Util.SafeRequire("SeatUtil", function()
-        return require(ReplicatedStorage.Util.SeatUtil)
+        return gameRequire(ReplicatedStorage.Util.SeatUtil)
     end)
 end
 
 function Boat.GetShipClassesMod()
     return Util.SafeRequire("ShipClasses", function()
-        return require(ReplicatedStorage.Modules.Boats.ShipClasses)
+        return gameRequire(ReplicatedStorage.Modules.Boats.ShipClasses)
     end)
 end
 
 function Boat.GetBoatController()
     return Util.SafeRequire("BoatController", function()
-        return require(ReplicatedStorage.Controllers.BoatController)
+        return gameRequire(ReplicatedStorage.Controllers.BoatController)
     end)
 end
 
 function Boat.GetBoatInput()
     return Util.SafeRequire("BoatInput", function()
-        return require(ReplicatedStorage.Controllers.BoatController.Input)
+        return gameRequire(ReplicatedStorage.Controllers.BoatController.Input)
     end)
 end
 
 function Boat.GetWindlass()
     return Util.SafeRequire("Windlass", function()
-        return require(ReplicatedStorage.Modules.Boats.Windlass)
+        return gameRequire(ReplicatedStorage.Modules.Boats.Windlass)
     end)
 end
 
 function Boat.GetCameraShaker()
     return Util.SafeRequire("CameraShaker", function()
-        return require(ReplicatedStorage.Util.CameraShaker)
+        return gameRequire(ReplicatedStorage.Util.CameraShaker)
     end)
 end
 
 function Boat.GetBoatRush()
     return Util.SafeRequire("BoatRush", function()
-        return require(ReplicatedStorage.Controllers.BoatController.Rush)
+        return gameRequire(ReplicatedStorage.Controllers.BoatController.Rush)
     end)
 end
 
@@ -1184,7 +1204,7 @@ function Boat.GetBoatListMod()
     local mod = Util.SafeRequire("BoatInfo", function()
         local mods = ReplicatedStorage:FindFirstChild("Modules")
         local bi = mods and mods:FindFirstChild("BoatInfo")
-        local res = bi and require(bi) or nil
+        local res = bi and gameRequire(bi) or nil
         return (type(res) == "table" and type(res.List) == "table") and res.List or nil
     end)
     _boatListModCache = mod or false
@@ -1459,8 +1479,9 @@ function Boat.ResolveBoatOwner(model)
             end
         elseif ownerChild:IsA("StringValue") and ownerChild.Value ~= "" then
             ownerName = ownerChild.Value
-        elseif (ownerChild:IsA("IntValue") or ownerChild:IsA("NumberValue")) and ownerChild.Value > 0 then
-            ownerUid = ownerChild.Value
+        elseif ownerChild:IsA("IntValue") or ownerChild:IsA("NumberValue") then
+            local parsedOwnerUid = tonumber(ownerChild.Value)
+            if parsedOwnerUid and parsedOwnerUid > 0 then ownerUid = parsedOwnerUid end
         end
     end
 
@@ -2577,7 +2598,7 @@ end
 
 function Crew.GetAllianceUtil()
     return Util.SafeRequire("AllianceUtil", function()
-        return require(ReplicatedStorage.AllianceUtil)
+        return gameRequire(ReplicatedStorage.AllianceUtil)
     end)
 end
 
@@ -3477,7 +3498,8 @@ function Boat.GetDealerCandidates(fromPos)
     addNpc(ReplicatedStorage:FindFirstChild("NPCs"), "rs")
     table.sort(npcCands, function(a, b) return a.dist < b.dist end)
 
-    local bs = workspace._WorldOrigin and workspace._WorldOrigin:FindFirstChild("BoatSpawns")
+    local worldOrigin = workspace:FindFirstChild("_WorldOrigin")
+    local bs = worldOrigin and worldOrigin:FindFirstChild("BoatSpawns")
     if bs then
         for _, part in ipairs(bs:GetChildren()) do
             if part:IsA("BasePart") then
@@ -4168,7 +4190,7 @@ function Hazards.ComputeAvoidance(pos)
 
     -- 4. Avoid Islands via SeaChart.Isles
     local islesMod = Util.SafeRequire("SeaChartIsles", function()
-        return require(ReplicatedStorage.React.Components.SeaChart.Isles)
+        return gameRequire(ReplicatedStorage.React.Components.SeaChart.Isles)
     end)
     if islesMod and type(islesMod.get) == "function" then
         pcall(function()
@@ -4345,31 +4367,31 @@ end
 -- Local module helpers (zero dependency on `Intel`, which is declared later in this file)
 function Hazards.Nav.GetSeaMap()
     return Util.SafeRequire("SeaMap", function()
-        return require(ReplicatedStorage.Modules.World.SeaMap)
+        return gameRequire(ReplicatedStorage.Modules.World.SeaMap)
     end)
 end
 
 function Hazards.Nav.GetSeaFalls()
     return Util.SafeRequire("SeaFalls", function()
-        return require(ReplicatedStorage.Modules.World.SeaFalls)
+        return gameRequire(ReplicatedStorage.Modules.World.SeaFalls)
     end)
 end
 
 function Hazards.Nav.GetSeaFormations()
     return Util.SafeRequire("SeaFormations", function()
-        return require(ReplicatedStorage.Modules.World.SeaFormations)
+        return gameRequire(ReplicatedStorage.Modules.World.SeaFormations)
     end)
 end
 
 function Hazards.Nav.GetRockLayout()
     return Util.SafeRequire("RockGeneratorLayout", function()
-        return require(ReplicatedStorage.RockGenerator.Layout)
+        return gameRequire(ReplicatedStorage.RockGenerator.Layout)
     end)
 end
 
 function Hazards.Nav.GetSimSteering()
     return Util.SafeRequire("SimSteering", function()
-        return require(ReplicatedStorage.Modules.Boats.Sim.Steering)
+        return gameRequire(ReplicatedStorage.Modules.Boats.Sim.Steering)
     end)
 end
 
@@ -4416,7 +4438,7 @@ end
 
 function Hazards.Nav.FmtMeters(studs)
     local scl = Util.SafeRequire("SeaChartLogic", function()
-        return require(ReplicatedStorage.React.Components.SeaChart.Logic)
+        return gameRequire(ReplicatedStorage.React.Components.SeaChart.Logic)
     end)
     if scl and type(scl.meters) == "function" then
         local ok, txt = pcall(scl.meters, studs)
@@ -5128,7 +5150,7 @@ function Hazards.Nav.SnapshotObstacles(boat, pos, lookahead, profile)
     -- 2. Islands (SeaChart.Isles)
     if Config.NavAvoidIsles then
         local islesMod = Util.SafeRequire("SeaChartIsles", function()
-            return require(ReplicatedStorage.React.Components.SeaChart.Isles)
+            return gameRequire(ReplicatedStorage.React.Components.SeaChart.Isles)
         end)
         if islesMod and type(islesMod.get) == "function" then
             pcall(function()
@@ -5723,7 +5745,7 @@ function Hazards.Nav.EvaluateArc(steerCmd, startPos, lx, lz, targetX, targetZ, p
     local simYawRate = tonumber(liveYawRate) or 0
 
     -- Real ocean wind & drift (Boats.World.drift/wind: serverNow * 30 matches a3 * Config.DT!)
-    local bw = Util.SafeRequire("BoatsWorld", function() return require(ReplicatedStorage.Modules.Boats.World) end)
+    local bw = Util.SafeRequire("BoatsWorld", function() return gameRequire(ReplicatedStorage.Modules.Boats.World) end)
     local serverNow = workspace:GetServerTimeNow()
     local sw = Util.GetSeaWaves()
 
@@ -6566,7 +6588,7 @@ end
 
 function Combat.GetSeaBossesMod()
     return Util.SafeRequire("SeaBosses", function()
-        return require(ReplicatedStorage.Modules.World.SeaBosses)
+        return gameRequire(ReplicatedStorage.Modules.World.SeaBosses)
     end)
 end
 
@@ -7016,6 +7038,7 @@ function Combat.FindAllTargets(maxRange)
 end
 
 function Combat.AttackTarget(info)
+    if not seaEventsOwns("combat") then return end
     local char, hrp, hum = Util.GetCharacter()
     if not char or not hrp or not info or not info.pos then return end
     if hum and hum.Sit then
@@ -7134,10 +7157,10 @@ function Combat.AttackTarget(info)
     local needFrontAngle = false
     if curTool then
         local wdMod = Util.SafeRequire("WeaponData", function()
-            return require(ReplicatedStorage.Modules.WeaponData)
+            return gameRequire(ReplicatedStorage.Modules.WeaponData)
         end)
         if wdMod then
-            local pure = string.lower(string.gsub(curTool.Name, "%s", ""))
+            local pure = string.lower((string.gsub(curTool.Name, "%s", "")))
             local wData = wdMod[pure]
             if wData and wData.ValidateFrontHits == true then
                 needFrontAngle = true
@@ -7205,6 +7228,7 @@ function Combat.AttackTarget(info)
             if type(Polar.Combat.AcquireHover) == "function" then
                 pcall(Polar.Combat.AcquireHover, Polar.Combat, hrp, { owner = "sea_events", preventFallState = true })
             end
+            if not seaEventsOwns("combat") then return end
             pcall(function()
                 hrp.CFrame = desiredCF
                 hrp.AssemblyLinearVelocity = Vector3.zero
@@ -7227,6 +7251,7 @@ function Combat.AttackTarget(info)
             Polar.Combat:SetAimTarget(aimPart, { preservePitch = true })
             if safeToSwing and actualDist <= atkRange then
                 Polar.Combat:ExecuteAttack(info.model, info.part, {
+                    owner = "sea_events",
                     includeSeaBeasts = true,
                     range = atkRange,
                     maxAoE = 10,
@@ -7261,7 +7286,7 @@ function Combat.AttackTarget(info)
                     d.SkillIdx = idx
                     d.LastSkillAt = now
                     pcall(function()
-                        Polar.Combat:CastKey(key, 0.12, info.part, { preservePitch = true, noHover = true })
+                        Polar.Combat:CastKey(key, 0.12, info.part, { owner = "sea_events", preservePitch = true, noHover = true })
                     end)
                     break
                 end
@@ -7271,7 +7296,7 @@ function Combat.AttackTarget(info)
 end
 
 function Combat.PulseFastCombat()
-    if not Util.IsAlive() or not State.ActiveCombat or State.CombatDodge.Retreating then
+    if not Util.IsAlive() or not State.ActiveCombat or State.CombatDodge.Retreating or not seaEventsOwns("combat") then
         State.FastCombatTarget = nil
         return
     end
@@ -7296,6 +7321,7 @@ function Combat.PulseFastCombat()
     local aimP = (targetInfo.aimPart and targetInfo.aimPart.Parent) and targetInfo.aimPart or targetInfo.part
     Polar.Combat:SetAimTarget(aimP, { preservePitch = true })
     Polar.Combat:ExecuteAttack(targetInfo.model, targetInfo.part, {
+        owner = "sea_events",
         includeSeaBeasts = true,
         range = targetInfo.range,
         maxAoE = 10,
@@ -7312,13 +7338,13 @@ local Cannons = {}
 
 function Cannons.GetModules()
     local ammo = Util.SafeRequire("CannonAmmoMod", function()
-        return require(ReplicatedStorage.Modules.Boats.CannonAmmo)
+        return gameRequire(ReplicatedStorage.Modules.Boats.CannonAmmo)
     end)
     local seatUtil = Util.SafeRequire("SeatUtil", function()
-        return require(ReplicatedStorage.Util.SeatUtil)
+        return gameRequire(ReplicatedStorage.Util.SeatUtil)
     end)
     local comps = Util.SafeRequire("BoatComponents", function()
-        return require(ReplicatedStorage.Modules.Boats.Components)
+        return gameRequire(ReplicatedStorage.Modules.Boats.Components)
     end)
     return ammo, seatUtil, comps
 end
@@ -7776,19 +7802,19 @@ local GemsTracker = {}
 
 function GemsTracker.GetGemsMod()
     return Util.SafeRequire("GemsMod", function()
-        return require(ReplicatedStorage.Modules.Gems)
+        return gameRequire(ReplicatedStorage.Modules.Gems)
     end)
 end
 
 function GemsTracker.GetPowerUpsMod()
     return Util.SafeRequire("PowerUpsMod", function()
-        return require(ReplicatedStorage.Modules.DungeonCombat.PowerUps)
+        return gameRequire(ReplicatedStorage.Modules.DungeonCombat.PowerUps)
     end)
 end
 
 function GemsTracker.GetSailingPerksUI()
     return Util.SafeRequire("SailingPerksUI", function()
-        return require(ReplicatedStorage.Controllers.UI.SailingPerks)
+        return gameRequire(ReplicatedStorage.Controllers.UI.SailingPerks)
     end)
 end
 
@@ -8115,49 +8141,49 @@ local WOODEN_PLANK_ITEM_ID = 556 -- Verified in IdMap.GeneratedSource & ItemConf
 
 function Support.GetSubclassController()
     return Util.SafeRequire("SubclassController", function()
-        return require(ReplicatedStorage.Controllers.SubclassController)
+        return gameRequire(ReplicatedStorage.Controllers.SubclassController)
     end)
 end
 
 function Support.GetSubclassDefs()
     return Util.SafeRequire("SubclassDefs", function()
-        return require(ReplicatedStorage.Definitions.Subclass)
+        return gameRequire(ReplicatedStorage.Definitions.Subclass)
     end)
 end
 
 function Support.GetSubclassProgress()
     return Util.SafeRequire("SubclassProgress", function()
-        return require(ReplicatedStorage.Modules.Data.Subclasses.Progress)
+        return gameRequire(ReplicatedStorage.Modules.Data.Subclasses.Progress)
     end)
 end
 
 function Support.GetRepairSwingModule()
     return Util.SafeRequire("RepairSwing", function()
-        return require(ReplicatedStorage.Modules.Data.Subclasses.RepairSwing)
+        return gameRequire(ReplicatedStorage.Modules.Data.Subclasses.RepairSwing)
     end)
 end
 
 function Support.GetRepairShipController()
     return Util.SafeRequire("RepairShipController", function()
-        return require(ReplicatedStorage.Controllers.UI.RepairShip)
+        return gameRequire(ReplicatedStorage.Controllers.UI.RepairShip)
     end)
 end
 
 function Support.GetInsideShipCheck()
     return Util.SafeRequire("IsPointInsideShipBounds", function()
-        return require(ReplicatedStorage:WaitForChild("IsPointInsideShipBounds", 3))
+        return gameRequire(ReplicatedStorage:WaitForChild("IsPointInsideShipBounds", 3))
     end)
 end
 
 function Support.GetItemReplicationService()
     return Util.SafeRequire("ItemReplicationService", function()
-        return require(ReplicatedStorage.ItemReplicationService)
+        return gameRequire(ReplicatedStorage.ItemReplicationService)
     end)
 end
 
 function Support.GetItemKeys()
     return Util.SafeRequire("ItemReplicationKEYS", function()
-        return require(ReplicatedStorage.ItemReplicationService.KEYS)
+        return gameRequire(ReplicatedStorage.ItemReplicationService.KEYS)
     end)
 end
 
@@ -9491,7 +9517,7 @@ function Support.StepPlatter()
     if not hrp then return end
 
     local platterMod = Util.SafeRequire("PlatterMod", function()
-        return require(ReplicatedStorage.Modules.Data.Subclasses.Platter)
+        return gameRequire(ReplicatedStorage.Modules.Data.Subclasses.Platter)
     end)
     if not platterMod or type(platterMod.read) ~= "function" then return end
 
@@ -9558,7 +9584,7 @@ end
 
 function Fishing.GetJobsAPI()
     return Util.SafeRequire("JobsReplicated", function()
-        return require(ReplicatedStorage.JobsReplicated)
+        return gameRequire(ReplicatedStorage.JobsReplicated)
     end)
 end
 
@@ -9661,7 +9687,7 @@ function Fishing.StepOnce()
     local boat = nil
     local relPos = nil
     local fpMod = Util.SafeRequire("FishingPosition", function()
-        return require(ReplicatedStorage.FishReplicated.FishingPosition)
+        return gameRequire(ReplicatedStorage.FishReplicated.FishingPosition)
     end)
     if fpMod and type(fpMod.getBoatFloor) == "function" and type(fpMod.getBoatFromDescendant) == "function" then
         pcall(function()
@@ -9831,61 +9857,61 @@ local INTEL_DANGER_ES = {
 
 function Intel.GetSeaMap()
     return Util.SafeRequire("SeaMap", function()
-        return require(ReplicatedStorage.Modules.World.SeaMap)
+        return gameRequire(ReplicatedStorage.Modules.World.SeaMap)
     end)
 end
 
 function Intel.GetSeaChartLogic()
     return Util.SafeRequire("SeaChartLogic", function()
-        return require(ReplicatedStorage.React.Components.SeaChart.Logic)
+        return gameRequire(ReplicatedStorage.React.Components.SeaChart.Logic)
     end)
 end
 
 function Intel.GetFogPlaces()
     return Util.SafeRequire("FogPlaces", function()
-        return require(ReplicatedStorage.Modules.World.SeaWaves.FogPlaces)
+        return gameRequire(ReplicatedStorage.Modules.World.SeaWaves.FogPlaces)
     end)
 end
 
 function Intel.GetCloudBank()
     return Util.SafeRequire("CloudBank", function()
-        return require(ReplicatedStorage.Modules.VolumetricCloud.Layouts.Bank)
+        return gameRequire(ReplicatedStorage.Modules.VolumetricCloud.Layouts.Bank)
     end)
 end
 
 function Intel.GetWildSitesMod()
     return Util.SafeRequire("WildSitesMod", function()
-        return require(ReplicatedStorage.Modules.World.WildIslands.Sites)
+        return gameRequire(ReplicatedStorage.Modules.World.WildIslands.Sites)
     end)
 end
 
 function Intel.GetSeaFalls()
     return Util.SafeRequire("SeaFalls", function()
-        return require(ReplicatedStorage.Modules.World.SeaFalls)
+        return gameRequire(ReplicatedStorage.Modules.World.SeaFalls)
     end)
 end
 
 function Intel.GetSeaImpostersMod()
     return Util.SafeRequire("SeaImpostersMod", function()
-        return require(ReplicatedStorage.Modules.World.SeaImposters)
+        return gameRequire(ReplicatedStorage.Modules.World.SeaImposters)
     end)
 end
 
 function Intel.GetDemonicTimeline()
     return Util.SafeRequire("DemonicTimeline", function()
-        return require(ReplicatedStorage.Modules.Demonic.Timeline)
+        return gameRequire(ReplicatedStorage.Modules.Demonic.Timeline)
     end)
 end
 
 function Intel.GetSeaBed()
     return Util.SafeRequire("SeaBed", function()
-        return require(ReplicatedStorage.Modules.World.SeaBed)
+        return gameRequire(ReplicatedStorage.Modules.World.SeaBed)
     end)
 end
 
 function Intel.GetSeaSinkMod()
     return Util.SafeRequire("SeaIslandSink", function()
-        return require(ReplicatedStorage.Modules.World.SeaIslandMasses.Sink)
+        return gameRequire(ReplicatedStorage.Modules.World.SeaIslandMasses.Sink)
     end)
 end
 
@@ -9993,7 +10019,8 @@ end
 function Intel.PushLog(title, desc)
     local st = State.Intel
     local t = os.date("%H:%M:%S")
-    table.insert(st.RecentAlerts, 1, string.format("[%s] %s: %s", t, tostring(title), tostring(desc):gsub("\n", " | ")))
+    local cleanDesc = tostring(desc):gsub("\n", " | ")
+    table.insert(st.RecentAlerts, 1, string.format("[%s] %s: %s", t, tostring(title), cleanDesc))
     while #st.RecentAlerts > 8 do
         table.remove(st.RecentAlerts)
     end
@@ -12410,8 +12437,13 @@ local function BuildUI()
         Name = "Explorar (Auto Sail)",
         Default = Config.AutoSail,
         Callback = function(v)
-            getgenv()._PolarForgeWantSeaEvents = (v == true)
             Config.AutoSail = (v == true)
+            if State._ForgeSavedSeaMode then
+                State._ForgeSavedSeaMode.AutoSail = Config.AutoSail
+                getgenv()._PolarForgeWantSeaEvents = (State._ForgeSavedSeaMode.AutoSail or State._ForgeSavedSeaMode.AutoHuntEvents or State._ForgeSavedSeaMode.AutoCollectGems) == true
+            else
+                getgenv()._PolarForgeWantSeaEvents = (Config.AutoSail == true or Config.AutoHuntEvents == true or Config.AutoCollectGems == true)
+            end
             if Config.AutoSail then
                 State.LastAutoBuyTick = 0
                 State.LastIslandStopScan = 0
@@ -12794,7 +12826,13 @@ local function BuildUI()
         Name = "Auto Hunt Events",
         Default = Config.AutoHuntEvents,
         Callback = function(v)
-            Config.AutoHuntEvents = v
+            Config.AutoHuntEvents = v == true
+            if State._ForgeSavedSeaMode then
+                State._ForgeSavedSeaMode.AutoHuntEvents = Config.AutoHuntEvents
+                getgenv()._PolarForgeWantSeaEvents = (State._ForgeSavedSeaMode.AutoSail or State._ForgeSavedSeaMode.AutoHuntEvents or State._ForgeSavedSeaMode.AutoCollectGems) == true
+            else
+                getgenv()._PolarForgeWantSeaEvents = (Config.AutoSail == true or Config.AutoHuntEvents == true or Config.AutoCollectGems == true)
+            end
             if not v then State.ActiveCombat = false; Util.CancelMovement() end
             Hazards.Nav.NotifyConfigChanged("HuntSync")
         end,
@@ -12852,6 +12890,12 @@ local function BuildUI()
         Default = Config.AutoCollectGems,
         Callback = function(v)
             Config.AutoCollectGems = v == true
+            if State._ForgeSavedSeaMode then
+                State._ForgeSavedSeaMode.AutoCollectGems = Config.AutoCollectGems
+                getgenv()._PolarForgeWantSeaEvents = (State._ForgeSavedSeaMode.AutoSail or State._ForgeSavedSeaMode.AutoHuntEvents or State._ForgeSavedSeaMode.AutoCollectGems) == true
+            else
+                getgenv()._PolarForgeWantSeaEvents = (Config.AutoSail == true or Config.AutoHuntEvents == true or Config.AutoCollectGems == true)
+            end
             if Config.AutoCollectGems then
                 GemsTracker.EnsureListener()
             end
@@ -13277,37 +13321,81 @@ if Config.IntelEnabled then
     end)
 end
 if Polar.Forge and type(Polar.Forge.Register) == "function" then
-    local _savedSeaHunt = false
     Polar.Forge:Register({
         id = "sea_events",
         name = "Sea Events",
         category = "Sea",
         seas = { 2, 3 },
         priority = 85,
-        needs = { body = true, boat = true, haki = true },
+        needs = function()
+            local saved = State._ForgeSavedSeaMode
+            local autoSail = Config.AutoSail == true
+            local autoHunt = Config.AutoHuntEvents == true
+            local autoGems = Config.AutoCollectGems == true
+            if saved then
+                autoSail = saved.AutoSail == true
+                autoHunt = saved.AutoHuntEvents == true
+                autoGems = saved.AutoCollectGems == true
+            end
+            return {
+                body = (autoHunt == true or autoGems == true),
+                boat = (autoSail == true),
+                travel = (autoSail == true or autoHunt == true or autoGems == true),
+                combat = (autoHunt == true),
+                haki = true,
+            }
+        end,
         requires = { remotes = { "CommF_" } },
         isEnabled = function()
             return Util.IsAlive() and getgenv()._PolarForgeWantSeaEvents == true
         end,
         onYield = function()
-            _savedSeaHunt = (Config.AutoHuntEvents == true)
+            State._ForgeSavedSeaMode = {
+                AutoSail = Config.AutoSail == true,
+                AutoHuntEvents = Config.AutoHuntEvents == true,
+                AutoCollectGems = Config.AutoCollectGems == true,
+            }
             Config.AutoSail = false
             Config.AutoHuntEvents = false
+            Config.AutoCollectGems = false
+            State.ActiveCombat = false
+            State.FastCombatTarget = nil
+            Util.CancelMovement()
             Boat.RestoreInputHook()
             if Hazards and Hazards.Nav and type(Hazards.Nav.Reset) == "function" then
                 Hazards.Nav.Reset()
             end
         end,
         onResume = function()
-            if getgenv()._PolarForgeWantSeaEvents then
-                Config.AutoSail = true
-                if _savedSeaHunt then Config.AutoHuntEvents = true end
+            if State._ForgeSavedSeaMode then
+                Config.AutoSail = State._ForgeSavedSeaMode.AutoSail
+                Config.AutoHuntEvents = State._ForgeSavedSeaMode.AutoHuntEvents
+                Config.AutoCollectGems = State._ForgeSavedSeaMode.AutoCollectGems
+                getgenv()._PolarForgeWantSeaEvents = (Config.AutoSail or Config.AutoHuntEvents or Config.AutoCollectGems) == true
             end
+            State._ForgeSavedSeaMode = nil
         end,
         stop = function()
             getgenv()._PolarForgeWantSeaEvents = false
-            _savedSeaHunt = false
+            State._ForgeSavedSeaMode = nil
             pcall(FullStopAll)
+        end,
+        onSuspend = function()
+            State._ForgeSavedSeaMode = {
+                AutoSail = Config.AutoSail == true,
+                AutoHuntEvents = Config.AutoHuntEvents == true,
+                AutoCollectGems = Config.AutoCollectGems == true,
+            }
+            Config.AutoSail = false
+            Config.AutoHuntEvents = false
+            Config.AutoCollectGems = false
+            State.ActiveCombat = false
+            State.FastCombatTarget = nil
+            Util.CancelMovement()
+            Boat.RestoreInputHook()
+            if Hazards and Hazards.Nav and type(Hazards.Nav.Reset) == "function" then
+                Hazards.Nav.Reset()
+            end
         end,
     })
 end

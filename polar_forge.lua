@@ -90,7 +90,12 @@ local Forge = {
     Leases = {
         body = nil,
         boat = nil,
+        travel = nil,
+        combat = nil,
     },
+    Modules = {},
+    _contexts = setmetatable({}, { __mode = "k" }),
+    _UIBindings = {},
     Errors = {},        -- ordered newest first (grouped entries)
     ErrorsBySig = {},   -- signature -> entry
     MaxErrorGroups = 60,
@@ -102,6 +107,9 @@ local Forge = {
     _lastHakiAttempt = 0,
     _lastWeaponAttempt = 0,
 }
+
+local RESOURCE_NAMES = { body = true, boat = true, travel = true, combat = true }
+local AUX_NEED_NAMES = { haki = true, weapon = true }
 
 local function getDB()
     return Polar.DB or getgenv().PolarDB
@@ -211,7 +219,8 @@ local function inspectFrameDeep(fnOrLevel)
     if type(debug) ~= "table" or type(debug.info) ~= "function" then
         return info
     end
-    local ok, src, line, name = pcall(debug.info, fnOrLevel, "sln")
+    local debugInfo = debug.info :: any
+    local ok, src, line, name = pcall(function() return debugInfo(fnOrLevel, "sln") end)
     if ok then
         info.source = src and redactSecrets(tostring(src)) or "?"
         info.line = line
@@ -221,7 +230,7 @@ local function inspectFrameDeep(fnOrLevel)
     if type(fnOrLevel) == "function" then
         fn = fnOrLevel
     else
-        local okF, f = pcall(debug.info, fnOrLevel, "f")
+        local okF, f = pcall(function() return debugInfo(fnOrLevel, "f") end)
         if okF and type(f) == "function" then fn = f end
     end
     if fn then
@@ -553,11 +562,223 @@ local function ensureWeaponEquipped(weaponSpec)
 end
 
 local function releaseLeasesFor(taskId)
-    if Forge.Leases.body == taskId then Forge.Leases.body = nil end
-    if Forge.Leases.boat == taskId then Forge.Leases.boat = nil end
+    for resource, owner in pairs(Forge.Leases) do
+        if owner == taskId then Forge.Leases[resource] = nil end
+    end
 end
 
-local function callTaskHook(taskObj, hookName, ...)
+function Forge:GetCurrentContext()
+    local thread = coroutine.running()
+    return thread and self._contexts[thread] or nil
+end
+
+function Forge:Owns(taskId, resource)
+    if resource then return self.Leases[resource] == taskId end
+    local taskObj = self.Tasks[taskId]
+    return taskObj ~= nil and taskObj.state == "RUNNING"
+end
+
+function Forge:RegisterModule(id, module, methods)
+    assert(type(id) == "string" and id ~= "", "Forge:RegisterModule requires an id")
+    assert(type(module) == "table", "Forge:RegisterModule requires a module table")
+    local verified = {}
+    if type(methods) == "table" then
+        for _, name in ipairs(methods) do
+            assert(type(module[name]) == "function", "Module " .. id .. " is missing " .. tostring(name))
+            verified[name] = true
+        end
+    end
+    self.Modules[id] = {
+        module = module,
+        methods = verified,
+        resource = RESOURCE_NAMES[id] and id or nil,
+    }
+    return true
+end
+
+function Forge:BindUI(control, spec)
+    if type(control) ~= "table" or type(spec) ~= "table" then return false end
+    for _, binding in ipairs(self._UIBindings) do
+        if binding.control == control then
+            binding.visibleWhen = spec.visibleWhen
+            binding.enabledWhen = spec.enabledWhen
+            binding.lastVisible = nil
+            binding.lastEnabled = nil
+            return true
+        end
+    end
+    table.insert(self._UIBindings, { control = control, visibleWhen = spec.visibleWhen, enabledWhen = spec.enabledWhen, lastVisible = nil, lastEnabled = nil })
+    return true
+end
+
+function Forge:RefreshUIBindings()
+    for i = #self._UIBindings, 1, -1 do
+        local binding = self._UIBindings[i]
+        local instance = binding.control and binding.control.Instance
+        if instance and typeof(instance) == "Instance" and instance.Parent == nil then
+            table.remove(self._UIBindings, i)
+        else
+        local visible = true
+        if type(binding.visibleWhen) == "function" then
+            local ok, value = pcall(binding.visibleWhen)
+            visible = ok and value == true
+        end
+        if visible ~= binding.lastVisible then
+            local control = binding.control
+            local ok = false
+            if type(control.Visible) == "function" then
+                ok = pcall(control.Visible, control, visible)
+            end
+            if ok then binding.lastVisible = visible end
+        end
+        if type(binding.enabledWhen) == "function" then
+            local ok, value = pcall(binding.enabledWhen)
+            local enabled = ok and value == true
+            if enabled ~= binding.lastEnabled and type(binding.control.SetEnabled) == "function" then
+                local setOk = pcall(binding.control.SetEnabled, binding.control, enabled)
+                if setOk then binding.lastEnabled = enabled end
+            end
+        end
+        end
+    end
+end
+
+local function effectiveNeeds(taskObj)
+    local needs = taskObj.needs
+    if type(needs) == "function" then
+        local ok, value = pcall(needs)
+        if not ok or type(value) ~= "table" then return nil end
+        needs = value
+    end
+    return type(needs) == "table" and needs or {}
+end
+
+local function makeTaskContext(taskObj, generation)
+    local ctx = { id = taskObj.id, name = taskObj.name, generation = generation, forge = Forge }
+    function ctx:IsCurrent()
+        if taskObj._generation ~= generation or taskObj.state ~= "RUNNING" then return false end
+        local needs = taskObj._effectiveNeeds or {}
+        for resource, requested in pairs(needs) do
+            if RESOURCE_NAMES[resource] and requested == true and Forge.Leases[resource] ~= taskObj.id then return false end
+        end
+        return true
+    end
+    function ctx:Owns(resource)
+        return self:IsCurrent() and Forge.Leases[resource] == taskObj.id
+    end
+    function ctx:Wait(seconds)
+        task.wait(math.max(0, tonumber(seconds) or 0))
+        return self:IsCurrent()
+    end
+    function ctx:Use(moduleId, methodName, ...)
+        if not self:IsCurrent() then return false, "stale_context" end
+        local provider = Forge.Modules[moduleId]
+        if not provider or (next(provider.methods) ~= nil and not provider.methods[methodName]) then
+            return false, "capability_unavailable"
+        end
+        if provider.resource and not self:Owns(provider.resource) then
+            return false, "resource_not_owned"
+        end
+        local fn = provider.module[methodName]
+        if type(fn) ~= "function" then return false, "capability_unavailable" end
+        local args = { ... }
+        local last = args[#args]
+        if type(last) == "table" then
+            local opts = table.clone(last)
+            opts.context = self
+            opts.owner = self.id
+            args[#args] = opts
+        end
+        return pcall(fn, provider.module, table.unpack(args))
+    end
+    function ctx:Spawn(fn, ...)
+        if type(fn) ~= "function" or not self:IsCurrent() then return nil end
+        local args = table.pack(...)
+        return task.spawn(function()
+            if not self:IsCurrent() then return end
+            local thread = coroutine.running()
+            Forge._contexts[thread] = self
+            local ok, err = xpcall(function() return fn(self, table.unpack(args, 1, args.n)) end, debug.traceback)
+            Forge._contexts[thread] = nil
+            if not ok and self:IsCurrent() then Forge:ReportError("Forge:" .. self.id .. ".spawn", err, { category = "ForgeTask", severity = "ERROR" }) end
+        end)
+    end
+    function ctx:MoveTo(target, opts)
+        if not self:Owns("travel") then return false, "resource_not_owned" end
+        local teleport = Polar.Teleport or getgenv().PolarTeleport
+        if not teleport or type(teleport.To) ~= "function" then return false, "teleport_unavailable" end
+        opts = type(opts) == "table" and table.clone(opts) or {}
+        opts.context = self
+        return teleport:To(target, opts)
+    end
+    return ctx
+end
+
+local function invalidateTask(taskObj, reason)
+    taskObj._generation = (taskObj._generation or 0) + 1
+    taskObj._cancelReason = reason
+    if Polar.Teleport and type(Polar.Teleport.CancelOwner) == "function" then
+        pcall(Polar.Teleport.CancelOwner, Polar.Teleport, taskObj.id)
+    end
+    if Polar.Travel and type(Polar.Travel.CancelOwner) == "function" then
+        pcall(Polar.Travel.CancelOwner, Polar.Travel, taskObj.id)
+    end
+end
+
+local callTaskHook
+
+local function sameNeeds(a, b)
+    if type(a) ~= "table" or type(b) ~= "table" then return false end
+    for key, value in pairs(a) do
+        if b[key] ~= value then return false end
+    end
+    for key, value in pairs(b) do
+        if a[key] ~= value then return false end
+    end
+    return true
+end
+
+local function releaseTask(taskObj, reason, invokeStop, status)
+    local wasActive = taskObj.state == "RUNNING" or taskObj._hasYielded == true
+    if wasActive then invalidateTask(taskObj, reason) end
+    releaseLeasesFor(taskObj.id)
+    taskObj._effectiveNeeds = {}
+    if invokeStop and wasActive then
+        callTaskHook(taskObj, "stop", reason)
+    elseif wasActive then
+        callTaskHook(taskObj, "onSuspend", reason)
+    end
+    taskObj._hasYielded = false
+    taskObj.state = status or "IDLE"
+end
+
+local function startTaskStep(taskObj, now)
+    if type(taskObj.step) ~= "function" or taskObj._stepRunning then return end
+    if (now - (taskObj.lastRunAt or 0)) < (taskObj.interval or 0.25) then return end
+
+    taskObj.lastRunAt = now
+    taskObj.runCount = (taskObj.runCount or 0) + 1
+    taskObj._generation = (taskObj._generation or 0) + 1
+    local generation = taskObj._generation
+    local ctx = makeTaskContext(taskObj, generation)
+    taskObj._stepRunning = true
+    taskObj._stepGeneration = generation
+
+    task.spawn(function()
+        local thread = coroutine.running()
+        Forge._contexts[thread] = ctx
+        if ctx:IsCurrent() then
+            callTaskHook(taskObj, "step", ctx)
+        end
+        Forge._contexts[thread] = nil
+        if taskObj._stepGeneration == generation then
+            taskObj._stepRunning = false
+            taskObj._stepGeneration = nil
+        end
+    end)
+end
+
+callTaskHook = function(taskObj, hookName, ...)
     local fn = taskObj[hookName]
     if type(fn) ~= "function" then return true end
     local args = { ... }
@@ -583,6 +804,7 @@ local function callTaskHook(taskObj, hookName, ...)
             fn = fn,
         })
         if taskObj.consecutiveErrors >= (taskObj.maxErrors or 3) then
+            invalidateTask(taskObj, "quarantined")
             taskObj.quarantineUntil = os.clock() + (taskObj.cooldownSec or 30)
             taskObj.state = "QUARANTINE"
             releaseLeasesFor(taskObj.id)
@@ -599,9 +821,34 @@ local function callTaskHook(taskObj, hookName, ...)
     return true, res
 end
 
+function Forge:YieldForExternalTravel(owner)
+    if type(owner) ~= "string" or owner == "" then return false end
+    for id, taskObj in pairs(self.Tasks) do
+        local ownsMovement = self.Leases.body == id or self.Leases.travel == id or self.Leases.combat == id
+        if ownsMovement and taskObj.state == "RUNNING" then
+            invalidateTask(taskObj, "external_travel")
+            taskObj._effectiveNeeds = {}
+            taskObj._hasYielded = true
+            callTaskHook(taskObj, "onYield", owner)
+            taskObj.state = "PAUSED"
+            releaseLeasesFor(id)
+        end
+    end
+    self.Leases.body = owner
+    self.Leases.travel = owner
+    self.Leases.combat = owner
+    return true
+end
+
 function Forge:Register(spec)
     assert(type(spec) == "table" and type(spec.id) == "string" and spec.id ~= "", "Forge:Register requires spec.id")
     local id = spec.id
+    local previous = self.Tasks[id]
+    if previous then
+        invalidateTask(previous, "replaced")
+        releaseLeasesFor(id)
+        callTaskHook(previous, "stop", "replaced")
+    end
     local prio = tonumber(self._priorityOverrides[id]) or tonumber(spec.priority) or 20
     local obj = {
         id = id,
@@ -610,7 +857,7 @@ function Forge:Register(spec)
         seas = spec.seas,
         priority = prio,
         defaultPriority = tonumber(spec.priority) or 20,
-        needs = type(spec.needs) == "table" and spec.needs or {},
+        needs = type(spec.needs) == "function" and spec.needs or (type(spec.needs) == "table" and spec.needs or {}),
         requires = type(spec.requires) == "table" and spec.requires or nil,
         maxErrors = tonumber(spec.maxErrors) or 3,
         cooldownSec = tonumber(spec.cooldownSec) or 30,
@@ -621,6 +868,7 @@ function Forge:Register(spec)
         stop = spec.stop,
         onYield = spec.onYield,
         onResume = spec.onResume,
+        onSuspend = spec.onSuspend,
         state = "IDLE",
         pausedUntil = 0,
         quarantineUntil = 0,
@@ -630,9 +878,25 @@ function Forge:Register(spec)
         lastRunAt = 0,
         runCount = 0,
         _hasYielded = false,
+        _generation = 0,
+        _stepRunning = false,
+        _effectiveNeeds = {},
     }
     self.Tasks[id] = obj
     return obj
+end
+
+function Forge:CancelTask(id, reason)
+    local taskObj = self.Tasks[id]
+    if not taskObj then return false end
+    invalidateTask(taskObj, reason or "cancelled")
+    releaseLeasesFor(id)
+    if taskObj.state == "RUNNING" or taskObj._hasYielded then
+        callTaskHook(taskObj, "stop", reason or "cancelled")
+    end
+    taskObj._hasYielded = false
+    taskObj.state = "IDLE"
+    return true
 end
 
 function Forge:SetPriority(id, prio)
@@ -669,6 +933,7 @@ end
 function Forge:PauseTask(id, seconds)
     local t = self.Tasks[id]
     if not t then return false end
+    invalidateTask(t, "paused")
     t.pausedUntil = os.clock() + (tonumber(seconds) or 600)
     t.state = "PAUSED"
     releaseLeasesFor(id)
@@ -702,21 +967,19 @@ end
 -- Arbitrator step (lightweight 0.25s scheduler; never sits inside combat/render loops!)
 local function arbiterTick()
     local now = os.clock()
-    local wantBody = {}
-    local wantBoat = {}
-    local freeTasks = {}
+    pcall(Forge.RefreshUIBindings, Forge)
+    local candidates = {}
 
     for _, t in pairs(Forge.Tasks) do
         if not isTaskAllowedInSea(t) then
-            if t.state == "RUNNING" then
-                releaseLeasesFor(t.id)
-                callTaskHook(t, "stop")
-            end
+            releaseTask(t, "sea_changed", true, "SLEEP_SEA")
             t.state = "SLEEP_SEA"
         elseif now < (t.quarantineUntil or 0) then
+            if t.state ~= "QUARANTINE" then invalidateTask(t, "quarantined") end
             t.state = "QUARANTINE"
             releaseLeasesFor(t.id)
         elseif now < (t.pausedUntil or 0) then
+            if t.state ~= "PAUSED" then invalidateTask(t, "paused") end
             t.state = "PAUSED"
             releaseLeasesFor(t.id)
         else
@@ -726,12 +989,7 @@ local function arbiterTick()
                 enabled = okE and (resE == true)
             end
             if not enabled then
-                if t.state == "RUNNING" or t._hasYielded then
-                    releaseLeasesFor(t.id)
-                    callTaskHook(t, "stop")
-                    t._hasYielded = false
-                end
-                t.state = "IDLE"
+                releaseTask(t, "disabled", true, "IDLE")
             else
                 local ready = true
                 if type(t.when) == "function" then
@@ -739,74 +997,106 @@ local function arbiterTick()
                     ready = okW and (resW == true)
                 end
                 if not ready then
-                    if t.state == "RUNNING" then
-                        releaseLeasesFor(t.id)
-                        callTaskHook(t, "stop")
-                        t._hasYielded = false
-                    end
-                    t.state = "WATCHING"
+                    releaseTask(t, "conditions_not_met", false, "WATCHING")
                 else
-                    if t.needs.body then table.insert(wantBody, t) end
-                    if t.needs.boat then table.insert(wantBoat, t) end
-                    if not t.needs.body and not t.needs.boat then
-                        table.insert(freeTasks, t)
+                    local needs = effectiveNeeds(t)
+                    if needs == nil then
+                        releaseTask(t, "invalid_resource_claim", false, "ERROR")
+                        Forge:ReportError("Forge:" .. t.id .. ".needs", "needs(ctx) must return a table", { category = "ForgeTask", severity = "ERROR" })
+                    else
+                        local invalidResource = nil
+                        for resource, value in pairs(needs) do
+                            if value == true and not RESOURCE_NAMES[resource] and not AUX_NEED_NAMES[resource] then
+                                invalidResource = resource
+                                break
+                            end
+                        end
+                        if invalidResource then
+                            releaseTask(t, "unknown_resource", false, "ERROR")
+                            Forge:ReportError("Forge:" .. t.id .. ".needs", "Unknown resource claim: " .. tostring(invalidResource), { category = "ForgeTask", severity = "ERROR" })
+                        else
+                            if not sameNeeds(t._requestedNeeds or {}, needs) then
+                                if t.state == "RUNNING" then
+                                    invalidateTask(t, "resource_claim_changed")
+                                    callTaskHook(t, "onSuspend", "resource_claim_changed")
+                                    t._hasYielded = true
+                                    t.state = "PAUSED"
+                                end
+                                releaseLeasesFor(t.id)
+                            end
+                            t._requestedNeeds = needs
+                            table.insert(candidates, { task = t, needs = needs })
+                        end
                     end
                 end
             end
         end
     end
 
-    local function arbitrateResource(resName, candidates)
-        if #candidates == 0 then
-            Forge.Leases[resName] = nil
-            return
-        end
-        table.sort(candidates, function(a, b)
-            if a.priority ~= b.priority then return a.priority > b.priority end
-            return a.id < b.id
-        end)
-        local winner = candidates[1]
-        local prevId = Forge.Leases[resName]
-        if prevId and prevId ~= winner.id then
-            local prev = Forge.Tasks[prevId]
-            if prev and prev.state == "RUNNING" then
-                prev.state = "PAUSED"
-                prev._hasYielded = true
-                callTaskHook(prev, "onYield", winner.id)
+    table.sort(candidates, function(a, b)
+        if a.task.priority ~= b.task.priority then return a.task.priority > b.task.priority end
+        return a.task.id < b.task.id
+    end)
+
+    local grants = {}
+    local owners = {}
+    local travel = Polar.Travel or getgenv().PolarTravel
+    local externalTravelOwner = travel and travel._activeOwner
+    local externalTravelTask = externalTravelOwner and Forge.Tasks[externalTravelOwner]
+    local hasExternalTravel = externalTravelOwner ~= nil
+        and (not externalTravelTask or externalTravelTask.state ~= "RUNNING" or Forge.Leases.travel ~= externalTravelOwner)
+    if hasExternalTravel then
+        owners.body = externalTravelOwner
+        owners.travel = externalTravelOwner
+        owners.combat = externalTravelOwner
+    end
+    for _, entry in ipairs(candidates) do
+        local t = entry.task
+        local blockedBy = nil
+        for resource, wanted in pairs(entry.needs) do
+            if wanted == true and owners[resource] then
+                blockedBy = owners[resource]
+                break
             end
         end
-        Forge.Leases[resName] = winner.id
-        for i = 2, #candidates do
-            local loser = candidates[i]
-            if loser.state ~= "PAUSED" then
-                loser.state = "PAUSED"
-                loser._hasYielded = true
-                callTaskHook(loser, "onYield", winner.id)
+        if not blockedBy then
+            grants[t.id] = entry
+            for resource, wanted in pairs(entry.needs) do
+                if wanted == true then owners[resource] = t.id end
             end
-        end
-        if winner._hasYielded then
-            winner._hasYielded = false
-            callTaskHook(winner, "onResume")
-        end
-        winner.state = "RUNNING"
-        if winner.needs.haki then pcall(ensureHakiActive) end
-        if winner.needs.weapon then pcall(ensureWeaponEquipped, winner.needs.weapon) end
-        if type(winner.step) == "function" and (now - (winner.lastRunAt or 0)) >= (winner.interval or 0.25) then
-            winner.lastRunAt = now
-            winner.runCount = (winner.runCount or 0) + 1
-            callTaskHook(winner, "step", { task = winner, forge = Forge, db = getDB() })
+        else
+            t._blockedBy = blockedBy
         end
     end
 
-    arbitrateResource("body", wantBody)
-    arbitrateResource("boat", wantBoat)
-    for _, ft in ipairs(freeTasks) do
-        ft.state = "RUNNING"
-        if ft.needs.haki then pcall(ensureHakiActive) end
-        if type(ft.step) == "function" and (now - (ft.lastRunAt or 0)) >= (ft.interval or 0.25) then
-            ft.lastRunAt = now
-            ft.runCount = (ft.runCount or 0) + 1
-            callTaskHook(ft, "step", { task = ft, forge = Forge, db = getDB() })
+    for resource in pairs(Forge.Leases) do Forge.Leases[resource] = owners[resource] end
+    for _, entry in ipairs(candidates) do
+        local t = entry.task
+        local grant = grants[t.id]
+        if grant then
+            local resumed = t.state ~= "RUNNING"
+            if resumed then
+                if t.state == "PAUSED" and t._hasYielded then
+                    t._generation = (t._generation or 0) + 1
+                    t._hasYielded = false
+                    callTaskHook(t, "onResume")
+                end
+                t.state = "RUNNING"
+            end
+            t._effectiveNeeds = entry.needs
+            t._blockedBy = nil
+            if entry.needs.haki then pcall(ensureHakiActive) end
+            if entry.needs.weapon then pcall(ensureWeaponEquipped, entry.needs.weapon) end
+            startTaskStep(t, now)
+        else
+            local previousState = t.state
+            if previousState == "RUNNING" or (previousState ~= "PAUSED" and previousState ~= "WATCHING") then
+                invalidateTask(t, "resource_conflict")
+                t._hasYielded = true
+                t._effectiveNeeds = {}
+                callTaskHook(t, "onYield", t._blockedBy)
+            end
+            t.state = "PAUSED"
         end
     end
 end
@@ -967,6 +1257,7 @@ function Forge:PanicStop(reason)
     end
 
     for id, t in pairs(self.Tasks) do
+        invalidateTask(t, reason or "panic_stop")
         t._hasYielded = false
         t.state = "IDLE"
         releaseLeasesFor(id)
@@ -974,8 +1265,7 @@ function Forge:PanicStop(reason)
             pcall(t.stop)
         end
     end
-    self.Leases.body = nil
-    self.Leases.boat = nil
+    for resource in pairs(self.Leases) do self.Leases[resource] = nil end
 
     if env.PolarMastery and type(env.PolarMastery.StopAll) == "function" then
         pcall(env.PolarMastery.StopAll, env.PolarMastery)
@@ -1093,6 +1383,7 @@ end)
 
 getgenv()._PolarForgeCleanup = function()
     for id, t in pairs(Forge.Tasks) do
+        invalidateTask(t, "forge_cleanup")
         releaseLeasesFor(id)
         if type(t.stop) == "function" then
             pcall(t.stop)
@@ -1101,6 +1392,10 @@ getgenv()._PolarForgeCleanup = function()
 end
 
 Polar.Forge = Forge
+Forge.LiveGraph = Forge
+Forge.SyncUI = Forge
+Polar.LiveGraph = Forge
+Polar.SyncUI = Forge
 getgenv().PolarForge = Forge
 
 return Forge
