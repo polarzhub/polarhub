@@ -17,12 +17,12 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 13,
-    Current = "1.5.13",
-    Tag = "v1.5.13",
+    Patch = 14,
+    Current = "1.5.14",
+    Tag = "v1.5.14",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 163,
+    BuildNumber = 164,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
@@ -30,11 +30,12 @@ local Version = {
     Branch = "main",
     Changelog = {
         {
-            version = "1.5.13",
+            version = "1.5.14",
             date = "2026-12-30",
             highlights = {
-                "Sea-gating estricto por PlaceId: oculta filas y opciones exclusivas de Sea 3 (Elite/Cake Prince, Mirage Stock, Special Islands, Special Farm) en Sea 1 y Sea 2, y oculta Full Moon/Chest Key en Sea 1 sin borrar tus preferencias guardadas",
-                "Eliminada tarjeta duplicada de Boss Hunter en Sea 2 mediante Polar.SetBossList con listas iniciales por Sea en core.lua",
+                "Nuevo polar_db.lua (Base de Datos por UserId): perfiles/save-slots, Export/Import Base64 POLARDB1, backups .bak y snapshots 6h, migracion no destructiva y telemetria Beli/h, Frags/h, Boss kills y tiempo por Sea",
+                "Nuevo polar_forge.lua (Semaforo de prioridades + leases body/boat/weapon/haki, Caja Negra de errores con agrupacion/contexto/debug.info/auto-decompile async + Quarantine, Update Drift Probe U31 y Panic Stop real + Polar.GetSea unico)",
+                "Nuevo polar_updater.lua: detector en vivo de actualizaciones con toast interactivo de 12s (UPDATE / CANCEL), recarga segura en caliente y seccion dedicada Info -> UPDATE",
             },
         },
         {
@@ -259,10 +260,15 @@ function Version.CheckRemoteUpdate(force)
             local rVer = body:match('Current%s*=%s*"([^"]+)"')
             local rDate = body:match('ReleaseDate%s*=%s*"([^"]+)"')
             local rCode = body:match('Codename%s*=%s*"([^"]+)"')
+            local rBuild = tonumber(body:match('BuildNumber%s*=%s*(%d+)'))
+            local rHl = body:match('highlights%s*=%s*{%s*"([^"]+)"')
             if rVer then
                 result.remoteVer = rVer
                 result.remoteDate = rDate
                 result.remoteCodename = rCode
+                result.remoteBuild = rBuild
+                result.remoteHighlight = rHl
+                result.fullSha = fullSha
                 local cmp = Version.Compare(Version.Current, rVer)
                 if cmp < 0 then
                     result.status = "update_available"

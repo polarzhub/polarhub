@@ -147,24 +147,70 @@ end
 
 -- ==================== AUTOMATIZACIONES SEA 2 ====================
 
--- 1. AUTO FACTORY RAID
-task.spawn(function()
-    while isSea2Alive() do
-        task.wait(0.8)
-        if getgenv().PolarAutoFactoryEnabled then
+-- 1. AUTO FACTORY RAID (governed by Polar.Forge Priority 80: preempts Boss 60 & Level 20!)
+local _factoryEngaged = false
+if Polar.Forge and type(Polar.Forge.Register) == "function" then
+    Polar.Forge:Register({
+        id = "sea2_factory",
+        name = "Factory Core",
+        category = "Events",
+        seas = { 2 },
+        priority = 80,
+        interval = 0.25,
+        needs = { body = true, haki = true, weapon = "Melee" },
+        requires = { remotes = { "CommF_" }, folders = { "workspace.Enemies" } },
+        isEnabled = function()
+            return isSea2Alive() and getgenv().PolarAutoFactoryEnabled == true
+        end,
+        when = function()
             local _, coreHRP = Polar.Detection:FindEnemy("Core")
             if coreHRP then
+                return true
+            end
+            if _factoryEngaged then
+                _factoryEngaged = false
+                if Polar.DB and type(Polar.DB.RecordBossKill) == "function" then
+                    pcall(Polar.DB.RecordBossKill, Polar.DB, "Core")
+                end
+            end
+            return false
+        end,
+        step = function()
+            local _, coreHRP = Polar.Detection:FindEnemy("Core")
+            if coreHRP then
+                _factoryEngaged = true
                 Polar.Teleport:To(coreHRP.CFrame * CFrame.new(0, 15, 0))
                 getgenv().PolarFastAttackEnabled = true
                 EquipWeaponLocal()
                 VirtualUser:CaptureController()
                 VirtualUser:ClickButton1(Vector2.new(0, 0))
-            else
+            end
+        end,
+        stop = function()
+            if not getgenv().PolarAutoFarmEnabled and not getgenv().PolarAutoFarmBossEnabled then
                 getgenv().PolarFastAttackEnabled = false
             end
+        end,
+    })
+else
+    task.spawn(function()
+        while isSea2Alive() do
+            task.wait(0.8)
+            if getgenv().PolarAutoFactoryEnabled then
+                local _, coreHRP = Polar.Detection:FindEnemy("Core")
+                if coreHRP then
+                    Polar.Teleport:To(coreHRP.CFrame * CFrame.new(0, 15, 0))
+                    getgenv().PolarFastAttackEnabled = true
+                    EquipWeaponLocal()
+                    VirtualUser:CaptureController()
+                    VirtualUser:ClickButton1(Vector2.new(0, 0))
+                else
+                    getgenv().PolarFastAttackEnabled = false
+                end
+            end
         end
-    end
-end)
+    end)
+end
 
 -- 2. AUTO BARTILO QUEST (Coliseo + Jeremy + Plates)
 local BartiloQuestRunning = false

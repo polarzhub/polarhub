@@ -343,6 +343,9 @@ function Info.CollectModulesStatus()
     end
 
     local entries = {
+        { name = "Database", ok = ((Polar.DB or env.PolarDB) ~= nil and (Polar.DB or env.PolarDB)._Loaded == true) },
+        { name = "Polar Forge", ok = ((Polar.Forge or env.PolarForge) ~= nil and (Polar.Forge or env.PolarForge)._Loaded == true) },
+        { name = "Live Updater", ok = ((Polar.Updater or env.PolarUpdater) ~= nil and (Polar.Updater or env.PolarUpdater)._Loaded == true) },
         { name = "Version", ok = (ver ~= nil and ver._Loaded == true), extra = ver and ver.Tag or nil },
         { name = "World Timers", ok = ((Polar.Timers or env.PolarTimers) ~= nil and (Polar.Timers or env.PolarTimers)._Loaded == true) },
         { name = "Server Hop", ok = ((Polar.ServerHop or env.PolarServerHop) ~= nil and (Polar.ServerHop or env.PolarServerHop)._Loaded == true) },
@@ -527,6 +530,12 @@ function Info.BuildDiagnosticReport()
 end
 
 function Info.StopAllActive()
+    local forge = Polar.Forge or getgenv().PolarForge
+    if forge and type(forge.PanicStop) == "function" then
+        pcall(forge.PanicStop, forge, "info_stop_all")
+        Info.RefreshUI()
+        return
+    end
     local env = getgenv()
     local flags = {
         "PolarAutoFarmEnabled", "PolarAutoFarmNearestEnabled", "PolarAutoFarmBossEnabled",
@@ -591,6 +600,30 @@ function Info.RefreshUI()
             setPara(_ui.ParaTimers, timers.FormatSummary())
         end
     end
+    if _ui.ParaUpdater then
+        local upd = Polar.Updater or getgenv().PolarUpdater
+        if upd and type(upd.FormatStatusCard) == "function" then
+            setPara(_ui.ParaUpdater, upd:FormatStatusCard())
+        end
+    end
+    if _ui.ParaForge then
+        local forge = Polar.Forge or getgenv().PolarForge
+        if forge and type(forge.FormatTasksSummary) == "function" then
+            setPara(_ui.ParaForge, forge:FormatTasksSummary())
+        end
+    end
+    if _ui.ParaErrors then
+        local forge = Polar.Forge or getgenv().PolarForge
+        if forge and type(forge.FormatErrorsSummary) == "function" then
+            setPara(_ui.ParaErrors, forge:FormatErrorsSummary())
+        end
+    end
+    if _ui.ParaDB then
+        local db = Polar.DB or getgenv().PolarDB
+        if db and type(db.FormatSummary) == "function" then
+            setPara(_ui.ParaDB, db:FormatSummary())
+        end
+    end
     if _ui.ParaChangelog then
         local ver = Polar.Version or getgenv().PolarVersion
         setPara(_ui.ParaChangelog, (ver and ver.FormatChangelog and ver.FormatChangelog(2)) or "Sin changelog")
@@ -615,8 +648,8 @@ local function BuildUI()
     clearTabSections(TabInfo)
     syncHeaderSubtitle()
 
-    -- ================= COL 1: VERSION Y SISTEMA =================
-    local SecVer = TabInfo:AddSection("Version y Sistema")
+    -- ================= SECTION 1: SYSTEM INFO =================
+    local SecVer = TabInfo:AddSection("System Info")
     _ui.ParaVersion = SecVer:AddParagraph({
         Title = "Polar Hub Version",
         Text = Info.FormatVersionCard(),
@@ -624,45 +657,6 @@ local function BuildUI()
     _ui.ParaModules = SecVer:AddParagraph({
         Title = "Modulos Globales",
         Text = Info.CollectModulesStatus().text,
-    })
-    local ver = Polar.Version or getgenv().PolarVersion
-    _ui.ParaChangelog = SecVer:AddParagraph({
-        Title = "Novedades (Changelog)",
-        Text = (ver and ver.FormatChangelog and ver.FormatChangelog(2)) or "Sin changelog",
-    })
-    SecVer:AddButton({
-        Name = "Check Updates",
-        Callback = function()
-            task.spawn(function()
-                local v = Polar.Version or getgenv().PolarVersion
-                if not v or type(v.CheckRemoteUpdate) ~= "function" then
-                    notifyInfo("Version", "polar_version.lua no disponible.", 3)
-                    return
-                end
-                notifyInfo("Version", "Consultando GitHub...", 2)
-                local res = v.CheckRemoteUpdate(true)
-                Info.RefreshUI()
-                notifyInfo("Polar Hub " .. tostring(v.Tag), tostring(res.message), 4)
-            end)
-        end,
-    })
-    SecVer:AddButton({
-        Name = "Reload Polar Hub",
-        Callback = function()
-            task.spawn(function()
-                notifyInfo("Polar Hub", "Descargando y recargando ultima version...", 3)
-                getgenv().PolarUseLocal = false
-                local ok, err = pcall(function()
-                    local url = "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/main.lua?t=" .. tostring(os.time())
-                    local fn, cErr = loadstring(game:HttpGet(url), "@main.lua")
-                    if not fn then error(tostring(cErr), 0) end
-                    fn()
-                end)
-                if not ok then
-                    notifyInfo("Polar Hub", "Error al recargar: " .. tostring(err), 4)
-                end
-            end)
-        end,
     })
     SecVer:AddButton({
         Name = "Copy Diagnostics",
@@ -674,6 +668,329 @@ local function BuildUI()
             else
                 print(report)
                 notifyInfo("Diagnostico", "Impreso en consola (sin setclipboard).", 3)
+            end
+        end,
+    })
+
+    -- ================= SECTION 2: UPDATE CENTER (DEDICATED) =================
+    local SecUpd = TabInfo:AddSection("Update")
+    local upd = Polar.Updater or getgenv().PolarUpdater
+    local ver = Polar.Version or getgenv().PolarVersion
+    _ui.ParaUpdater = SecUpd:AddParagraph({
+        Title = "Live Updater",
+        Text = (upd and upd.FormatStatusCard and upd:FormatStatusCard()) or Info.FormatVersionCard(),
+    })
+    _ui.ParaChangelog = SecUpd:AddParagraph({
+        Title = "Changelog",
+        Text = (ver and ver.FormatChangelog and ver.FormatChangelog(3)) or "Sin changelog",
+    })
+    SecUpd:AddToggle({
+        Name = "Auto-Check (2m)",
+        Default = (upd == nil) or (upd.AutoCheck ~= false),
+        Callback = function(v)
+            local u = Polar.Updater or getgenv().PolarUpdater
+            if u and type(u.SetAutoCheck) == "function" then
+                u:SetAutoCheck(v)
+            end
+            Info.RefreshUI()
+        end,
+    })
+    SecUpd:AddButton({
+        Name = "Check Updates",
+        Callback = function()
+            task.spawn(function()
+                local u = Polar.Updater or getgenv().PolarUpdater
+                if u and type(u.CheckNow) == "function" then
+                    notifyInfo("Update", "Checking GitHub...", 2)
+                    local res = u:CheckNow(true, true)
+                    Info.RefreshUI()
+                    if res.status ~= "update_available" then
+                        notifyInfo("Update", tostring(res.message or res.status), 3.5)
+                    end
+                else
+                    local v = Polar.Version or getgenv().PolarVersion
+                    if v and type(v.CheckRemoteUpdate) == "function" then
+                        local res = v.CheckRemoteUpdate(true)
+                        Info.RefreshUI()
+                        notifyInfo("Update", tostring(res.message), 3.5)
+                    end
+                end
+            end)
+        end,
+    })
+    SecUpd:AddButton({
+        Name = "Update Now",
+        Callback = function()
+            task.spawn(function()
+                local u = Polar.Updater or getgenv().PolarUpdater
+                if u and type(u.ApplyUpdate) == "function" then
+                    local sha = u.LastCheck and u.LastCheck.fullSha or nil
+                    u:ApplyUpdate(sha)
+                else
+                    notifyInfo("Update", "Updater module not loaded.", 3)
+                end
+            end)
+        end,
+    })
+    SecUpd:AddButton({
+        Name = "Reload Latest",
+        Callback = function()
+            task.spawn(function()
+                local u = Polar.Updater or getgenv().PolarUpdater
+                if u and type(u.ApplyUpdate) == "function" then
+                    u:ApplyUpdate(nil)
+                else
+                    notifyInfo("Polar Hub", "Reloading latest...", 3)
+                    getgenv().PolarUseLocal = false
+                    local ok, err = pcall(function()
+                        local url = "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/main.lua?t=" .. tostring(os.time())
+                        local fn, cErr = loadstring(game:HttpGet(url), "@main.lua")
+                        if not fn then error(tostring(cErr), 0) end
+                        fn()
+                    end)
+                    if not ok then
+                        notifyInfo("Polar Hub", "Reload error: " .. tostring(err), 4)
+                    end
+                end
+            end)
+        end,
+    })
+    if upd and type(upd.OnStatusChanged) == "function" then
+        upd:OnStatusChanged(function()
+            if _ui.ParaUpdater then
+                setPara(_ui.ParaUpdater, upd:FormatStatusCard())
+            end
+        end)
+    end
+
+    -- ================= SECTION 3: FORGE TASKS (PRIORITY ARBITER) =================
+    local SecForge = TabInfo:AddSection("Forge Tasks")
+    local forge = Polar.Forge or getgenv().PolarForge
+    _ui.ParaForge = SecForge:AddParagraph({
+        Title = "Priority Arbiter",
+        Text = (forge and forge.FormatTasksSummary and forge:FormatTasksSummary()) or "Forge unavailable.",
+    })
+    local selectedTaskId = "level_farm"
+    local taskIds = {}
+    if forge and type(forge.Tasks) == "table" then
+        for id in pairs(forge.Tasks) do table.insert(taskIds, id) end
+    end
+    local curSeaForTasks = (Polar.GetSea and Polar.GetSea()) or 0
+    local defaultsForSea = (curSeaForTasks == 2) and { "level_farm", "boss_hunter", "sea2_factory" } or { "level_farm", "boss_hunter" }
+    for _, did in ipairs(defaultsForSea) do
+        local exists = false
+        for _, x in ipairs(taskIds) do if x == did then exists = true break end end
+        if not exists then table.insert(taskIds, did) end
+    end
+    table.sort(taskIds)
+    if #taskIds > 0 then selectedTaskId = taskIds[1] end
+    SecForge:AddDropdown({
+        Name = "Select Task",
+        Options = taskIds,
+        Default = selectedTaskId,
+        Callback = function(v) selectedTaskId = tostring(v) end,
+    })
+    SecForge:AddSlider({
+        Name = "Task Priority",
+        Min = 0,
+        Max = 100,
+        Default = (forge and forge.Tasks and forge.Tasks[selectedTaskId] and forge.Tasks[selectedTaskId].priority) or 20,
+        Step = 5,
+        Callback = function(v)
+            local f = Polar.Forge or getgenv().PolarForge
+            if f and type(f.SetPriority) == "function" then
+                f:SetPriority(selectedTaskId, v)
+                Info.RefreshUI()
+            end
+        end,
+    })
+    SecForge:AddButton({
+        Name = "Pause Task 5m",
+        Callback = function()
+            local f = Polar.Forge or getgenv().PolarForge
+            if f and type(f.PauseTask) == "function" then
+                f:PauseTask(selectedTaskId, 300)
+                Info.RefreshUI()
+                notifyInfo("Forge", selectedTaskId .. " paused 5m.", 2.5)
+            end
+        end,
+    })
+    SecForge:AddButton({
+        Name = "Resume Task",
+        Callback = function()
+            local f = Polar.Forge or getgenv().PolarForge
+            if f and type(f.ResumeTask) == "function" then
+                f:ResumeTask(selectedTaskId)
+                Info.RefreshUI()
+                notifyInfo("Forge", selectedTaskId .. " resumed.", 2.5)
+            end
+        end,
+    })
+    SecForge:AddButton({
+        Name = "Panic Stop",
+        Callback = function()
+            Info.StopAllActive()
+            notifyInfo("Panic Stop", "All tasks, leases & tweens stopped.", 3)
+        end,
+    })
+
+    -- ================= SECTION 4: ERROR BOX (BLACK BOX & UPDATE PROBE) =================
+    local SecErr = TabInfo:AddSection("Error Box")
+    _ui.ParaErrors = SecErr:AddParagraph({
+        Title = "Black Box (Grouped)",
+        Text = (forge and forge.FormatErrorsSummary and forge:FormatErrorsSummary()) or "No Black Box.",
+    })
+    SecErr:AddButton({
+        Name = "Run Update Probe",
+        Callback = function()
+            task.spawn(function()
+                local f = Polar.Forge or getgenv().PolarForge
+                if f and type(f.RunUpdateProbe) == "function" then
+                    f:RunUpdateProbe(false)
+                    Info.RefreshUI()
+                end
+            end)
+        end,
+    })
+    SecErr:AddButton({
+        Name = "Copy Error Report",
+        Callback = function()
+            local f = Polar.Forge or getgenv().PolarForge
+            local rep = (f and type(f.BuildErrorReport) == "function") and f:BuildErrorReport(12) or Info.BuildDiagnosticReport()
+            if type(setclipboard) == "function" then
+                pcall(setclipboard, rep)
+                notifyInfo("Error Box", "Report copied to clipboard.", 3)
+            else
+                print(rep)
+                notifyInfo("Error Box", "Printed to console.", 3)
+            end
+        end,
+    })
+    SecErr:AddButton({
+        Name = "Retry Quarantined",
+        Callback = function()
+            local f = Polar.Forge or getgenv().PolarForge
+            local n = (f and type(f.RetryAllQuarantined) == "function") and f:RetryAllQuarantined() or 0
+            Info.RefreshUI()
+            notifyInfo("Error Box", "Cleared quarantine on " .. tostring(n) .. " task(s).", 2.5)
+        end,
+    })
+    SecErr:AddButton({
+        Name = "Clear Errors",
+        Callback = function()
+            local f = Polar.Forge or getgenv().PolarForge
+            if f and type(f.ClearErrors) == "function" then
+                f:ClearErrors()
+                Info.RefreshUI()
+                notifyInfo("Error Box", "Error history cleared.", 2.5)
+            end
+        end,
+    })
+
+    -- ================= SECTION 5: DATABASE (PER-USER PROFILES & TELEMETRY) =================
+    local SecDB = TabInfo:AddSection("Database")
+    local db = Polar.DB or getgenv().PolarDB
+    _ui.ParaDB = SecDB:AddParagraph({
+        Title = "PolarDB (Per-User)",
+        Text = (db and db.FormatSummary and db:FormatSummary()) or "PolarDB unavailable.",
+    })
+    local profileList = (db and type(db.ListProfiles) == "function") and db:ListProfiles() or { "Default" }
+    local activeProf = (db and type(db.GetActiveProfileName) == "function") and db:GetActiveProfileName() or "Default"
+    local selectedProf = activeProf
+    SecDB:AddDropdown({
+        Name = "Profile Slot",
+        Options = profileList,
+        Default = activeProf,
+        Callback = function(v)
+            selectedProf = tostring(v)
+            local d = Polar.DB or getgenv().PolarDB
+            if d and type(d.SwitchProfile) == "function" and selectedProf ~= d:GetActiveProfileName() then
+                local ok, msg = d:SwitchProfile(selectedProf)
+                Info.RefreshUI()
+                notifyInfo("Database", ok and ("Switched to " .. selectedProf) or tostring(msg), 3)
+            end
+        end,
+    })
+    local newProfName = ""
+    SecDB:AddTextBox({
+        Name = "New Profile Name",
+        Placeholder = "AFK_Farm",
+        Default = "",
+        Callback = function(v) newProfName = tostring(v or "") end,
+    })
+    SecDB:AddButton({
+        Name = "Create/Clone Slot",
+        Callback = function()
+            local d = Polar.DB or getgenv().PolarDB
+            if d and type(d.CreateProfile) == "function" and newProfName ~= "" then
+                local created = d:CreateProfile(newProfName, true)
+                Info.RefreshUI()
+                notifyInfo("Database", "Saved slot: " .. tostring(created), 3)
+            else
+                notifyInfo("Database", "Enter a profile name first.", 2.5)
+            end
+        end,
+    })
+    SecDB:AddButton({
+        Name = "Save & Backup Now",
+        Callback = function()
+            local d = Polar.DB or getgenv().PolarDB
+            if d then
+                if type(d.SaveCurrentIntoProfile) == "function" then d:SaveCurrentIntoProfile() end
+                local snap = (type(d.CreateSnapshot) == "function") and d:CreateSnapshot("manual") or nil
+                Info.RefreshUI()
+                notifyInfo("Database", snap and "Saved + backup created." or "Saved.", 2.5)
+            end
+        end,
+    })
+    SecDB:AddButton({
+        Name = "Restore Last Backup",
+        Callback = function()
+            local d = Polar.DB or getgenv().PolarDB
+            if d and type(d.RestoreSnapshot) == "function" then
+                local ok, info = d:RestoreSnapshot()
+                Info.RefreshUI()
+                notifyInfo("Database", ok and "Backup restored." or tostring(info), 3)
+            end
+        end,
+    })
+    SecDB:AddButton({
+        Name = "Export Profile",
+        Callback = function()
+            local d = Polar.DB or getgenv().PolarDB
+            if d and type(d.ExportProfile) == "function" then
+                local str, err = d:ExportProfile(selectedProf)
+                if str then
+                    if type(setclipboard) == "function" then
+                        pcall(setclipboard, str)
+                        notifyInfo("Database", "POLARDB1 string copied (" .. tostring(#str) .. "B).", 3)
+                    else
+                        print(str)
+                        notifyInfo("Database", "Printed POLARDB1 string to console.", 3)
+                    end
+                else
+                    notifyInfo("Database", tostring(err), 3)
+                end
+            end
+        end,
+    })
+    local importBuf = ""
+    SecDB:AddTextBox({
+        Name = "Import POLARDB1",
+        Placeholder = "POLARDB1:...",
+        Default = "",
+        Callback = function(v) importBuf = tostring(v or "") end,
+    })
+    SecDB:AddButton({
+        Name = "Import Profile",
+        Callback = function()
+            local d = Polar.DB or getgenv().PolarDB
+            if d and type(d.ImportProfile) == "function" and importBuf ~= "" then
+                local ok, res = d:ImportProfile(importBuf)
+                Info.RefreshUI()
+                notifyInfo("Database", ok and ("Imported: " .. tostring(res)) or ("Error: " .. tostring(res)), 3.5)
+            else
+                notifyInfo("Database", "Paste a POLARDB1 string first.", 2.5)
             end
         end,
     })
@@ -892,13 +1209,9 @@ pcall(BuildUI)
 
 -- Background non-blocking 1s live monitor loop
 task.spawn(function()
-    -- Silent background check once after boot so version card knows remote status
+    -- Update checks are now driven exclusively by polar_updater.lua (auto-check + 12s toast)
     task.wait(1.5)
     if isInfoSessionAlive() then
-        local ver = Polar.Version or getgenv().PolarVersion
-        if ver and type(ver.CheckRemoteUpdate) == "function" then
-            pcall(ver.CheckRemoteUpdate, false)
-        end
         pcall(Info.RefreshUI)
     end
     while isInfoSessionAlive() do

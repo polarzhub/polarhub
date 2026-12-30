@@ -134,6 +134,36 @@ pcall(function()
 	end
 end)
 
+-- Cargar Base de Datos por usuario (polar_db.lua) y Polar Forge (polar_forge.lua) antes de los modulos
+local function LoadPolarModuleSafe(fileName)
+	local loaded = nil
+	pcall(function()
+		if type(getgenv().PolarLoadScript) == "function" then
+			local ok, res = getgenv().PolarLoadScript(fileName)
+			if ok then loaded = res end
+		end
+		if not loaded and isfile and readfile then
+			for _, p in ipairs({ fileName, "polarhub_repo/" .. fileName }) do
+				if isfile(p) then
+					local fn = loadstring(readfile(p), "@" .. fileName)
+					if fn then loaded = fn() end
+					if loaded then break end
+				end
+			end
+		end
+		if not loaded then
+			local base = getgenv().PolarBaseURL or "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/"
+			local buster = getgenv().PolarCacheBuster or ("?t=" .. tostring(os.time()))
+			local fn = loadstring(game:HttpGet(base .. fileName .. buster), "@" .. fileName)
+			if fn then loaded = fn() end
+		end
+	end)
+	return loaded
+end
+
+LoadPolarModuleSafe("polar_db.lua")
+LoadPolarModuleSafe("polar_forge.lua")
+
 local Window = PolarUI:MakeWindow({
 	Name = "POLAR HUB",
 	SubTitle = (PolarVersion and type(PolarVersion.GetSubTitle) == "function" and PolarVersion.GetSubTitle())
@@ -2778,11 +2808,13 @@ Polar.Registry:BindToggle(SecMainFarm, {
 	Name = "Auto Farm",
 	Default = false,
 	Callback = function(Value)
+		getgenv()._PolarForgeWantLevelFarm = (Value == true)
 		AutoFarmEnabled = Value
 		getgenv().PolarAutoFarmEnabled = Value
 		getgenv().PolarFastAttackEnabled = Value
 		if PolarMastery then
 			if Value then
+				getgenv()._PolarForgeWantBossHunter = false
 				PolarMastery.AutoBones = false
 				PolarMastery.AutoFarmBoss = false
 				PolarMastery.AutoFarm = true
@@ -3113,10 +3145,13 @@ Polar.Registry:BindToggle(SecBossFarm, {
 	Name = "Auto Farm Selected Boss",
 	Default = false,
 	Callback = function(Value)
+		getgenv()._PolarForgeWantBossHunter = (Value == true)
 		getgenv().PolarAutoFarmBossEnabled = Value
 		getgenv().PolarFastAttackEnabled = Value
 		if PolarMastery then
 			if Value then
+				getgenv()._PolarForgeWantLevelFarm = false
+				PolarMastery.AutoFarm = false
 				PolarMastery.AutoFarmBoss = true
 			else
 				PolarMastery:StopAll()
@@ -3190,6 +3225,78 @@ Polar.Registry:BindToggle(SecBossFarm, {
 		if PolarMastery then PolarMastery.GetBossQuest = Value end
 	end
 }, "PolarMastery.GetBossQuest")
+
+-- Register core Level Farm & Boss Hunter tasks with Polar.Forge priority arbiter
+if Polar.Forge and type(Polar.Forge.Register) == "function" then
+	Polar.Forge:Register({
+		id = "level_farm",
+		name = "Level Farm",
+		category = "Farm",
+		seas = { 1, 2, 3 },
+		priority = 20,
+		needs = { body = true, haki = true },
+		requires = { remotes = { "CommF_" }, folders = { "workspace.Enemies" } },
+		isEnabled = function()
+			return getgenv()._PolarForgeWantLevelFarm == true
+		end,
+		onYield = function()
+			getgenv().PolarAutoFarmEnabled = false
+			if PolarMastery then PolarMastery.AutoFarm = false end
+		end,
+		onResume = function()
+			if getgenv()._PolarForgeWantLevelFarm then
+				getgenv().PolarAutoFarmEnabled = true
+				getgenv().PolarFastAttackEnabled = true
+				if PolarMastery then PolarMastery.AutoFarm = true end
+			end
+		end,
+		stop = function()
+			getgenv()._PolarForgeWantLevelFarm = false
+			getgenv().PolarAutoFarmEnabled = false
+			if PolarMastery then PolarMastery.AutoFarm = false end
+		end,
+	})
+	Polar.Forge:Register({
+		id = "boss_hunter",
+		name = "Boss Hunter",
+		category = "Boss",
+		seas = { 1, 2, 3 },
+		priority = 60,
+		needs = { body = true, haki = true },
+		requires = { remotes = { "CommF_" }, folders = { "workspace.Enemies" } },
+		isEnabled = function()
+			return getgenv()._PolarForgeWantBossHunter == true
+		end,
+		when = function()
+			local target = getgenv().PolarSelectedBossToFarm or (PolarMastery and PolarMastery.SelectedBoss)
+			if not target or target == "" then return false end
+			local BS = Polar.BossSystem
+			if BS and type(BS.GetBossStatusInfo) == "function" then
+				local ok, info = pcall(BS.GetBossStatusInfo, target)
+				if ok and info and info.status == "DEAD" and (tonumber(info.remainingSeconds) or 0) > 2 then
+					return false
+				end
+			end
+			return true
+		end,
+		onYield = function()
+			getgenv().PolarAutoFarmBossEnabled = false
+			if PolarMastery then PolarMastery.AutoFarmBoss = false end
+		end,
+		onResume = function()
+			if getgenv()._PolarForgeWantBossHunter then
+				getgenv().PolarAutoFarmBossEnabled = true
+				getgenv().PolarFastAttackEnabled = true
+				if PolarMastery then PolarMastery.AutoFarmBoss = true end
+			end
+		end,
+		stop = function()
+			getgenv()._PolarForgeWantBossHunter = false
+			getgenv().PolarAutoFarmBossEnabled = false
+			if PolarMastery then PolarMastery.AutoFarmBoss = false end
+		end,
+	})
+end
 
 -- ==================== COLUMNA 2: SPECIAL EVENTS & TYRANT (SEA 3 ONLY) ====================
 if currentSeaCore == 3 then
@@ -3675,6 +3782,9 @@ pcall(function()
 		alertsLoaded = loadstring(game:HttpGet(base .. "polar_alerts.lua" .. buster), "@polar_alerts.lua")()
 	end
 end)
+
+-- Cargar detector de actualizaciones en vivo y recarga segura en caliente (polar_updater.lua)
+LoadPolarModuleSafe("polar_updater.lua")
 
 -- Cargar modulo global Info, Versionado y Monitor de Funciones Activas (TabInfo)
 pcall(function()
