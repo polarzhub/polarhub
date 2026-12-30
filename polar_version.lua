@@ -17,18 +17,26 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 12,
-    Current = "1.5.12",
-    Tag = "v1.5.12",
+    Patch = 13,
+    Current = "1.5.13",
+    Tag = "v1.5.13",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 162,
+    BuildNumber = 163,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.13",
+            date = "2026-12-30",
+            highlights = {
+                "Sea-gating estricto por PlaceId: oculta filas y opciones exclusivas de Sea 3 (Elite/Cake Prince, Mirage Stock, Special Islands, Special Farm) en Sea 1 y Sea 2, y oculta Full Moon/Chest Key en Sea 1 sin borrar tus preferencias guardadas",
+                "Eliminada tarjeta duplicada de Boss Hunter en Sea 2 mediante Polar.SetBossList con listas iniciales por Sea en core.lua",
+            },
+        },
         {
             version = "1.5.12",
             date = "2026-12-30",

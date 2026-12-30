@@ -379,34 +379,13 @@ end)
 
 -- ==================== UI SEA 2 (CRISP V4.1 LABELS) ====================
 if TabFarm then
-    TabFarm:AddSection("Cazador de Jefes (Sea 2)")
     local BossNamesList = {}
     for _, b in ipairs(Polar.Data.Bosses) do table.insert(BossNamesList, b.name) end
-    getgenv().PolarSelectedBossToFarm = BossNamesList[1]
-
-    TabFarm:AddDropdown({
-        Name = "Select Boss",
-        Options = BossNamesList,
-        Default = BossNamesList[1],
-        Callback = function(Value)
-            getgenv().PolarSelectedBossToFarm = Value
-        end,
-    })
-    TabFarm:AddToggle({
-        Name = "Auto Farm Boss",
-        Default = false,
-        Callback = function(Value)
-            getgenv().PolarAutoFarmBossEnabled = Value
-        end,
-    })
-    TabFarm:AddToggle({
-        Name = "Auto All Bosses",
-        Default = false,
-        Callback = function(Value)
-            getgenv().PolarAutoFarmAllBossesEnabled = Value
-            if Value then getgenv().PolarLastBossCheckedIndex = 1 end
-        end,
-    })
+    if Polar.SetBossList then
+        Polar.SetBossList(BossNamesList, "Diamond")
+    else
+        getgenv().PolarSelectedBossToFarm = BossNamesList[1]
+    end
 end
 
 if TabQuest then

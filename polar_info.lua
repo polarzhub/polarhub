@@ -754,19 +754,35 @@ local function BuildUI()
         end
     end
 
+    local seaNum = 0
+    do
+        local pid = game.PlaceId
+        if pid == 2753915549 or pid == 85211729168715 then seaNum = 1
+        elseif pid == 4442272000 or pid == 79091703265657 or pid == 4442272183 then seaNum = 2
+        elseif pid == 7449423635 or pid == 107567784013444 or pid == 100117331123089 or pid == 100117331123088 then seaNum = 3 end
+    end
+    local function allowedInSea(key)
+        if timers and type(timers.IsRowAllowedForSea) == "function" then
+            return timers.IsRowAllowedForSea(key, seaNum)
+        end
+        if key == "MirageStock" or key == "CakeElite" or key == "SpecialIslands" then return seaNum == 3 end
+        if key == "NextChestKey" or key == "NextFullMoon" then return seaNum == 2 or seaNum == 3 end
+        return true
+    end
+
     -- Master toggle & presets
     addDebugToggle("Show Debug Panel", "ShowPanel", true)
 
-    -- New World Timers & Trackers (default OFF: user adds/removes freely)
+    -- New World Timers & Trackers (default OFF & auto-filtered to current Sea!)
     addDebugToggle("Server Uptime", "ServerUptime", false)
-    addDebugToggle("Next Full Moon", "NextFullMoon", false)
+    if allowedInSea("NextFullMoon") then addDebugToggle("Next Full Moon", "NextFullMoon", false) end
     addDebugToggle("Next Fruit Spawn", "NextFruitSpawn", false)
-    addDebugToggle("Next Chest Key", "NextChestKey", false)
+    if allowedInSea("NextChestKey") then addDebugToggle("Next Chest Key", "NextChestKey", false) end
     addDebugToggle("Normal Stock Timer", "NormalStock", false)
-    addDebugToggle("Mirage Stock Timer", "MirageStock", false)
+    if allowedInSea("MirageStock") then addDebugToggle("Mirage Stock Timer", "MirageStock", false) end
     addDebugToggle("Secret Boss", "SecretBoss", false)
-    addDebugToggle("Cake & Elite Boss", "CakeElite", false)
-    addDebugToggle("Special Islands", "SpecialIslands", false)
+    if allowedInSea("CakeElite") then addDebugToggle("Cake & Elite Boss", "CakeElite", false) end
+    if allowedInSea("SpecialIslands") then addDebugToggle("Special Islands", "SpecialIslands", false) end
 
     -- Core Debug Rows (default ON, also removable)
     addDebugToggle("Active Status", "Active", true)

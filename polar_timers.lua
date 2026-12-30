@@ -243,9 +243,21 @@ local function getCommF()
     return remotes and remotes:FindFirstChild("CommF_") or nil
 end
 
+local function isRowAllowedForSea(key, seaOverride)
+    local sea = tonumber(seaOverride) or getSeaNumber()
+    if key == "MirageStock" or key == "CakeElite" or key == "SpecialIslands" then
+        return sea == 3
+    end
+    if key == "NextChestKey" or key == "NextFullMoon" then
+        return sea == 2 or sea == 3
+    end
+    return true
+end
+
 Timers.FormatHMS = fmtHMS
 Timers.FormatMS = fmtMS
 Timers.GetSeaNumber = getSeaNumber
+Timers.IsRowAllowedForSea = isRowAllowedForSea
 
 -- ==============================================================================
 -- 1. FPS + PING + CV% JITTER TRACKER
@@ -423,6 +435,21 @@ local function updateClockRateCalibration()
 end
 
 function Timers.GetFullMoonInfo()
+    local sea = getSeaNumber()
+    if sea ~= 2 and sea ~= 3 then
+        return {
+            applicable = false,
+            phase = nil,
+            phaseName = "N/A",
+            isFullMoonNow = false,
+            isBlueMoon = false,
+            nightsAway = nil,
+            secondsUntil = nil,
+            text = "Next Full Moon: N/A (Sea 2/3)",
+            shortText = "N/A (Sea 2/3)",
+        }
+    end
+
     local mp, isExactAttr = readMoonPhase()
     local isBlueMoon = Lighting:GetAttribute("IsBlueMoon") == true
     local ct = getTrueClockTime()
@@ -453,6 +480,7 @@ function Timers.GetFullMoonInfo()
         local label = isBlueMoon and "BLUE MOON NOW!" or "FULL MOON NOW!"
         local shortStr = string.format("%s (%s)", label, fmtMS(remSec))
         return {
+            applicable = true,
             phase = mp,
             phaseName = isBlueMoon and "Blue Moon" or phaseName,
             isExact = isExactAttr,
@@ -475,6 +503,7 @@ function Timers.GetFullMoonInfo()
             local secUntil = hrsUntil * secPerHr
             local shortStr = string.format("Tonight (%s)", fmtMS(secUntil))
             return {
+                applicable = true,
                 phase = mp,
                 phaseName = phaseName,
                 isExact = isExactAttr,
@@ -493,6 +522,7 @@ function Timers.GetFullMoonInfo()
             local mins = math.max(1, math.floor(secUntil / 60 + 0.5))
             local shortStr = string.format("8 Nights (%dm)", mins)
             return {
+                applicable = true,
                 phase = mp,
                 phaseName = phaseName,
                 isExact = isExactAttr,
@@ -539,6 +569,7 @@ function Timers.GetFullMoonInfo()
     end
 
     return {
+        applicable = true,
         phase = mp,
         phaseName = phaseName,
         isExact = isExactAttr,
@@ -882,6 +913,16 @@ function Timers.GetSecretBossInfo()
 end
 
 function Timers.GetCakeEliteInfo()
+    if getSeaNumber() ~= 3 then
+        return {
+            applicable = false,
+            elite = nil,
+            cakeText = nil,
+            shortText = "N/A (Sea 3)",
+            text = "N/A (Sea 3)",
+        }
+    end
+
     local elite = findAliveBossInContainers(function(m)
         for name in pairs(ELITE_BOSS_NAMES) do
             if string.find(m.Name or "", name, 1, true) then
@@ -898,12 +939,13 @@ function Timers.GetCakeEliteInfo()
         table.insert(parts, "Elite: None")
     end
 
-    if getSeaNumber() == 3 and SharedState.CakePrinceText then
+    if SharedState.CakePrinceText then
         table.insert(parts, SharedState.CakePrinceText)
     end
 
     local joined = table.concat(parts, " | ")
     return {
+        applicable = true,
         elite = elite,
         cakeText = SharedState.CakePrinceText,
         shortText = joined,
@@ -912,6 +954,15 @@ function Timers.GetCakeEliteInfo()
 end
 
 function Timers.GetSpecialIslandsInfo()
+    if getSeaNumber() ~= 3 then
+        return {
+            applicable = false,
+            list = {},
+            shortText = "N/A (Sea 3)",
+            text = "N/A (Sea 3)",
+        }
+    end
+
     local active = {}
     local locFolder = workspace:FindFirstChild("_WorldOrigin") and workspace._WorldOrigin:FindFirstChild("Locations")
     local mapFolder = workspace:FindFirstChild("Map")
@@ -929,6 +980,7 @@ function Timers.GetSpecialIslandsInfo()
 
     local shortStr = (#active > 0) and table.concat(active, ", ") or "None"
     return {
+        applicable = true,
         list = active,
         shortText = shortStr,
         text = "Islands: " .. shortStr,
@@ -1011,16 +1063,32 @@ end
 function Timers.FormatSummary()
     local s = Timers.GetSnapshot()
     local fruitStr = s.spawnedFruit and ("YES (" .. tostring(s.spawnedFruit) .. ")") or "None"
-    return table.concat({
+    local sea = getSeaNumber()
+    local lines = {
         string.format("Server Uptime: %s (Boot %s)", s.serverUptime.formatted, s.serverUptime.bootUTC),
         string.format("Time Played: %s | %s", s.timePlayed.formatted, s.perf.text),
-        string.format("Next Full Moon: %s [%s]", s.fullMoon.shortText, tostring(s.fullMoon.phaseName or "?")),
-        string.format("Next Fruit Spawn: %s | Spawned: %s", s.nextFruit.shortText, fruitStr),
-        string.format("Next Chest Key (%s): %s", tostring(s.chestKey.itemName), s.chestKey.shortText),
-        string.format("Normal Stock: %s | Mirage Stock: %s", s.stock.normalFormatted, s.stock.mirageFormatted),
-        string.format("Secret Boss: %s | %s", s.secretBoss.shortText, s.cakeElite.shortText),
-        string.format("Special Islands: %s", s.specialIslands.shortText),
-    }, "\n")
+    }
+    if isRowAllowedForSea("NextFullMoon", sea) then
+        table.insert(lines, string.format("Next Full Moon: %s [%s]", s.fullMoon.shortText, tostring(s.fullMoon.phaseName or "?")))
+    end
+    table.insert(lines, string.format("Next Fruit Spawn: %s | Spawned: %s", s.nextFruit.shortText, fruitStr))
+    if isRowAllowedForSea("NextChestKey", sea) then
+        table.insert(lines, string.format("Next Chest Key (%s): %s", tostring(s.chestKey.itemName), s.chestKey.shortText))
+    end
+    if isRowAllowedForSea("MirageStock", sea) then
+        table.insert(lines, string.format("Normal Stock: %s | Mirage Stock: %s", s.stock.normalFormatted, s.stock.mirageFormatted))
+    else
+        table.insert(lines, string.format("Normal Stock: %s", s.stock.normalFormatted))
+    end
+    if isRowAllowedForSea("CakeElite", sea) then
+        table.insert(lines, string.format("Secret Boss: %s | %s", s.secretBoss.shortText, s.cakeElite.shortText))
+    else
+        table.insert(lines, string.format("Secret Boss: %s", s.secretBoss.shortText))
+    end
+    if isRowAllowedForSea("SpecialIslands", sea) then
+        table.insert(lines, string.format("Special Islands: %s", s.specialIslands.shortText))
+    end
+    return table.concat(lines, "\n")
 end
 
 -- ==============================================================================

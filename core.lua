@@ -3009,12 +3009,23 @@ SecSkills:AddSlider({
 	end
 })
 
--- ==================== BOSS HUNTER ====================
+-- ==================== BOSS HUNTER (populated per-Sea by sea1/sea2/sea3 via Polar.SetBossList) ====================
+local function detectCurrentSeaCore()
+	local pid = game.PlaceId
+	if pid == 2753915549 or pid == 85211729168715 then return 1 end
+	if pid == 4442272000 or pid == 79091703265657 or pid == 4442272183 then return 2 end
+	if pid == 7449423635 or pid == 107567784013444 or pid == 100117331123089 or pid == 100117331123088 then return 3 end
+	return 0
+end
+local currentSeaCore = detectCurrentSeaCore()
+
 local SecBossFarm = TabHome:AddSection("Boss Hunter")
 Polar.SecBossFarm = SecBossFarm
 
-local bossList = {"Stone", "Hydra Leader", "Kilo Admiral", "Captain Elephant", "Beautiful Pirate", "Cake Queen", "Longma"}
-local defaultBoss = (PolarMastery and PolarMastery.SelectedBoss) or (Polar.Data and Polar.Data.Bosses and Polar.Data.Bosses[1] and Polar.Data.Bosses[1].name) or "Stone"
+local bossList = (currentSeaCore == 1 and { "Gorilla King", "Chef", "Yeti", "Vice Admiral", "Saber Expert", "Warden", "Magma Admiral", "Fishman Lord", "Wysper", "Thunder God", "Cyborg", "Ice Admiral" })
+	or (currentSeaCore == 2 and { "Diamond", "Jeremy", "Orbitus", "Don Swan", "Smoke Admiral", "Cursed Captain", "Awakened Ice Admiral", "Tide Keeper", "Darkbeard", "Core" })
+	or { "Stone", "Hydra Leader", "Kilo Admiral", "Captain Elephant", "Beautiful Pirate", "Cake Queen", "Longma" }
+local defaultBoss = (PolarMastery and PolarMastery.SelectedBoss) or (Polar.Data and Polar.Data.Bosses and Polar.Data.Bosses[1] and Polar.Data.Bosses[1].name) or bossList[1]
 getgenv().PolarSelectedBossToFarm = defaultBoss
 if PolarMastery then PolarMastery.SelectedBoss = defaultBoss end
 
@@ -3180,7 +3191,8 @@ Polar.Registry:BindToggle(SecBossFarm, {
 	end
 }, "PolarMastery.GetBossQuest")
 
--- ==================== COLUMNA 2: SPECIAL EVENTS & TYRANT ====================
+-- ==================== COLUMNA 2: SPECIAL EVENTS & TYRANT (SEA 3 ONLY) ====================
+if currentSeaCore == 3 then
 local SecSpecialFarm = TabHome:AddSection("Tyrant & Special Farm")
 
 Polar.Registry:BindToggle(SecSpecialFarm, {
@@ -3227,6 +3239,7 @@ Polar.Registry:BindToggle(SecSpecialFarm, {
 		getgenv().PolarAutoSpinBones = Value
 	end
 }, "Polar.AutoTryLuck")
+end -- Sea 3 only
 
 -- ==================== TAB FARM (BOSS SECTION) ====================
 -- ===== TAB STATS (ESP Global cargado modularmente por polar_esp.lua) =====

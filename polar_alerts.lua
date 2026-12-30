@@ -172,9 +172,21 @@ local function stockNamesString(items)
     return table.concat(names, ", ")
 end
 
+local function getSeaNum()
+    local pid = game.PlaceId
+    if pid == 2753915549 or pid == 85211729168715 then return 1 end
+    if pid == 4442272000 or pid == 79091703265657 or pid == 4442272183 then return 2 end
+    if pid == 7449423635 or pid == 107567784013444 or pid == 100117331123089 or pid == 100117331123088 then return 3 end
+    return 0
+end
+
 function Alerts.RefreshStocks()
     Alerts.NormalStock = fetchStock(false)
-    Alerts.MirageStock = fetchStock(true)
+    if getSeaNum() == 3 then
+        Alerts.MirageStock = fetchStock(true)
+    else
+        Alerts.MirageStock = {}
+    end
     Alerts.LastStockCheckAt = os.time()
     Alerts.UpdateStockUI()
     return Alerts.NormalStock, Alerts.MirageStock
@@ -183,16 +195,23 @@ end
 function Alerts.UpdateStockUI()
     if not _ui.ParaStock then return end
     local nHits = stockMatchesWatched(Alerts.NormalStock)
-    local mHits = stockMatchesWatched(Alerts.MirageStock)
-    local txt = string.format(
-        "Normal: %s%s\nMirage: %s%s\nLast Alert: %s",
-        stockNamesString(Alerts.NormalStock),
-        (#nHits > 0) and (" [HIT: " .. table.concat(nHits, ",") .. "]") or "",
-        stockNamesString(Alerts.MirageStock),
-        (#mHits > 0) and (" [HIT: " .. table.concat(mHits, ",") .. "]") or "",
-        tostring(Alerts.LastSentSummary)
-    )
-    setPara(_ui.ParaStock, txt)
+    local lines = {
+        string.format(
+            "Normal: %s%s",
+            stockNamesString(Alerts.NormalStock),
+            (#nHits > 0) and (" [HIT: " .. table.concat(nHits, ",") .. "]") or ""
+        ),
+    }
+    if getSeaNum() == 3 then
+        local mHits = stockMatchesWatched(Alerts.MirageStock)
+        table.insert(lines, string.format(
+            "Mirage: %s%s",
+            stockNamesString(Alerts.MirageStock),
+            (#mHits > 0) and (" [HIT: " .. table.concat(mHits, ",") .. "]") or ""
+        ))
+    end
+    table.insert(lines, "Last Alert: " .. tostring(Alerts.LastSentSummary))
+    setPara(_ui.ParaStock, table.concat(lines, "\n"))
 end
 
 -- ==============================================================================
@@ -279,8 +298,9 @@ local function checkOnce(forceInit)
         return
     end
 
-    -- 1. Full Moon / Blue Moon
-    if Alerts.AlertFullMoon and snap.fullMoon then
+    -- 1. Full Moon / Blue Moon (Sea 2 & Sea 3 only)
+    local curSea = getSeaNum()
+    if (curSea == 2 or curSea == 3) and Alerts.AlertFullMoon and snap.fullMoon then
         local fm = snap.fullMoon
         local key = ""
         if fm.isFullMoonNow then
@@ -316,8 +336,8 @@ local function checkOnce(forceInit)
         end
     end
 
-    -- 3. Special Islands (Mirage / Kitsune / Frozen Dim / Prehistoric)
-    if Alerts.AlertSpecialIslands and snap.specialIslands then
+    -- 3. Special Islands (Sea 3 only: Mirage / Kitsune / Frozen Dim / Prehistoric)
+    if curSea == 3 and Alerts.AlertSpecialIslands and snap.specialIslands then
         local list = snap.specialIslands.list or {}
         local key = table.concat(list, ",")
         if key ~= "" and key ~= _lastSeen.islandsKey then
@@ -365,8 +385,8 @@ local function checkOnce(forceInit)
         end
     end
 
-    -- 7. Mirage Stock window rolled over (every 2h UTC)
-    if _lastSeen.mirageWindow ~= nil and curMirageWin ~= _lastSeen.mirageWindow then
+    -- 7. Mirage Stock window rolled over (Sea 3 only, every 2h UTC)
+    if curSea == 3 and _lastSeen.mirageWindow ~= nil and curMirageWin ~= _lastSeen.mirageWindow then
         _lastSeen.mirageWindow = curMirageWin
         local items = fetchStock(true)
         Alerts.MirageStock = items
@@ -426,21 +446,26 @@ local function BuildUI()
         Default = Alerts.PingEveryone,
         Callback = function(v) Alerts.PingEveryone = (v == true) end,
     })
-    Sec:AddToggle({
-        Name = "Alert Full Moon",
-        Default = Alerts.AlertFullMoon,
-        Callback = function(v) Alerts.AlertFullMoon = (v == true) end,
-    })
-    Sec:AddToggle({
-        Name = "Alert Chest Key",
-        Default = Alerts.AlertChestKey,
-        Callback = function(v) Alerts.AlertChestKey = (v == true) end,
-    })
-    Sec:AddToggle({
-        Name = "Alert Special Islands",
-        Default = Alerts.AlertSpecialIslands,
-        Callback = function(v) Alerts.AlertSpecialIslands = (v == true) end,
-    })
+    local curSeaUI = getSeaNum()
+    if curSeaUI == 2 or curSeaUI == 3 then
+        Sec:AddToggle({
+            Name = "Alert Full Moon",
+            Default = Alerts.AlertFullMoon,
+            Callback = function(v) Alerts.AlertFullMoon = (v == true) end,
+        })
+        Sec:AddToggle({
+            Name = "Alert Chest Key",
+            Default = Alerts.AlertChestKey,
+            Callback = function(v) Alerts.AlertChestKey = (v == true) end,
+        })
+    end
+    if curSeaUI == 3 then
+        Sec:AddToggle({
+            Name = "Alert Special Islands",
+            Default = Alerts.AlertSpecialIslands,
+            Callback = function(v) Alerts.AlertSpecialIslands = (v == true) end,
+        })
+    end
     Sec:AddToggle({
         Name = "Alert Fruit Spawned",
         Default = Alerts.AlertFruitSpawned,
@@ -456,11 +481,13 @@ local function BuildUI()
         Default = Alerts.AlertNormalStock,
         Callback = function(v) Alerts.AlertNormalStock = (v == true) end,
     })
-    Sec:AddToggle({
-        Name = "Alert Mirage Stock",
-        Default = Alerts.AlertMirageStock,
-        Callback = function(v) Alerts.AlertMirageStock = (v == true) end,
-    })
+    if curSeaUI == 3 then
+        Sec:AddToggle({
+            Name = "Alert Mirage Stock",
+            Default = Alerts.AlertMirageStock,
+            Callback = function(v) Alerts.AlertMirageStock = (v == true) end,
+        })
+    end
     Sec:AddTextBox({
         Name = "Watched Fruits",
         Placeholder = "Kitsune,Dragon,Dough...",

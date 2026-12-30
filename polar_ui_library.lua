@@ -2602,11 +2602,30 @@ function PolarUI:MakeWindow(config)
         return fallbackDebugCfg
     end
 
+    local function isRowAllowedForSea(key)
+        local sea = (detectSeaLabel() == "Sea 3" and 3) or (detectSeaLabel() == "Sea 2" and 2) or (detectSeaLabel() == "Sea 1" and 1) or 0
+        if key == "MirageStock" or key == "CakeElite" or key == "SpecialIslands" then
+            return sea == 3
+        end
+        if key == "NextChestKey" or key == "NextFullMoon" then
+            return sea == 2 or sea == 3
+        end
+        return true
+    end
+
     local function applyDebugVisibility()
         local cfg = getDebugCfg()
+        local P = getPolarGlobal()
+        local timers = P.Timers or (getgenv and getgenv().PolarTimers)
         debugFrame.Visible = (cfg.ShowPanel ~= false)
         for key, row in pairs(dbgRows) do
-            row.Visible = (cfg[key] == true)
+            local allowed
+            if timers and type(timers.IsRowAllowedForSea) == "function" then
+                allowed = timers.IsRowAllowedForSea(key)
+            else
+                allowed = isRowAllowedForSea(key)
+            end
+            row.Visible = (cfg[key] == true) and (allowed == true)
         end
     end
     applyDebugVisibility()
