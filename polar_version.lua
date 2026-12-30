@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 15,
-    Current = "1.5.15",
-    Tag = "v1.5.15",
+    Patch = 16,
+    Current = "1.5.16",
+    Tag = "v1.5.16",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 165,
+    BuildNumber = 166,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.16",
+            date = "2026-12-30",
+            highlights = {
+                "Polar Forge: 14 tareas conectadas al semaforo (Sea Events, Factory, Tyrant, Dough/Cake, Navidad, Elite, Boss, Horned, Citizen, Bartilo, Race V2, Bones, Tree, Level)",
+                "PolarDB: telemetria automatica deduplicada RecordBossKill conectada a todos los bosses en Sea 1/2/3",
+                "Polar Events ahora envia errores reales a la Caja Negra (Diagnostics:LogError) e Info lista todas las tareas por Sea",
+            },
+        },
         {
             version = "1.5.15",
             date = "2026-12-30",

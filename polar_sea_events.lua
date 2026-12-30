@@ -12263,6 +12263,7 @@ local function BuildUI()
         Name = "Explorar (Auto Sail)",
         Default = Config.AutoSail,
         Callback = function(v)
+            getgenv()._PolarForgeWantSeaEvents = (v == true)
             Config.AutoSail = (v == true)
             if Config.AutoSail then
                 State.LastAutoBuyTick = 0
@@ -13005,6 +13006,42 @@ if Config.IntelEnabled then
         end
     end)
 end
+if Polar.Forge and type(Polar.Forge.Register) == "function" then
+    local _savedSeaHunt = false
+    Polar.Forge:Register({
+        id = "sea_events",
+        name = "Sea Events",
+        category = "Sea",
+        seas = { 2, 3 },
+        priority = 85,
+        needs = { body = true, boat = true, haki = true },
+        requires = { remotes = { "CommF_" } },
+        isEnabled = function()
+            return Util.IsAlive() and getgenv()._PolarForgeWantSeaEvents == true
+        end,
+        onYield = function()
+            _savedSeaHunt = (Config.AutoHuntEvents == true)
+            Config.AutoSail = false
+            Config.AutoHuntEvents = false
+            Boat.RestoreInputHook()
+            if Hazards and Hazards.Nav and type(Hazards.Nav.Reset) == "function" then
+                Hazards.Nav.Reset()
+            end
+        end,
+        onResume = function()
+            if getgenv()._PolarForgeWantSeaEvents then
+                Config.AutoSail = true
+                if _savedSeaHunt then Config.AutoHuntEvents = true end
+            end
+        end,
+        stop = function()
+            getgenv()._PolarForgeWantSeaEvents = false
+            _savedSeaHunt = false
+            pcall(FullStopAll)
+        end,
+    })
+end
+
 print("[Polar Hub] Sea Events Update 31 module initialized.")
 
 return SeaEvents

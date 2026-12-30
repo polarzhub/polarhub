@@ -776,7 +776,11 @@ local function BuildUI()
         for id in pairs(forge.Tasks) do table.insert(taskIds, id) end
     end
     local curSeaForTasks = (Polar.GetSea and Polar.GetSea()) or 0
-    local defaultsForSea = (curSeaForTasks == 2) and { "level_farm", "boss_hunter", "sea2_factory" } or { "level_farm", "boss_hunter" }
+    local defaultsForSea = (curSeaForTasks == 2)
+        and { "sea_events", "sea2_factory", "events_xmas", "boss_hunter", "sea2_bartilo", "sea2_alchemist", "tree_farm", "level_farm" }
+        or ((curSeaForTasks == 3)
+            and { "sea_events", "s3_tyrant", "s3_dough_cake", "events_xmas", "s3_elite", "boss_hunter", "s3_horned_man", "s3_citizen", "s3_bones", "tree_farm", "level_farm" }
+            or { "events_xmas", "boss_hunter", "tree_farm", "level_farm" })
     for _, did in ipairs(defaultsForSea) do
         local exists = false
         for _, x in ipairs(taskIds) do if x == did then exists = true break end end

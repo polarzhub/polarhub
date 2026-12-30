@@ -1639,6 +1639,7 @@ local function buildUI()
         Name = "Auto Farm",
         Default = Config.Enabled,
         Callback = function(v)
+            getgenv()._PolarForgeWantTreeFarm = (v == true)
             if v then TreeFarm.Start() else TreeFarm.Stop("Detenido") end
         end,
     })
@@ -1718,6 +1719,32 @@ TreeFarm.Config = Config
 TreeFarm.State = State
 TreeFarm.ALLOWED_SKILLS_BY_TYPE = ALLOWED_SKILLS_BY_TYPE
 TreeFarm.WOODEN_PLANK_ID = WOODEN_PLANK_ID
+
+if Polar.Forge and type(Polar.Forge.Register) == "function" then
+    Polar.Forge:Register({
+        id = "tree_farm",
+        name = "Tree Farm",
+        category = "Farm",
+        seas = { 1, 2, 3 },
+        priority = 30,
+        needs = { body = true, haki = true },
+        isEnabled = function()
+            return getgenv()._PolarForgeWantTreeFarm == true
+        end,
+        onYield = function()
+            Config.Enabled = false
+        end,
+        onResume = function()
+            if getgenv()._PolarForgeWantTreeFarm then
+                pcall(TreeFarm.Start)
+            end
+        end,
+        stop = function()
+            getgenv()._PolarForgeWantTreeFarm = false
+            pcall(TreeFarm.Stop, "Forge Stop")
+        end,
+    })
+end
 
 pcall(buildUI)
 print("[Polar Hub] Global TreeFarm module initialized.")

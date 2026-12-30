@@ -3270,6 +3270,10 @@ local function BuildUI()
         end,
     })
 
+    local function syncXmasIntent()
+        getgenv()._PolarForgeWantXmas = (Config.AutoGiftBoxes or Config.AutoChimneys or Config.AutoCandyMobs or Config.AutoGiantPresent or Config.AutoKrampusBoss) == true
+    end
+
     -- COLUMNA 1: AUTO FARM NAVIDAD 2026
     local SecFarm = XmasTab:AddSection("Auto Farm Navidad 2026")
     SecFarm:AddToggle({
@@ -3277,6 +3281,7 @@ local function BuildUI()
         Default = Config.AutoGiftBoxes,
         Callback = function(v)
             Config.AutoGiftBoxes = v
+            syncXmasIntent()
             if not v then CancelMove(); ReleaseCombatHover() end
         end,
     })
@@ -3290,6 +3295,7 @@ local function BuildUI()
         Default = Config.AutoChimneys,
         Callback = function(v)
             Config.AutoChimneys = v
+            syncXmasIntent()
             if v then PollRemoteState(true) else CancelMove() end
         end,
     })
@@ -3313,6 +3319,7 @@ local function BuildUI()
         Default = Config.AutoCandyMobs,
         Callback = function(v)
             Config.AutoCandyMobs = v
+            syncXmasIntent()
             if not v then CancelMove(); ReleaseCombatHover() end
         end,
     })
@@ -3322,13 +3329,17 @@ local function BuildUI()
     SecBoss:AddToggle({
         Name = "Auto Regalo Gigante",
         Default = Config.AutoGiantPresent,
-        Callback = function(v) Config.AutoGiantPresent = v end,
+        Callback = function(v)
+            Config.AutoGiantPresent = v
+            syncXmasIntent()
+        end,
     })
     SecBoss:AddToggle({
         Name = "Auto Krampus Boss",
         Default = Config.AutoKrampusBoss,
         Callback = function(v)
             Config.AutoKrampusBoss = v
+            syncXmasIntent()
             if not v then CancelMove(); ReleaseCombatHover() end
         end,
     })
@@ -3655,7 +3666,9 @@ task.spawn(function()
             if now - lastErrLog >= 5 then
                 lastErrLog = now
                 warn("[Polar Events] Step error: " .. tostring(errStep))
-                if Polar and Polar.Diagnostics and type(Polar.Diagnostics.ErrorLog) == "table" then
+                if Polar and Polar.Diagnostics and type(Polar.Diagnostics.LogError) == "function" then
+                    pcall(Polar.Diagnostics.LogError, Polar.Diagnostics, "PolarEvents.Step", errStep, "Events", "ERROR")
+                elseif Polar and Polar.Diagnostics and type(Polar.Diagnostics.ErrorLog) == "table" then
                     table.insert(Polar.Diagnostics.ErrorLog, "[Events] " .. tostring(errStep))
                 end
             end
@@ -3669,5 +3682,53 @@ EventsAPI.State = State
 EventsAPI.RefreshESP = StepESP
 Polar.Events = EventsAPI
 getgenv().PolarEvents = EventsAPI
+
+if Polar.Forge and type(Polar.Forge.Register) == "function" then
+    local _savedXmas = nil
+    Polar.Forge:Register({
+        id = "events_xmas",
+        name = "Christmas 2026",
+        category = "Events",
+        seas = { 1, 2, 3 },
+        priority = 72,
+        needs = { body = true, haki = true },
+        isEnabled = function()
+            return IsAlive() and State.Running and getgenv()._PolarForgeWantXmas == true
+        end,
+        onYield = function()
+            _savedXmas = {
+                AutoGiftBoxes = Config.AutoGiftBoxes,
+                AutoChimneys = Config.AutoChimneys,
+                AutoCandyMobs = Config.AutoCandyMobs,
+                AutoGiantPresent = Config.AutoGiantPresent,
+                AutoKrampusBoss = Config.AutoKrampusBoss,
+            }
+            Config.AutoGiftBoxes = false
+            Config.AutoChimneys = false
+            Config.AutoCandyMobs = false
+            Config.AutoGiantPresent = false
+            Config.AutoKrampusBoss = false
+            CancelMove()
+            ReleaseCombatHover()
+        end,
+        onResume = function()
+            if getgenv()._PolarForgeWantXmas and _savedXmas then
+                for k, v in pairs(_savedXmas) do Config[k] = v end
+            end
+            _savedXmas = nil
+        end,
+        stop = function()
+            getgenv()._PolarForgeWantXmas = false
+            _savedXmas = nil
+            Config.AutoGiftBoxes = false
+            Config.AutoChimneys = false
+            Config.AutoCandyMobs = false
+            Config.AutoGiantPresent = false
+            Config.AutoKrampusBoss = false
+            CancelMove()
+            ReleaseCombatHover()
+        end,
+    })
+end
 
 return EventsAPI

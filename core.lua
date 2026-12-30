@@ -1184,12 +1184,30 @@ function Polar.BossSystem.SetupReactiveListeners()
 		return nil
 	end
 
+	local function recordBossKillOnce(bossName)
+		if not bossName or bossName == "" then return end
+		getgenv()._PolarLastBossKillAt = getgenv()._PolarLastBossKillAt or {}
+		local now = os.time()
+		local last = tonumber(getgenv()._PolarLastBossKillAt[bossName]) or 0
+		if (now - last) < 60 then return end
+		getgenv()._PolarLastBossKillAt[bossName] = now
+		local db = Polar.DB or getgenv().PolarDB
+		if db and type(db.RecordBossKill) == "function" then
+			pcall(db.RecordBossKill, db, bossName)
+		end
+	end
+
 	local originFolder = workspace:FindFirstChild("_WorldOrigin")
 	if originFolder then
 		table.insert(conns, originFolder.ChildAdded:Connect(function(child)
 			if child.Name:find("Marker") or child:FindFirstChild("RespawnTimer") then
 				local b = matchBossEntry(child.Name:gsub("%s*Respawn Marker", ""))
 				if b then
+					local prev = BossTracker[b.name]
+					if prev and prev.verifiedAlive then
+						prev.verifiedAlive = false
+						recordBossKillOnce(b.name)
+					end
 					BossTracker[b.name] = BossTracker[b.name] or {}
 					BossTracker[b.name].status = "DEAD"
 					task.defer(function()
@@ -1237,7 +1255,9 @@ function Polar.BossSystem.SetupReactiveListeners()
 				if hum and hum.Health <= 0 then
 					BossTracker[b.name] = BossTracker[b.name] or {}
 					BossTracker[b.name].status = "DEAD"
+					BossTracker[b.name].verifiedAlive = false
 					BossTracker[b.name].deadAt = os.time()
+					recordBossKillOnce(b.name)
 				end
 			end
 		end))
@@ -3367,6 +3387,7 @@ Polar.Registry:BindToggle(SecSpecialFarm, {
 	Desc = "turn on auto skill or gun shooting for destroying vases",
 	Default = false,
 	Callback = function(Value)
+		getgenv()._PolarForgeWantTyrant = (Value == true)
 		getgenv().PolarAutoTyrant = Value
 	end
 }, "Polar.AutoTyrant")
@@ -3375,6 +3396,7 @@ Polar.Registry:BindToggle(SecSpecialFarm, {
 	Name = "Auto Dough King",
 	Default = false,
 	Callback = function(Value)
+		getgenv()._PolarForgeWantDoughKing = (Value == true)
 		getgenv().PolarAutoDoughKing = Value
 		getgenv().PolarAutoDoughKingEnabled = Value
 	end
@@ -3393,6 +3415,7 @@ Polar.Registry:BindToggle(SecSpecialFarm, {
 	Name = "Auto Katakuri",
 	Default = false,
 	Callback = function(Value)
+		getgenv()._PolarForgeWantCakePrince = (Value == true)
 		getgenv().PolarAutoKatakuri = Value
 		getgenv().PolarAutoCakePrinceEnabled = Value
 	end

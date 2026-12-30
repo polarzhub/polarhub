@@ -1904,8 +1904,10 @@ if TabQuest then
         Name = "Auto Horned Man",
         Default = getgenv().PolarAutoHornedManEnabled == true,
         Callback = function(Value)
+            getgenv()._PolarForgeWantHornedMan = (Value == true)
             getgenv().PolarAutoHornedManEnabled = Value
             if Value then
+                getgenv()._PolarForgeWantCitizen = false
                 getgenv().PolarAutoCitizenEnabled = false
                 if CitizenToggleObj and CitizenToggleObj.Set then
                     pcall(function() CitizenToggleObj:Set(false) end)
@@ -1934,8 +1936,10 @@ if TabQuest then
         Name = "Auto Citizen Quest",
         Default = getgenv().PolarAutoCitizenEnabled == true,
         Callback = function(Value)
+            getgenv()._PolarForgeWantCitizen = (Value == true)
             getgenv().PolarAutoCitizenEnabled = Value
             if Value then
+                getgenv()._PolarForgeWantHornedMan = false
                 getgenv().PolarAutoHornedManEnabled = false
                 if HornedManToggleObj and HornedManToggleObj.Set then
                     pcall(function() HornedManToggleObj:Set(false) end)
@@ -2056,6 +2060,7 @@ if TabQuest then
         Name = "Auto Elite Hunter",
         Default = false,
         Callback = function(Value)
+            getgenv()._PolarForgeWantElite = (Value == true)
             getgenv().PolarAutoElitePiratesEnabled = Value
         end
     })
@@ -2072,6 +2077,7 @@ if TabQuest then
         Name = "Auto Dough King",
         Default = false,
         Callback = function(Value)
+            getgenv()._PolarForgeWantDoughKing = (Value == true)
             getgenv().PolarAutoDoughKingEnabled = Value
         end
     })
@@ -2080,6 +2086,7 @@ if TabQuest then
         Name = "Auto Cake Prince",
         Default = false,
         Callback = function(Value)
+            getgenv()._PolarForgeWantCakePrince = (Value == true)
             getgenv().PolarAutoCakePrinceEnabled = Value
         end
     })
@@ -2088,6 +2095,7 @@ if TabQuest then
         Name = "Auto Bones",
         Default = false,
         Callback = function(Value)
+            getgenv()._PolarForgeWantBones = (Value == true)
             getgenv().PolarAutoBonesEnabled = Value
             if PolarMastery then
                 if Value then
@@ -2363,6 +2371,150 @@ print("Sea 3 active: Boss Inspector & World Radar initialized.")
 
 
 -- ==================== 6. AUTO TYRANT OF THE SKIES ====================
+-- ==================== 6.0 POLAR FORGE REGISTRATION (SEA 3 TASKS) ====================
+if Polar.Forge and type(Polar.Forge.Register) == "function" then
+    Polar.Forge:Register({
+        id = "s3_tyrant",
+        name = "Tyrant Skies",
+        category = "Events",
+        seas = { 3 },
+        priority = 78,
+        needs = { body = true, haki = true },
+        requires = { remotes = { "CommF_" }, folders = { "workspace.Enemies" } },
+        isEnabled = function() return isSea3SessionAlive() and getgenv()._PolarForgeWantTyrant == true end,
+        onYield = function()
+            getgenv().PolarAutoTyrant = false
+            if Polar.Teleport and Polar.Teleport.Cancel then pcall(Polar.Teleport.Cancel) end
+        end,
+        onResume = function()
+            if getgenv()._PolarForgeWantTyrant then getgenv().PolarAutoTyrant = true end
+        end,
+        stop = function()
+            getgenv()._PolarForgeWantTyrant = false
+            getgenv().PolarAutoTyrant = false
+        end,
+    })
+    Polar.Forge:Register({
+        id = "s3_dough_cake",
+        name = "Dough/Cake Prince",
+        category = "Events",
+        seas = { 3 },
+        priority = 75,
+        needs = { body = true, haki = true },
+        requires = { remotes = { "CommF_" }, folders = { "workspace.Enemies" } },
+        isEnabled = function()
+            return isSea3SessionAlive() and (getgenv()._PolarForgeWantDoughKing == true or getgenv()._PolarForgeWantCakePrince == true)
+        end,
+        onYield = function()
+            getgenv().PolarAutoDoughKingEnabled = false
+            getgenv().PolarAutoCakePrinceEnabled = false
+        end,
+        onResume = function()
+            if getgenv()._PolarForgeWantDoughKing then getgenv().PolarAutoDoughKingEnabled = true end
+            if getgenv()._PolarForgeWantCakePrince then getgenv().PolarAutoCakePrinceEnabled = true end
+        end,
+        stop = function()
+            getgenv()._PolarForgeWantDoughKing = false
+            getgenv()._PolarForgeWantCakePrince = false
+            getgenv().PolarAutoDoughKingEnabled = false
+            getgenv().PolarAutoCakePrinceEnabled = false
+        end,
+    })
+    Polar.Forge:Register({
+        id = "s3_elite",
+        name = "Elite Hunter",
+        category = "Quest",
+        seas = { 3 },
+        priority = 65,
+        needs = { body = true, haki = true },
+        requires = { remotes = { "CommF_" }, npcs = { "Elite Hunter" } },
+        isEnabled = function() return isSea3SessionAlive() and getgenv()._PolarForgeWantElite == true end,
+        onYield = function() getgenv().PolarAutoElitePiratesEnabled = false end,
+        onResume = function()
+            if getgenv()._PolarForgeWantElite then getgenv().PolarAutoElitePiratesEnabled = true end
+        end,
+        stop = function()
+            getgenv()._PolarForgeWantElite = false
+            getgenv().PolarAutoElitePiratesEnabled = false
+        end,
+    })
+    Polar.Forge:Register({
+        id = "s3_horned_man",
+        name = "Horned Man",
+        category = "Quest",
+        seas = { 3 },
+        priority = 55,
+        needs = { body = true, haki = true },
+        requires = { remotes = { "CommF_" }, npcs = { "Horned Man" } },
+        isEnabled = function() return isSea3SessionAlive() and getgenv()._PolarForgeWantHornedMan == true end,
+        onYield = function()
+            getgenv().PolarAutoHornedManEnabled = false
+            pcall(releaseQuestHover)
+        end,
+        onResume = function()
+            if getgenv()._PolarForgeWantHornedMan then
+                getgenv().PolarAutoHornedManEnabled = true
+                pcall(startHornedManLoop)
+            end
+        end,
+        stop = function()
+            getgenv()._PolarForgeWantHornedMan = false
+            getgenv().PolarAutoHornedManEnabled = false
+            pcall(releaseQuestHover)
+        end,
+    })
+    Polar.Forge:Register({
+        id = "s3_citizen",
+        name = "Citizen Quest",
+        category = "Quest",
+        seas = { 3 },
+        priority = 52,
+        needs = { body = true, haki = true },
+        requires = { remotes = { "CommF_" }, npcs = { "Citizen" } },
+        isEnabled = function() return isSea3SessionAlive() and getgenv()._PolarForgeWantCitizen == true end,
+        onYield = function()
+            getgenv().PolarAutoCitizenEnabled = false
+            pcall(releaseQuestHover)
+        end,
+        onResume = function()
+            if getgenv()._PolarForgeWantCitizen then
+                getgenv().PolarAutoCitizenEnabled = true
+                pcall(startCitizenLoop)
+            end
+        end,
+        stop = function()
+            getgenv()._PolarForgeWantCitizen = false
+            getgenv().PolarAutoCitizenEnabled = false
+            pcall(releaseQuestHover)
+        end,
+    })
+    Polar.Forge:Register({
+        id = "s3_bones",
+        name = "Auto Bones",
+        category = "Farm",
+        seas = { 3 },
+        priority = 35,
+        needs = { body = true, haki = true },
+        requires = { remotes = { "CommF_" }, folders = { "workspace.Enemies" } },
+        isEnabled = function() return isSea3SessionAlive() and getgenv()._PolarForgeWantBones == true end,
+        onYield = function()
+            getgenv().PolarAutoBonesEnabled = false
+            if PolarMastery then PolarMastery.AutoBones = false end
+        end,
+        onResume = function()
+            if getgenv()._PolarForgeWantBones then
+                getgenv().PolarAutoBonesEnabled = true
+                if PolarMastery then PolarMastery.AutoBones = true end
+            end
+        end,
+        stop = function()
+            getgenv()._PolarForgeWantBones = false
+            getgenv().PolarAutoBonesEnabled = false
+            if PolarMastery then PolarMastery.AutoBones = false end
+        end,
+    })
+end
+
 local TyrantWasRunning = false
 task.spawn(function()
     while isSea3SessionAlive() do

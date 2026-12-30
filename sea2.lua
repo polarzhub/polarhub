@@ -169,8 +169,13 @@ if Polar.Forge and type(Polar.Forge.Register) == "function" then
             end
             if _factoryEngaged then
                 _factoryEngaged = false
-                if Polar.DB and type(Polar.DB.RecordBossKill) == "function" then
-                    pcall(Polar.DB.RecordBossKill, Polar.DB, "Core")
+                getgenv()._PolarLastBossKillAt = getgenv()._PolarLastBossKillAt or {}
+                local nowS = os.time()
+                if (nowS - (tonumber(getgenv()._PolarLastBossKillAt["Core"]) or 0)) >= 60 then
+                    getgenv()._PolarLastBossKillAt["Core"] = nowS
+                    if Polar.DB and type(Polar.DB.RecordBossKill) == "function" then
+                        pcall(Polar.DB.RecordBossKill, Polar.DB, "Core")
+                    end
                 end
             end
             return false
@@ -448,6 +453,7 @@ if TabQuest then
         Name = "Auto Bartilo Quest",
         Default = false,
         Callback = function(Value)
+            getgenv()._PolarForgeWantBartilo = (Value == true)
             getgenv().PolarAutoBartiloEnabled = Value
         end,
     })
@@ -455,9 +461,49 @@ if TabQuest then
         Name = "Auto Race V2",
         Default = false,
         Callback = function(Value)
+            getgenv()._PolarForgeWantAlchemist = (Value == true)
             getgenv().PolarAutoAlchemistEnabled = Value
         end,
     })
+
+    if Polar.Forge and type(Polar.Forge.Register) == "function" then
+        Polar.Forge:Register({
+            id = "sea2_bartilo",
+            name = "Bartilo Quest",
+            category = "Quest",
+            seas = { 2 },
+            priority = 50,
+            needs = { body = true, haki = true },
+            requires = { remotes = { "CommF_" } },
+            isEnabled = function() return isSea2Alive() and getgenv()._PolarForgeWantBartilo == true end,
+            onYield = function() getgenv().PolarAutoBartiloEnabled = false end,
+            onResume = function()
+                if getgenv()._PolarForgeWantBartilo then getgenv().PolarAutoBartiloEnabled = true end
+            end,
+            stop = function()
+                getgenv()._PolarForgeWantBartilo = false
+                getgenv().PolarAutoBartiloEnabled = false
+            end,
+        })
+        Polar.Forge:Register({
+            id = "sea2_alchemist",
+            name = "Race V2",
+            category = "Quest",
+            seas = { 2 },
+            priority = 48,
+            needs = { body = true, haki = true },
+            requires = { remotes = { "CommF_" }, npcs = { "Alchemist" } },
+            isEnabled = function() return isSea2Alive() and getgenv()._PolarForgeWantAlchemist == true end,
+            onYield = function() getgenv().PolarAutoAlchemistEnabled = false end,
+            onResume = function()
+                if getgenv()._PolarForgeWantAlchemist then getgenv().PolarAutoAlchemistEnabled = true end
+            end,
+            stop = function()
+                getgenv()._PolarForgeWantAlchemist = false
+                getgenv().PolarAutoAlchemistEnabled = false
+            end,
+        })
+    end
 end
 
 if TabStatus then
