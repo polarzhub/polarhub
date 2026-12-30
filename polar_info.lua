@@ -626,7 +626,11 @@ function Info.RefreshUI()
     end
     if _ui.ParaChangelog then
         local ver = Polar.Version or getgenv().PolarVersion
-        setPara(_ui.ParaChangelog, (ver and ver.FormatChangelog and ver.FormatChangelog(2)) or "Sin changelog")
+        setPara(_ui.ParaChangelog, (ver and ver.FormatChangelogEntry and ver.FormatChangelogEntry(1)) or ((ver and ver.FormatChangelog and ver.FormatChangelog(1)) or "Sin changelog"))
+    end
+    if _ui.ParaChangelogPrev then
+        local ver = Polar.Version or getgenv().PolarVersion
+        setPara(_ui.ParaChangelogPrev, (ver and ver.FormatChangelogRange and ver.FormatChangelogRange(2, 3)) or "")
     end
 end
 
@@ -672,18 +676,20 @@ local function BuildUI()
         end,
     })
 
-    -- ================= SECTION 2: UPDATE CENTER (DEDICATED) =================
+    -- ================= SECTION 2: UPDATE CENTER (DEDICATED & POLISHED) =================
     local SecUpd = TabInfo:AddSection("Update")
     local upd = Polar.Updater or getgenv().PolarUpdater
     local ver = Polar.Version or getgenv().PolarVersion
+    -- Col 1: Live Updater | Col 2: Latest Release
     _ui.ParaUpdater = SecUpd:AddParagraph({
         Title = "Live Updater",
         Text = (upd and upd.FormatStatusCard and upd:FormatStatusCard()) or Info.FormatVersionCard(),
     })
     _ui.ParaChangelog = SecUpd:AddParagraph({
-        Title = "Changelog",
-        Text = (ver and ver.FormatChangelog and ver.FormatChangelog(3)) or "Sin changelog",
+        Title = "What's New",
+        Text = (ver and ver.FormatChangelogEntry and ver.FormatChangelogEntry(1)) or ((ver and ver.FormatChangelog and ver.FormatChangelog(1)) or "Sin changelog"),
     })
+    -- Col 1: Auto-Check | Col 2: Previous Releases
     SecUpd:AddToggle({
         Name = "Auto-Check (2m)",
         Default = (upd == nil) or (upd.AutoCheck ~= false),
@@ -695,6 +701,11 @@ local function BuildUI()
             Info.RefreshUI()
         end,
     })
+    _ui.ParaChangelogPrev = SecUpd:AddParagraph({
+        Title = "Previous",
+        Text = (ver and ver.FormatChangelogRange and ver.FormatChangelogRange(2, 3)) or "",
+    })
+    -- Col 1: Check Updates | Col 2: Update Now
     SecUpd:AddButton({
         Name = "Check Updates",
         Callback = function()
@@ -732,6 +743,7 @@ local function BuildUI()
             end)
         end,
     })
+    -- Col 1: Reload Latest
     SecUpd:AddButton({
         Name = "Reload Latest",
         Callback = function()

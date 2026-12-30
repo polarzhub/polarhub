@@ -17,12 +17,12 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 16,
-    Current = "1.5.16",
-    Tag = "v1.5.16",
+    Patch = 17,
+    Current = "1.5.17",
+    Tag = "v1.5.17",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 166,
+    BuildNumber = 167,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
@@ -30,30 +30,38 @@ local Version = {
     Branch = "main",
     Changelog = {
         {
+            version = "1.5.17",
+            date = "2026-12-30",
+            highlights = {
+                "UI Update renovada con RichText y tarjetas limpias",
+                "Fix Zone Debug: oculta overlays Festive Snow UUID",
+            },
+        },
+        {
             version = "1.5.16",
             date = "2026-12-30",
             highlights = {
-                "Polar Forge: 14 tareas conectadas al semaforo (Sea Events, Factory, Tyrant, Dough/Cake, Navidad, Elite, Boss, Horned, Citizen, Bartilo, Race V2, Bones, Tree, Level)",
-                "PolarDB: telemetria automatica deduplicada RecordBossKill conectada a todos los bosses en Sea 1/2/3",
-                "Polar Events ahora envia errores reales a la Caja Negra (Diagnostics:LogError) e Info lista todas las tareas por Sea",
+                "Polar Forge: 14 tareas en semaforo de prioridades",
+                "PolarDB: RecordBossKill global sin duplicados",
+                "Polar Events conectado a la Caja Negra",
             },
         },
         {
             version = "1.5.15",
             date = "2026-12-30",
             highlights = {
-                "Fix ESP de bosses lejanos: contador Est. por boot del servidor (dgt < cd), coords oficiales FortBuilder y limpieza de listeners",
-                "Fix Polar.BossSystem: evita marcar ALIVE/DEAD erroneos por streaming y evita conexiones duplicadas en hot-reload",
-                "Fix Debug Overlay Active (2): ahora muestra ambos nombres activos (o +N si son 3+)",
+                "ESP bosses lejanos: timer Est. y coords FortBuilder",
+                "Fix BossSystem listeners en hot-reload",
+                "Debug Active (2) muestra ambos nombres",
             },
         },
         {
             version = "1.5.14",
             date = "2026-12-30",
             highlights = {
-                "Nuevo polar_db.lua (Base de Datos por UserId): perfiles/save-slots, Export/Import Base64 POLARDB1, backups .bak y snapshots 6h, migracion no destructiva y telemetria Beli/h, Frags/h, Boss kills y tiempo por Sea",
-                "Nuevo polar_forge.lua (Semaforo de prioridades + leases body/boat/weapon/haki, Caja Negra de errores con agrupacion/contexto/debug.info/auto-decompile async + Quarantine, Update Drift Probe U31 y Panic Stop real + Polar.GetSea unico)",
-                "Nuevo polar_updater.lua: detector en vivo de actualizaciones con toast interactivo de 12s (UPDATE / CANCEL), recarga segura en caliente y seccion dedicada Info -> UPDATE",
+                "PolarDB por UserId: perfiles, export y backups",
+                "Polar Forge: arbitro, Caja Negra y Update Probe",
+                "Live Updater con toast interactivo de 12s",
             },
         },
         {
@@ -308,17 +316,45 @@ function Version.CheckRemoteUpdate(force)
     return result
 end
 
-function Version.FormatChangelog(maxEntries)
-    maxEntries = tonumber(maxEntries) or 2
-    local lines = {}
-    for i = 1, math.min(maxEntries, #Version.Changelog) do
-        local entry = Version.Changelog[i]
-        table.insert(lines, string.format("v%s (%s)", tostring(entry.version), tostring(entry.date)))
-        for _, hl in ipairs(entry.highlights or {}) do
-            table.insert(lines, " - " .. tostring(hl))
-        end
+local function escapeRich(s)
+    s = tostring(s or "")
+    s = s:gsub("&", "&amp;")
+    s = s:gsub("<", "&lt;")
+    s = s:gsub(">", "&gt;")
+    return s
+end
+
+function Version.FormatChangelogEntry(idx)
+    local entry = Version.Changelog[idx]
+    if not entry then return "" end
+    local isLatest = (idx == 1)
+    local hdrColor = isLatest and "#FF4D5A" or "#E5E7EB"
+    local badge = isLatest and '  <font color="#4ADE80">LATEST</font>' or ""
+    local lines = {
+        string.format(
+            '<b><font color="%s">v%s</font></b>  <font color="#9CA3AF">%s</font>%s',
+            hdrColor, escapeRich(entry.version), escapeRich(entry.date), badge
+        ),
+    }
+    for _, hl in ipairs(entry.highlights or {}) do
+        table.insert(lines, string.format('  <font color="#FF4D5A">•</font> <font color="#E5E7EB">%s</font>', escapeRich(hl)))
     end
     return table.concat(lines, "\n")
+end
+
+function Version.FormatChangelogRange(startIdx, endIdx)
+    startIdx = math.max(1, tonumber(startIdx) or 1)
+    endIdx = math.min(#Version.Changelog, tonumber(endIdx) or 2)
+    local blocks = {}
+    for i = startIdx, endIdx do
+        table.insert(blocks, Version.FormatChangelogEntry(i))
+    end
+    return table.concat(blocks, "\n\n")
+end
+
+function Version.FormatChangelog(maxEntries)
+    maxEntries = tonumber(maxEntries) or 2
+    return Version.FormatChangelogRange(1, maxEntries)
 end
 
 Version._Loaded = true

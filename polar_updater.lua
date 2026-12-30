@@ -234,6 +234,14 @@ function Updater:ApplyUpdate(targetSha)
     return true, sha or "main"
 end
 
+local function escapeRich(s)
+    s = tostring(s or "")
+    s = s:gsub("&", "&amp;")
+    s = s:gsub("<", "&lt;")
+    s = s:gsub(">", "&gt;")
+    return s
+end
+
 function Updater:FormatStatusCard()
     local v = getVersionMod()
     local curTag = v and tostring(v.Tag or v.Current) or "?"
@@ -241,21 +249,35 @@ function Updater:FormatStatusCard()
     local curSha = (v and v.GetCommitShort and v.GetCommitShort()) or "?"
     local lc = self.LastCheck
     local checkedStr = (self.LastCheckedAt > 0) and os.date("%H:%M:%S", self.LastCheckedAt) or "Never"
+    local autoBadge = self.AutoCheck and '<font color="#4ADE80">ON</font>' or '<font color="#F87171">OFF</font>'
 
     if not lc then
-        return string.format("Local: %s (#%d | %s)\nRemote: Not checked\nAuto-Check: %s (120s)", curTag, curBuild, curSha, self.AutoCheck and "ON" or "OFF")
+        return table.concat({
+            string.format('<font color="#9CA3AF">Local</font>  <b><font color="#FFFFFF">%s</font></b>  <font color="#9CA3AF">#%d • %s</font>', escapeRich(curTag), curBuild, escapeRich(curSha)),
+            '<font color="#9CA3AF">Status</font>  <font color="#FACC15">Not checked yet</font>',
+            '<font color="#9CA3AF">Auto-Check</font>  ' .. autoBadge .. ' <font color="#9CA3AF">• 120s</font>',
+        }, "\n")
     end
 
-    local statusText = tostring(lc.message or lc.status)
+    local statusBadge
+    if lc.status == "up_to_date" then
+        statusBadge = '<b><font color="#4ADE80">UP TO DATE</font></b>'
+    elseif lc.status == "update_available" then
+        statusBadge = '<b><font color="#FACC15">UPDATE AVAILABLE</font></b>'
+    elseif lc.status == "ahead" then
+        statusBadge = '<b><font color="#60A5FA">LOCAL AHEAD</font></b>'
+    else
+        statusBadge = '<b><font color="#F87171">OFFLINE</font></b>'
+    end
+
     local nextStr = lc.remoteVer and ("v" .. tostring(lc.remoteVer)) or "?"
-    if lc.remoteBuild then nextStr = nextStr .. " (#" .. tostring(lc.remoteBuild) .. ")" end
-    return string.format(
-        "Local: %s (#%d | %s)\nLatest: %s (%s)\nStatus: %s\nChecked: %s | Auto: %s",
-        curTag, curBuild, curSha,
-        nextStr, tostring(lc.remoteCommit or "?"),
-        statusText,
-        checkedStr, self.AutoCheck and "ON" or "OFF"
-    )
+    local nextBuild = lc.remoteBuild and ("#" .. tostring(lc.remoteBuild) .. " • ") or ""
+    return table.concat({
+        string.format('<font color="#9CA3AF">Local</font>   <b><font color="#FFFFFF">%s</font></b>  <font color="#9CA3AF">#%d • %s</font>', escapeRich(curTag), curBuild, escapeRich(curSha)),
+        string.format('<font color="#9CA3AF">Remote</font>  <b><font color="#FF4D5A">%s</font></b>  <font color="#9CA3AF">%s%s</font>', escapeRich(nextStr), escapeRich(nextBuild), escapeRich(lc.remoteCommit or "?")),
+        '<font color="#9CA3AF">Status</font>  ' .. statusBadge,
+        string.format('<font color="#9CA3AF">Checked %s • Auto </font>%s', escapeRich(checkedStr), autoBadge),
+    }, "\n")
 end
 
 -- Background non-blocking watcher (initial 8s, then every 120s)

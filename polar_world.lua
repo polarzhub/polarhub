@@ -875,7 +875,11 @@ function World:GetNearestIslandName(pos, opts)
             for _, v in ipairs(locs:GetChildren()) do
                 if v:IsA("BasePart") then
                     local lower = string.lower(v.Name)
-                    if lower ~= "sea" and not seen[v.Name] then
+                    local isOverlay = (v:GetAttribute("Group") == "IslandEvent")
+                        or (v:GetAttribute("NoPlace") == true)
+                        or (string.find(lower, "festive snow", 1, true) ~= nil)
+                        or (v.Name:match("[0-9a-f][0-9a-f][0-9a-f][0-9a-f]%-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]%-") ~= nil)
+                    if lower ~= "sea" and not isOverlay and not seen[v.Name] then
                         if v.Position.Y > -900 or v.Name == "Submerged Island" or v.Name == "Hydra Island" then
                             seen[v.Name] = true
                             refs[v.Name] = v.Position
