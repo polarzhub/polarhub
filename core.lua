@@ -994,6 +994,31 @@ function Polar.BossSystem.FindLiveBoss(bossName)
 	return nil
 end
 
+local BOOT_EST_EXCLUDED = {
+	ripindratrueform = true,
+	ripindra = true,
+	doughking = true,
+	cakeprince = true,
+	soulreaper = true,
+	tyrantoftheskies = true,
+	darkbeard = true,
+	cursedcaptain = true,
+	greybeard = true,
+	core = true,
+	leviathan = true,
+}
+
+local function formatBossCountdown(sec)
+	sec = math.max(0, math.floor(tonumber(sec) or 0))
+	local h = math.floor(sec / 3600)
+	local m = math.floor((sec % 3600) / 60)
+	local s = sec % 60
+	if h > 0 then
+		return string.format("%02d:%02d:%02d", h, m, s)
+	end
+	return string.format("%02d:%02d", m, s)
+end
+
 function Polar.BossSystem.GetBossStatusInfo(bossName)
 	local BS = Polar.BossSystem
 	local bData = BS.FindBossData(bossName)
@@ -1014,6 +1039,7 @@ function Polar.BossSystem.GetBossStatusInfo(bossName)
 	local liveBoss = BS.FindLiveBoss(bData.name)
 	if liveBoss then
 		trk.status = "ALIVE"
+		trk.verifiedAlive = true
 		trk.aliveAt = os.time()
 		trk.deadAt = nil
 		trk.officialExpiresDgt = nil
@@ -1052,19 +1078,17 @@ function Polar.BossSystem.GetBossStatusInfo(bossName)
 	end
 
 	-- 2b. Si el marker oficial salio de streaming, seguir usando el reloj del servidor cacheado
+	local dgtNow = tonumber(workspace.DistributedGameTime) or 0
 	if type(trk.officialExpiresDgt) == "number" then
-		local remainSec = math.floor(trk.officialExpiresDgt - (tonumber(workspace.DistributedGameTime) or 0))
+		local remainSec = math.floor(trk.officialExpiresDgt - dgtNow)
 		if remainSec > 0 then
 			trk.status = "DEAD"
-			local h = math.floor(remainSec / 3600)
-			local m = math.floor((remainSec % 3600) / 60)
-			local s = remainSec % 60
 			return {
 				status = "DEAD",
 				name = bData.name,
 				island = bData.island,
 				remainingSeconds = remainSec,
-				timerText = (h > 0) and string.format("%02d:%02d:%02d", h, m, s) or string.format("%02d:%02d", m, s),
+				timerText = formatBossCountdown(remainSec),
 				hpPercent = 0,
 				source = "official_cached"
 			}
@@ -1073,23 +1097,38 @@ function Polar.BossSystem.GetBossStatusInfo(bossName)
 		end
 	end
 
-	-- 3. Verificar tiempo transcurrido desde la muerte registrada
+	-- 3. Verificar tiempo transcurrido desde una muerte real registrada
 	if trk.deadAt then
 		trk.status = "DEAD"
 		local elapsed = os.time() - trk.deadAt
 		local remaining = math.max(0, (bData.cd or 300) - elapsed)
-		local remainM = math.floor(remaining / 60)
-		local remainS = remaining % 60
 		if remaining > 0 then
 			return {
 				status = "DEAD",
 				name = bData.name,
 				island = bData.island,
 				remainingSeconds = remaining,
-				timerText = string.format("%02d:%02d", remainM, remainS),
-				hpPercent = 0
+				timerText = formatBossCountdown(remaining),
+				hpPercent = 0,
+				source = "tracked_kill"
 			}
 		end
+	end
+
+	-- 3b. Bosses de mundo lejanos sin marker replicado en servidor nuevo (Update 31 inicia su CD en dgt=0)
+	local bNorm = BS.NormalizeBossName(bData.name)
+	local cdSec = tonumber(bData.cd) or 0
+	if cdSec > 0 and not BOOT_EST_EXCLUDED[bNorm] and not trk.verifiedAlive and not trk.officialSeenAt and dgtNow < cdSec then
+		local remEst = math.max(1, math.floor(cdSec - dgtNow))
+		return {
+			status = "DEAD",
+			name = bData.name,
+			island = bData.island,
+			remainingSeconds = remEst,
+			timerText = "Est. " .. formatBossCountdown(remEst),
+			hpPercent = 0,
+			source = "boot_estimate"
+		}
 	end
 
 	-- 4. Listo para aparecer / No detectado vivo
@@ -1123,65 +1162,86 @@ function Polar.BossSystem.GetBossStatusCard(bossName)
 end
 
 function Polar.BossSystem.SetupReactiveListeners()
- local Norm = Polar.BossSystem.NormalizeBossName
- local originFolder = workspace:FindFirstChild("_WorldOrigin")
- if originFolder then
- originFolder.ChildAdded:Connect(function(child)
- if child.Name:find("Marker") or child:FindFirstChild("RespawnTimer") then
- local name = child.Name:gsub(" Respawn Marker", "")
- for _, b in ipairs(Polar.Data.Bosses) do
- if Norm(b.name) == Norm(name) then
- BossTracker[b.name] = BossTracker[b.name] or {}; BossTracker[b.name].status = "DEAD"
- BossTracker[b.name].deadAt = os.time()
- break
- end
- end
- end
- end)
- originFolder.ChildRemoved:Connect(function(child)
- if child.Name:find("Marker") or child:FindFirstChild("RespawnTimer") then
- local name = child.Name:gsub(" Respawn Marker", "")
- for _, b in ipairs(Polar.Data.Bosses) do
- if Norm(b.name) == Norm(name) then
- BossTracker[b.name] = BossTracker[b.name] or {}; BossTracker[b.name].status = "ALIVE"
- BossTracker[b.name].aliveAt = os.time()
- break
- end
- end
- end
- end)
- end
- local enemiesFolder = workspace:FindFirstChild("Enemies") or workspace:FindFirstChild("Characters")
- if enemiesFolder then
- enemiesFolder.ChildAdded:Connect(function(child)
- local cName = child.Name:lower()
- for _, b in ipairs(Polar.Data.Bosses) do
- local normB = Norm(b.name)
- if (normB == "gorillaking" and cName:find("gorilla") and cName:find("king")) or
- (normB == "bobby" and (cName:find("bobby") or cName:find("chef"))) or
- (normB == "saberexpert" and (cName:find("saber") or cName:find("shanks"))) or
- (cName:find(b.name:lower())) then
- BossTracker[b.name] = BossTracker[b.name] or {}; BossTracker[b.name].status = "ALIVE"
- BossTracker[b.name].aliveAt = os.time()
- break
- end
- end
- end)
- enemiesFolder.ChildRemoved:Connect(function(child)
- local cName = child.Name:lower()
- for _, b in ipairs(Polar.Data.Bosses) do
- local normB = Norm(b.name)
- if (normB == "gorillaking" and cName:find("gorilla") and cName:find("king")) or
- (normB == "bobby" and (cName:find("bobby") or cName:find("chef"))) or
- (normB == "saberexpert" and (cName:find("saber") or cName:find("shanks"))) or
- (cName:find(b.name:lower())) then
- BossTracker[b.name] = BossTracker[b.name] or {}; BossTracker[b.name].status = "DEAD"
- BossTracker[b.name].deadAt = os.time()
- break
- end
- end
- end)
- end
+	local Norm = Polar.BossSystem.NormalizeBossName
+	-- Clean previous listener connections on hot-reload so we never leak duplicate handlers
+	if type(getgenv()._PolarBossListenerConns) == "table" then
+		for _, c in ipairs(getgenv()._PolarBossListenerConns) do
+			pcall(function() c:Disconnect() end)
+		end
+	end
+	local conns = {}
+	getgenv()._PolarBossListenerConns = conns
+
+	local function matchBossEntry(rawName)
+		local n = Norm(rawName)
+		if #n == 0 or not Polar.Data or not Polar.Data.Bosses then return nil end
+		for _, b in ipairs(Polar.Data.Bosses) do
+			local bn = Norm(b.name)
+			if bn == n or (bn == "gorillaking" and n:find("gorillaking")) or (bn == "bobby" and (n:find("bobby") or n:find("chef"))) or (bn == "saberexpert" and (n:find("saber") or n:find("shanks"))) then
+				return b
+			end
+		end
+		return nil
+	end
+
+	local originFolder = workspace:FindFirstChild("_WorldOrigin")
+	if originFolder then
+		table.insert(conns, originFolder.ChildAdded:Connect(function(child)
+			if child.Name:find("Marker") or child:FindFirstChild("RespawnTimer") then
+				local b = matchBossEntry(child.Name:gsub("%s*Respawn Marker", ""))
+				if b then
+					BossTracker[b.name] = BossTracker[b.name] or {}
+					BossTracker[b.name].status = "DEAD"
+					task.defer(function()
+						if child and child.Parent then
+							local iname, ctm = resolveMarkerVisualData(child)
+							cacheOfficialMarker(iname or b.name, ctm)
+						end
+					end)
+				end
+			end
+		end))
+		table.insert(conns, originFolder.ChildRemoved:Connect(function(child)
+			if child.Name:find("Marker") or child:FindFirstChild("RespawnTimer") then
+				local b = matchBossEntry(child.Name:gsub("%s*Respawn Marker", ""))
+				if b and BossTracker[b.name] then
+					-- Do NOT blindly mark ALIVE when marker leaves; clear only if cached server timer expired
+					local exp = BossTracker[b.name].officialExpiresDgt
+					if type(exp) == "number" and exp <= (tonumber(workspace.DistributedGameTime) or 0) then
+						BossTracker[b.name].officialExpiresDgt = nil
+						BossTracker[b.name].status = "READY"
+					end
+				end
+			end
+		end))
+	end
+
+	local enemiesFolder = workspace:FindFirstChild("Enemies")
+	if enemiesFolder then
+		table.insert(conns, enemiesFolder.ChildAdded:Connect(function(child)
+			local b = matchBossEntry(child.Name)
+			if b then
+				BossTracker[b.name] = BossTracker[b.name] or {}
+				BossTracker[b.name].status = "ALIVE"
+				BossTracker[b.name].verifiedAlive = true
+				BossTracker[b.name].aliveAt = os.time()
+				BossTracker[b.name].deadAt = nil
+				BossTracker[b.name].officialExpiresDgt = nil
+			end
+		end))
+		table.insert(conns, enemiesFolder.ChildRemoved:Connect(function(child)
+			local b = matchBossEntry(child.Name)
+			if b then
+				-- Only record a death when the boss actually died (HP <= 0), not on despawn/streaming
+				local hum = child:FindFirstChildOfClass("Humanoid")
+				if hum and hum.Health <= 0 then
+					BossTracker[b.name] = BossTracker[b.name] or {}
+					BossTracker[b.name].status = "DEAD"
+					BossTracker[b.name].deadAt = os.time()
+				end
+			end
+		end))
+	end
 end
 
 -- ==================== GLOBAL TELEPORT & SMART TRAVEL (polar_teleport.lua) ====================

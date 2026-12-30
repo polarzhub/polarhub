@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 14,
-    Current = "1.5.14",
-    Tag = "v1.5.14",
+    Patch = 15,
+    Current = "1.5.15",
+    Tag = "v1.5.15",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 164,
+    BuildNumber = 165,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.15",
+            date = "2026-12-30",
+            highlights = {
+                "Fix ESP de bosses lejanos: contador Est. por boot del servidor (dgt < cd), coords oficiales FortBuilder y limpieza de listeners",
+                "Fix Polar.BossSystem: evita marcar ALIVE/DEAD erroneos por streaming y evita conexiones duplicadas en hot-reload",
+                "Fix Debug Overlay Active (2): ahora muestra ambos nombres activos (o +N si son 3+)",
+            },
+        },
         {
             version = "1.5.14",
             date = "2026-12-30",

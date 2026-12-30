@@ -942,6 +942,27 @@ local function RefreshBossSpawnCache(force)
             end
         end
     end
+    -- Official Update 31 spawn positions for far bosses (even when not tagged [Boss] in EnemySpawns)
+    local fb = ReplicatedStorage:FindFirstChild("FortBuilderReplicatedSpawnPositionsFolder")
+    if fb then
+        for _, sp in ipairs(fb:GetChildren()) do
+            local norm = NormalizeBossKey(sp.Name)
+            if norm ~= "" and not map[norm] then
+                local regMeta = (Polar and Polar.Data and Polar.Data.Bosses) and select(1, FindRegisteredBossMeta(sp.Name)) or nil
+                if regMeta or RAID_BOSS_NORM[norm] then
+                    local pos = sp:IsA("BasePart") and sp.Position or nil
+                    if pos and pos.Magnitude > 5 then
+                        map[norm] = {
+                            name = (regMeta and regMeta.name) or sp.Name,
+                            norm = norm,
+                            pos = pos,
+                            part = sp,
+                        }
+                    end
+                end
+            end
+        end
+    end
     if next(map) ~= nil then
         State.BossSpawnCache = map
     end
@@ -1697,7 +1718,7 @@ local function CollectAllTargets()
                         tracer = false,
                         color = isRaidMk and COLORS.RaidBossTimer or COLORS.BossTimer,
                         label = string.format("[%s RESPAWN] %s (%s)", isRaidMk and "RAID" or "BOSS", displayName, FormatDistanceMeters(d)),
-                        subLabel = "Timer: " .. timerClean,
+                        subLabel = "Timer: " .. timerClean .. " [Oficial]",
                     })
                 end
             end
@@ -1740,10 +1761,12 @@ local function CollectAllTargets()
 
             local remSecs = 0
             local statusStr = "READY"
+            local timerSource = nil
             if Polar and Polar.BossSystem and type(Polar.BossSystem.GetBossStatusInfo) == "function" then
                 local okS, st = pcall(Polar.BossSystem.GetBossStatusInfo, bossName)
                 if okS and type(st) == "table" then
                     statusStr = st.status or "READY"
+                    timerSource = st.source
                     if statusStr == "DEAD" and tonumber(st.remainingSeconds) and st.remainingSeconds > 0 then
                         remSecs = st.remainingSeconds
                     end
@@ -1754,7 +1777,10 @@ local function CollectAllTargets()
             if tracked then
                 local left = tracked.expiresAt - nowClock
                 if left > 0 then
-                    if left > remSecs then remSecs = left end
+                    if left > remSecs then
+                        remSecs = left
+                        timerSource = timerSource or "official_cached"
+                    end
                     statusStr = "DEAD"
                 else
                     State.TrackedBossTimers[norm] = nil
@@ -1763,20 +1789,40 @@ local function CollectAllTargets()
 
             if statusStr == "DEAD" and remSecs > 0 then
                 if isRaid then stats.raidBosses = stats.raidBosses + 1 else stats.bosses = stats.bosses + 1 end
-                addTarget({
-                    key = "boss_dead:" .. norm,
-                    category = isRaid and "RaidBosses" or "Bosses",
-                    inst = spEntry and spEntry.part or nil,
-                    part = spEntry and spEntry.part or nil,
-                    pos = pos,
-                    dist = d,
-                    prio = 2,
-                    dynamic = false,
-                    tracer = false,
-                    color = isRaid and COLORS.RaidBossTimer or COLORS.BossTimer,
-                    label = string.format("[%s MUERTO] %s (%s)", isRaid and "RAID" or "BOSS", bossName, FormatDistanceMeters(d)),
-                    subLabel = string.format("%s | Respawn: %s", islandName or "Mar", FormatSecondsMMSS(remSecs)),
-                })
+                local cdMins = math.max(1, math.floor((tonumber(defaultCd) or 300) / 60 + 0.5))
+                if timerSource == "boot_estimate" then
+                    addTarget({
+                        key = "boss_est:" .. norm,
+                        category = isRaid and "RaidBosses" or "Bosses",
+                        inst = spEntry and spEntry.part or nil,
+                        part = spEntry and spEntry.part or nil,
+                        pos = pos,
+                        dist = d,
+                        prio = 2,
+                        dynamic = false,
+                        tracer = false,
+                        color = isRaid and COLORS.RaidBossTimer or COLORS.BossTimer,
+                        label = string.format("[%s EST] %s (%s)", isRaid and "RAID" or "BOSS", bossName, FormatDistanceMeters(d)),
+                        subLabel = string.format("%s | Est: %s (CD %dm)", islandName or "Mar", FormatSecondsMMSS(remSecs), cdMins),
+                    })
+                else
+                    local srcTag = (timerSource == "official_cached") and " [Cache]"
+                        or ((timerSource == "official_marker") and " [Oficial]" or "")
+                    addTarget({
+                        key = "boss_dead:" .. norm,
+                        category = isRaid and "RaidBosses" or "Bosses",
+                        inst = spEntry and spEntry.part or nil,
+                        part = spEntry and spEntry.part or nil,
+                        pos = pos,
+                        dist = d,
+                        prio = 2,
+                        dynamic = false,
+                        tracer = false,
+                        color = isRaid and COLORS.RaidBossTimer or COLORS.BossTimer,
+                        label = string.format("[%s MUERTO] %s (%s)", isRaid and "RAID" or "BOSS", bossName, FormatDistanceMeters(d)),
+                        subLabel = string.format("%s | Respawn: %s%s", islandName or "Mar", FormatSecondsMMSS(remSecs), srcTag),
+                    })
+                end
             elseif not isRaid then
                 stats.bosses = stats.bosses + 1
                 local cdMins = math.max(1, math.floor((tonumber(defaultCd) or 300) / 60 + 0.5))
@@ -1792,7 +1838,7 @@ local function CollectAllTargets()
                     tracer = false,
                     color = COLORS.BossTimer,
                     label = string.format("[BOSS SPAWN] %s (%s)", bossName, FormatDistanceMeters(d)),
-                    subLabel = string.format("%s | Spawn / CD %dm", islandName or "Mapa", cdMins),
+                    subLabel = string.format("%s | Listo / CD %dm", islandName or "Mapa", cdMins),
                 })
             end
         end

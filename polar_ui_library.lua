@@ -2684,7 +2684,13 @@ function PolarUI:MakeWindow(config)
                             local act = P.Info.CollectActiveFeatures()
                             if act and act.total and act.total > 0 then
                                 local first = act.flat[1] or ""
-                                activeStr = (act.total == 1) and ("Active: " .. tostring(first)) or string.format("Active (%d): %s", act.total, tostring(first))
+                                if act.total == 1 then
+                                    activeStr = "Active: " .. tostring(first)
+                                elseif act.total == 2 then
+                                    activeStr = string.format("Active (2): %s, %s", tostring(first), tostring(act.flat[2] or ""))
+                                else
+                                    activeStr = string.format("Active (%d): %s +%d", act.total, tostring(first), act.total - 1)
+                                end
                             end
                         end
                         dbgRows.Active.Text = activeStr
