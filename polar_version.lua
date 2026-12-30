@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 23,
-    Current = "1.5.23",
-    Tag = "v1.5.23",
+    Patch = 24,
+    Current = "1.5.24",
+    Tag = "v1.5.24",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 173,
+    BuildNumber = 174,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.24",
+            date = "2026-12-30",
+            highlights = {
+                "NPCs Prehistoric/Dojo: Fossil Expert, Hunter, Trainer, Wizard",
+                "Craft real (RF/Craft): Dino Hood, T-Rex Skull, Magnet, DH/DS",
+                "Cinturones Dojo reales (RF/GetCraftPlayerData) y Blaze Embers",
+            },
+        },
         {
             version = "1.5.23",
             date = "2026-12-30",

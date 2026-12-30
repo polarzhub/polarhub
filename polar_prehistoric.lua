@@ -75,6 +75,22 @@ end
 local MAX_DINO_BONES = 99
 local MAX_DRAGON_EGGS = 99
 
+local NPC_COORDS = {
+    ["Dragon Hunter"] = Vector3.new(5862, 1205, 807),
+    ["Dojo Trainer"] = Vector3.new(5868, 1204, 870),
+    ["Draco Statue"] = Vector3.new(-8, -7542, 16),
+}
+
+local RECIPE_META = {
+    { key = "DinoHood", label = "Dino Hood (Fossil Expert)", npc = "Fossil Expert", short = "Dino Hood" },
+    { key = "TRexSkull", label = "T-Rex Skull (Fossil Expert)", npc = "Fossil Expert", short = "T-Rex Skull" },
+    { key = "Volcanic Magnet", label = "Volcanic Magnet (Hunter)", npc = "Dragon Hunter", short = "Volc Magnet", reqBelt = "Yellow" },
+    { key = "Dragonheart", label = "Dragonheart (Hunter)", npc = "Dragon Hunter", short = "Dragonheart", reqBelt = "Red" },
+    { key = "Dragonstorm", label = "Dragonstorm (Hunter)", npc = "Dragon Hunter", short = "Dragonstorm", reqBelt = "Red" },
+}
+
+local BELT_ORDER = { "White", "Yellow", "Orange", "Green", "Blue", "Purple", "Red", "Black" }
+
 local Config = {
     FullyPrehistoric = false,
     AlertOnSpawn = true,
@@ -85,6 +101,7 @@ local Config = {
     AutoDefend = false,
     AutoEggs = false,
     AutoBones = false,
+    AutoBlazeEmbers = false,
     AutoHopIfNoIsland = false,
     HopTimeoutSec = 180,
     StopAtCaps = true,
@@ -129,6 +146,9 @@ local State = {
     LastAttackAt = 0,
     LastCraftCheckAt = 0,
     CraftReady = {},
+    CraftSnapshot = nil,
+    DragonQuest = nil,
+    LastDataFetchAt = 0,
     NoIslandSince = nil,
     AllyMemory = {}, -- [userId] = { role = "Volcano"|"Defend"|"Flex", at = os.clock(), distRelic = num }
     VisitedBones = setmetatable({}, { __mode = "k" }),
@@ -1134,8 +1154,309 @@ function Prehistoric.StopAll()
     Config.AutoDefend = false
     Config.AutoEggs = false
     Config.AutoBones = false
+    Config.AutoBlazeEmbers = false
     cancelMove()
     State.LastAction = "Stopped"
+end
+
+-- ==============================================================================
+-- NPCS, CRAFTING & DOJO ENGINE (Fossil Expert, Dragon Hunter, Dojo, Wizard)
+-- Verified via CraftingRecipes, CraftWindow.Requests, DojoTrainer, DragonWizard
+-- ==============================================================================
+function Prehistoric.FindFossilExpert(isl)
+    local wn = workspace:FindFirstChild("NPCs")
+    local direct = wn and wn:FindFirstChild("Fossil Expert")
+    if direct then return direct end
+    isl = isl or Prehistoric.FindIsland()
+    if isl then
+        local inIsl = isl:FindFirstChild("Fossil Expert", true)
+        if inIsl then return inIsl end
+    end
+    local rn = ReplicatedStorage:FindFirstChild("NPCs")
+    local stored = rn and rn:FindFirstChild("Fossil Expert")
+    if stored then
+        local pos = select(1, getInstPos(stored))
+        if pos and pos.Y > -2000 then
+            return stored
+        end
+    end
+    return nil
+end
+
+function Prehistoric.TeleportToNPC(npcName)
+    if npcName == "Fossil Expert" then
+        local fe = Prehistoric.FindFossilExpert()
+        if not fe then
+            notify("Fossil Expert", "Not spawned (only appears on Prehistoric Island).", 3.5)
+            return false
+        end
+        local p = select(1, getInstPos(fe))
+        if p then
+            safeMoveTo(CFrame.new(p + Vector3.new(0, 3, 4)))
+            State.LastAction = "TP Fossil Expert"
+            return true
+        end
+        return false
+    end
+    local wn = workspace:FindFirstChild("NPCs")
+    local live = wn and wn:FindFirstChild(npcName)
+    if live then
+        local p = select(1, getInstPos(live))
+        if p then
+            safeMoveTo(CFrame.new(p + Vector3.new(0, 3, 4)))
+            State.LastAction = "TP " .. npcName
+            return true
+        end
+    end
+    local coord = NPC_COORDS[npcName]
+    if coord then
+        safeMoveTo(CFrame.new(coord + Vector3.new(0, 3, 4)))
+        State.LastAction = "TP " .. npcName
+        return true
+    end
+    notify("Prehistoric NPC", npcName .. " position not found.", 3)
+    return false
+end
+
+function Prehistoric.FetchCraftAndQuestData(force)
+    local now = os.clock()
+    if not force and State.CraftSnapshot and (now - (State.LastDataFetchAt or 0)) < 30 then
+        return State.CraftSnapshot
+    end
+    State.LastDataFetchAt = now
+    local snap = {
+        belts = {},
+        progress = {},
+        foundPrehistoric = false,
+        recipes = {},
+        fetchedAt = now,
+    }
+    local rfData = getRemote("RF/GetCraftPlayerData")
+    if rfData then
+        local ok, data = pcall(function() return rfData:InvokeServer() end)
+        if ok and type(data) == "table" and type(data.DragonQuest) == "table" then
+            local dq = data.DragonQuest
+            State.DragonQuest = dq
+            snap.belts = type(dq.Belts) == "table" and dq.Belts or {}
+            snap.progress = type(dq.Progress) == "table" and dq.Progress or {}
+            snap.foundPrehistoric = dq.FoundPrehistoric == true
+        end
+    end
+    local rfCraft = getRemote("RF/Craft")
+    if rfCraft then
+        for _, meta in ipairs(RECIPE_META) do
+            local okP, poss = pcall(function() return rfCraft:InvokeServer("PossibleHardcode", meta.key) end)
+            local okC, chk = pcall(function() return rfCraft:InvokeServer("Check", meta.key) end)
+            local entry = {
+                key = meta.key,
+                short = meta.short,
+                npc = meta.npc,
+                reqBelt = meta.reqBelt,
+                unlocked = okP and poss == true,
+                could = false,
+                required = {},
+            }
+            if okC and type(chk) == "table" then
+                entry.could = chk.Result and chk.Result.Could == true or false
+                entry.required = type(chk.Required) == "table" and chk.Required or {}
+            end
+            snap.recipes[meta.key] = entry
+            State.CraftReady[meta.key] = entry.could
+        end
+    end
+    State.CraftSnapshot = snap
+    return snap
+end
+
+function Prehistoric.CraftRecipe(recipeKey, qty, silent)
+    local meta = nil
+    for _, m in ipairs(RECIPE_META) do
+        if m.key == recipeKey then meta = m; break end
+    end
+    if not meta then
+        if not silent then notify("Craft", "Unknown recipe: " .. tostring(recipeKey), 3) end
+        return false, "unknown_recipe"
+    end
+    local rfCraft = getRemote("RF/Craft")
+    if not rfCraft then
+        if not silent then notify("Craft", "RF/Craft missing.", 3) end
+        return false, "missing_remote"
+    end
+    local okP, poss = pcall(function() return rfCraft:InvokeServer("PossibleHardcode", recipeKey) end)
+    if okP and poss == false then
+        local msg = meta.short .. " locked" .. (meta.reqBelt and (" (need " .. meta.reqBelt .. " Belt)") or "")
+        if not silent then notify("Craft Locked", msg, 4) end
+        return false, msg
+    end
+    local okC, chk = pcall(function() return rfCraft:InvokeServer("Check", recipeKey) end)
+    if okC and type(chk) == "table" and chk.Result and chk.Result.Could == false then
+        local missing = {}
+        for _, req in ipairs(chk.Required or {}) do
+            local have = tonumber(req.Count) or 0
+            local need = tonumber(req.Required) or 0
+            if have < need then
+                table.insert(missing, string.format("%s %d/%d", tostring(req.Name), have, need))
+            end
+        end
+        local msg = (#missing > 0) and table.concat(missing, ", ") or "Requirements not met"
+        if not silent then notify("Missing Mats", meta.short .. ": " .. msg, 4.5) end
+        return false, msg
+    end
+    -- Move near relevant NPC if available (Fossil Expert on island, or Dragon Hunter at Dojo)
+    if meta.npc == "Fossil Expert" then
+        local fe = Prehistoric.FindFossilExpert()
+        if fe then
+            local p = select(1, getInstPos(fe))
+            local _, hrp = getChar()
+            if p and hrp and (hrp.Position - p).Magnitude > 20 then
+                safeMoveTo(CFrame.new(p + Vector3.new(0, 3, 4)))
+                task.wait(0.25)
+            end
+        end
+    elseif meta.npc == "Dragon Hunter" and NPC_COORDS["Dragon Hunter"] then
+        local _, hrp = getChar()
+        if hrp and (hrp.Position - NPC_COORDS["Dragon Hunter"]).Magnitude > 25 then
+            safeMoveTo(CFrame.new(NPC_COORDS["Dragon Hunter"] + Vector3.new(0, 3, 4)))
+            task.wait(0.25)
+        end
+    end
+
+    local ok, res = pcall(function()
+        return rfCraft:InvokeServer("Craft", recipeKey, math.max(1, math.floor(tonumber(qty) or 1)))
+    end)
+    local inv = Polar.Inventory or getgenv().PolarInventory
+    if inv and type(inv.Refresh) == "function" then
+        pcall(inv.Refresh, true)
+    end
+    task.defer(function()
+        pcall(Prehistoric.FetchCraftAndQuestData, true)
+    end)
+    if ok and res ~= false then
+        if not silent then notify("Crafted!", meta.short .. " -> " .. tostring(res or "OK"), 4) end
+        State.LastAction = "Crafted " .. meta.short
+        return true, res
+    end
+    if not silent then notify("Craft Failed", tostring(res or "Rejected (stand closer to NPC)"), 4) end
+    return false, res
+end
+
+function Prehistoric.DojoTrainerAction(claim)
+    local rf = getRemote("RF/InteractDragonQuest")
+    if not rf then
+        notify("Dojo Trainer", "RF/InteractDragonQuest missing.", 3)
+        return false
+    end
+    local _, hrp = getChar()
+    if hrp and (hrp.Position - NPC_COORDS["Dojo Trainer"]).Magnitude > 25 then
+        safeMoveTo(CFrame.new(NPC_COORDS["Dojo Trainer"] + Vector3.new(0, 3, 4)))
+        task.wait(0.25)
+    end
+    local cmd = claim and "ClaimQuest" or "RequestQuest"
+    local ok, res = pcall(function()
+        return rf:InvokeServer({ NPC = "Dojo Trainer", Command = cmd })
+    end)
+    if not ok then
+        logError("Prehistoric.Dojo", res)
+        notify("Dojo Trainer", "Error calling remote.", 3)
+        return false
+    end
+    task.defer(function() pcall(Prehistoric.FetchCraftAndQuestData, true) end)
+    if claim then
+        notify("Dojo Claim", res and "Belt quest claimed!" or "Quest not ready to claim.", 4)
+        return res == true
+    end
+    if type(res) == "table" and type(res.Quest) == "table" then
+        local q = res.Quest
+        notify("Dojo " .. tostring(q.BeltName or "") .. " Belt", string.format("%s (%s/%s)", tostring(q.QuestName or "Quest"), tostring(q.Progress or 0), tostring(q.Goal or "?")), 5)
+        return true
+    elseif type(res) == "table" and res.Completed then
+        notify("Dojo Trainer", "All belt trainings completed!", 4)
+        return true
+    elseif type(res) == "table" and res.Timeout then
+        notify("Dojo Trainer", "Daily training limit reached.", 4)
+        return false
+    end
+    notify("Dojo Trainer", tostring(res or "Requires Dragon Talon proficiency."), 4)
+    return false
+end
+
+function Prehistoric.DragonHunterAction(context)
+    local rf = getRemote("RF/DragonHunter")
+    if not rf then
+        notify("Dragon Hunter", "RF/DragonHunter missing.", 3)
+        return false
+    end
+    local _, hrp = getChar()
+    if hrp and (hrp.Position - NPC_COORDS["Dragon Hunter"]).Magnitude > 25 then
+        safeMoveTo(CFrame.new(NPC_COORDS["Dragon Hunter"] + Vector3.new(0, 3, 4)))
+        task.wait(0.25)
+    end
+    local ok, res, extra = pcall(function()
+        return rf:InvokeServer({ Context = context })
+    end)
+    if not ok then
+        logError("Prehistoric.Hunter", res)
+        notify("Dragon Hunter", "Error invoking remote.", 3)
+        return false
+    end
+    if res == false or res == nil then
+        notify("Dragon Hunter", "No response (move closer to NPC).", 3.5)
+        return false
+    end
+    if res == "Locked" then
+        notify("Dragon Hunter", "Locked: complete more Dojo belts first.", 4)
+        return false
+    end
+    if context == "PurchaseRecipe" then
+        if res == true then
+            notify("Dragon Hunter", "Skin recipe purchased!", 4)
+            return true
+        end
+        notify("Dragon Hunter", (type(extra) == "table" and extra.Context == "Material") and "Not enough materials." or "Purchase failed.", 3.5)
+        return false
+    end
+    if type(res) == "table" and res.Text then
+        notify("Dragon Hunter", tostring(res.Text):gsub("<[^>]+>", ""):sub(1, 120), 5)
+    else
+        notify("Dragon Hunter", context .. ": OK", 3.5)
+    end
+    return true
+end
+
+function Prehistoric.DragonWizardAction(command)
+    local rf = getRemote("RF/InteractDragonQuest")
+    if not rf then
+        notify("Dragon Wizard", "RF/InteractDragonQuest missing.", 3)
+        return false
+    end
+    local ok, res = pcall(function()
+        return rf:InvokeServer({ NPC = "Dragon Wizard", Command = command })
+    end)
+    if not ok then
+        logError("Prehistoric.Wizard", res)
+        notify("Dragon Wizard", "Error invoking remote.", 3)
+        return false
+    end
+    if not res then
+        notify("Dragon Wizard", "Move closer to Dragon Wizard (Dojo) first.", 4)
+        return false
+    end
+    if command == "LearnTether" then
+        task.defer(function() pcall(Prehistoric.FetchCraftAndQuestData, true) end)
+        notify("Dragon Wizard", res == true and "Dragon Tether learned!" or "Requirements not met (need Black Belt).", 4.5)
+        return res == true
+    end
+    if type(res) == "table" then
+        local bits = {}
+        if res.CanLearnTether then table.insert(bits, "Can Learn Tether!") end
+        if res.TetherLearned then table.insert(bits, "Tether OK") end
+        if res.CanTransform then table.insert(bits, "Can become Draco!") end
+        if res.AvailableVQuest then table.insert(bits, "VQuest: " .. tostring(res.AvailableVQuest)) end
+        notify("Dragon Wizard", (#bits > 0) and table.concat(bits, " • ") or "Complete Dojo belts first.", 4.5)
+    else
+        notify("Dragon Wizard", tostring(res), 3.5)
+    end
+    return true
 end
 
 -- ==============================================================================
@@ -1206,6 +1527,29 @@ local function setupListeners()
                 State.LastRelicWarnAt = os.clock()
                 notify("Relic Under Attack!", string.format("Relic HP: %d%% (need 90%%+ for Egg)", math.floor(pct)), 4.5)
             end
+        end))
+    end
+
+    -- Dragon Hunter Dojo Blaze Embers (from DojoTrainerClient)
+    local de = getRemote("RE/DragonDojoEmber")
+    if de and de:IsA("RemoteEvent") then
+        table.insert(_conns, de.OnClientEvent:Connect(function(args)
+            if not isAlive() or not Config.AutoBlazeEmbers then return end
+            if type(args) ~= "table" or args.Context ~= "SpawnEmber" or type(args.Embers) ~= "table" then return end
+            task.spawn(function()
+                for _, cf in ipairs(args.Embers) do
+                    if not isAlive() or not Config.AutoBlazeEmbers then break end
+                    if typeof(cf) == "CFrame" then
+                        safeMoveTo(cf + Vector3.new(0, 2, 0))
+                        task.wait(0.28)
+                        pcall(function() de:FireServer() end)
+                    end
+                end
+                local inv = Polar.Inventory or getgenv().PolarInventory
+                if inv and type(inv.Refresh) == "function" then
+                    pcall(inv.Refresh, true)
+                end
+            end)
         end))
     end
 end
@@ -1303,7 +1647,8 @@ function Prehistoric.FormatStatusCard()
 
     local relCol = (st.relicPct >= 93) and "#4ADE80" or ((st.relicPct >= 90) and "#FACC15" or "#F87171")
     local partStr = st.isParticipant and '<font color="#4ADE80">YES</font>' or '<font color="#9CA3AF">NO</font>'
-    local beltStr = items.hasBlackBelt and '<font color="#4ADE80">OK</font>' or '<font color="#F87171">NO</font>'
+    local beltOk = items.hasBlackBelt or (State.DragonQuest and type(State.DragonQuest.Belts) == "table" and State.DragonQuest.Belts.Black ~= nil)
+    local beltStr = beltOk and '<font color="#4ADE80">OK</font>' or '<font color="#F87171">NO</font>'
     local contribStr = State.DidContribute and '<font color="#4ADE80">OK</font>' or '<font color="#FACC15">NEED</font>'
 
     local squadLine = "Solo"
@@ -1330,6 +1675,55 @@ function Prehistoric.FormatStatusCard()
         '<font color="#9CA3AF">Squad</font>   <font color="#E5E7EB">' .. squadLine .. '</font>',
         '<font color="#9CA3AF">State</font>   <font color="#E5E7EB">' .. tostring(State.LastAction) .. '</font>',
     }, "\n")
+end
+
+function Prehistoric.FormatCraftCard()
+    local snap = State.CraftSnapshot
+    if not snap then
+        return '<font color="#9CA3AF">Loading NPC &amp; Craft data...</font>'
+    end
+    local beltShort = { White = "W", Yellow = "Y", Orange = "O", Green = "G", Blue = "B", Purple = "P", Red = "R", Black = "BLK" }
+    local ownedBelts = {}
+    for _, nm in ipairs(BELT_ORDER) do
+        if snap.belts[nm] then
+            table.insert(ownedBelts, beltShort[nm] or nm)
+        end
+    end
+    local progParts = {}
+    for k, v in pairs(snap.progress or {}) do
+        table.insert(progParts, tostring(k) .. ":" .. tostring(v))
+    end
+    local beltLine = (#ownedBelts > 0 and table.concat(ownedBelts, " ") or "None")
+        .. (#progParts > 0 and ("  <font color=\"#FACC15\">(" .. table.concat(progParts, ",") .. ")</font>") or "")
+        .. (snap.foundPrehistoric and '  <font color="#4ADE80">Found</font>' or "")
+
+    local lines = {
+        '<font color="#9CA3AF">Belts</font>   <font color="#E5E7EB">' .. beltLine .. '</font>',
+    }
+    for _, meta in ipairs(RECIPE_META) do
+        local rec = snap.recipes[meta.key]
+        if rec then
+            local status
+            if rec.could then
+                status = '<b><font color="#4ADE80">READY</font></b>'
+            elseif not rec.unlocked then
+                status = '<font color="#F87171">LOCKED' .. (rec.reqBelt and (" (" .. rec.reqBelt .. ")") or "") .. '</font>'
+            else
+                local miss = {}
+                for _, req in ipairs(rec.required or {}) do
+                    local have = tonumber(req.Count) or 0
+                    local need = tonumber(req.Required) or 0
+                    if have < need then
+                        local sn = tostring(req.Name):gsub("Dinosaur Bones", "Bones"):gsub("Dragon Scale", "Scale"):gsub("Blaze Ember", "Ember"):gsub("Dragon Egg", "Egg"):gsub("Scrap Metal", "Scrap"):gsub("Mini Tusk", "Tusk")
+                        table.insert(miss, string.format("%s %d/%d", sn, have, need))
+                    end
+                end
+                status = '<font color="#FACC15">' .. ((#miss > 0) and table.concat(miss, ", ") or "Missing") .. '</font>'
+            end
+            table.insert(lines, string.format('<font color="#9CA3AF">%-11s</font> %s', meta.short, status))
+        end
+    end
+    return table.concat(lines, "\n")
 end
 
 -- ==============================================================================
@@ -1770,6 +2164,88 @@ local function BuildUI()
             end
         end,
     })
+
+    -- NPCs & Craft controls (Fossil Expert, Dragon Hunter, Dojo Trainer, Dragon Wizard)
+    _ui.ParaCraft = Sec:AddParagraph({
+        Title = "NPCs & Craft",
+        Text = Prehistoric.FormatCraftCard(),
+    })
+    local recipeLabels = {}
+    local labelToKey = {}
+    for _, m in ipairs(RECIPE_META) do
+        table.insert(recipeLabels, m.label)
+        labelToKey[m.label] = m.key
+    end
+    local selectedRecipeLbl = recipeLabels[1]
+    Sec:AddDropdown({
+        Name = "Craft Recipe",
+        Options = recipeLabels,
+        Default = selectedRecipeLbl,
+        Callback = function(v) selectedRecipeLbl = tostring(v) end,
+    })
+    Sec:AddButton({
+        Name = "Craft Selected",
+        Callback = function()
+            local rk = labelToKey[selectedRecipeLbl]
+            if rk then
+                Prehistoric.CraftRecipe(rk, 1, false)
+            end
+        end,
+    })
+    Sec:AddToggle({
+        Name = "Auto Blaze Embers (Dojo)",
+        Default = Config.AutoBlazeEmbers,
+        Callback = function(v) Config.AutoBlazeEmbers = (v == true) end,
+    })
+    local selectedNpcAction = "Refresh Craft Data"
+    Sec:AddDropdown({
+        Name = "NPC Action",
+        Options = {
+            "Refresh Craft Data",
+            "TP Fossil Expert",
+            "TP Dragon Hunter",
+            "TP Dojo Trainer",
+            "Dojo: Check / Request Belt",
+            "Dojo: Claim Belt",
+            "Hunter: Check Quest",
+            "Hunter: Request Quest",
+            "Hunter: Skin Gacha",
+            "Wizard: Speak / Status",
+            "Wizard: Learn Tether",
+        },
+        Default = selectedNpcAction,
+        Callback = function(v) selectedNpcAction = tostring(v) end,
+    })
+    Sec:AddButton({
+        Name = "Run NPC Action",
+        Callback = function()
+            if selectedNpcAction == "Refresh Craft Data" then
+                Prehistoric.FetchCraftAndQuestData(true)
+                if _ui.ParaCraft then setPara(_ui.ParaCraft, Prehistoric.FormatCraftCard()) end
+                notify("Prehistoric Craft", "Craft & Dojo data refreshed.", 2.5)
+            elseif selectedNpcAction == "TP Fossil Expert" then
+                Prehistoric.TeleportToNPC("Fossil Expert")
+            elseif selectedNpcAction == "TP Dragon Hunter" then
+                Prehistoric.TeleportToNPC("Dragon Hunter")
+            elseif selectedNpcAction == "TP Dojo Trainer" then
+                Prehistoric.TeleportToNPC("Dojo Trainer")
+            elseif selectedNpcAction == "Dojo: Check / Request Belt" then
+                Prehistoric.DojoTrainerAction(false)
+            elseif selectedNpcAction == "Dojo: Claim Belt" then
+                Prehistoric.DojoTrainerAction(true)
+            elseif selectedNpcAction == "Hunter: Check Quest" then
+                Prehistoric.DragonHunterAction("Check")
+            elseif selectedNpcAction == "Hunter: Request Quest" then
+                Prehistoric.DragonHunterAction("RequestQuest")
+            elseif selectedNpcAction == "Hunter: Skin Gacha" then
+                Prehistoric.DragonHunterAction("PurchaseRecipe")
+            elseif selectedNpcAction == "Wizard: Speak / Status" then
+                Prehistoric.DragonWizardAction("Speak")
+            elseif selectedNpcAction == "Wizard: Learn Tether" then
+                Prehistoric.DragonWizardAction("LearnTether")
+            end
+        end,
+    })
 end
 
 -- ==============================================================================
@@ -1788,6 +2264,15 @@ end))
 task.spawn(function()
     local lastUI = 0
     local lastAllyRefresh = 0
+    local lastCraftUI = 0
+    if isSea3() then
+        task.defer(function()
+            if isAlive() then
+                pcall(Prehistoric.FetchCraftAndQuestData, true)
+                if _ui.ParaCraft then setPara(_ui.ParaCraft, Prehistoric.FormatCraftCard()) end
+            end
+        end)
+    end
     while isAlive() do
         local ok, err = pcall(stepAutomation)
         if not ok then
@@ -1798,6 +2283,12 @@ task.spawn(function()
             lastUI = now
             if _ui.ParaStatus then
                 setPara(_ui.ParaStatus, Prehistoric.FormatStatusCard())
+            end
+        end
+        if (now - lastCraftUI) >= 15.0 then
+            lastCraftUI = now
+            if _ui.ParaCraft then
+                setPara(_ui.ParaCraft, Prehistoric.FormatCraftCard())
             end
         end
         if (now - lastAllyRefresh) >= 5.0 then
