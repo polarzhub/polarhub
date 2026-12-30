@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 29,
-    Current = "1.5.29",
-    Tag = "v1.5.29",
+    Patch = 30,
+    Current = "1.5.30",
+    Tag = "v1.5.30",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 179,
+    BuildNumber = 180,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.30",
+            date = "2026-12-30",
+            highlights = {
+                "Fix Blaze Embers: Check antes de RequestQuest (evita error bruh?)",
+                "Fix Polar.Combat:ExecuteAttack en Dojo y Prehistoric",
+                "Throttle 2s en llamadas RF/DragonHunter (cero spam)",
+            },
+        },
         {
             version = "1.5.29",
             date = "2026-12-30",

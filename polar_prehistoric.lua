@@ -325,12 +325,10 @@ local function performAttack(targetModel, targetPos)
     local tool = equipCombatTool()
 
     local cb = Polar.Combat or getgenv().PolarCombat
-    if cb and targetModel and type(cb.AttackTarget) == "function" then
-        local ok = pcall(cb.AttackTarget, targetModel)
-        if ok then return true end
-    end
-    if cb and type(cb.FastAttack) == "function" then
-        pcall(cb.FastAttack)
+    if cb and targetModel and type(cb.ExecuteAttack) == "function" then
+        local hitPart = (type(cb.GetValidHitPart) == "function" and cb.GetValidHitPart(targetModel)) or targetModel:FindFirstChild("HumanoidRootPart")
+        local ok, did = pcall(cb.ExecuteAttack, cb, targetModel, hitPart, { skipAutoBuso = true })
+        if ok and did then return true end
     end
     if tool then
         pcall(function() tool:Activate() end)

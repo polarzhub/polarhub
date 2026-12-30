@@ -135,6 +135,7 @@ local State = {
     StartedTreeFarm = false,
     WizardStatus = nil,
     LastQuestCheckAt = 0,
+    LastHunterCallAt = 0,
     LastAttackAt = 0,
     LastAction = "Idle",
     Blocker = nil,
@@ -285,8 +286,9 @@ local function attackMob(mob, hrpTarget)
         if ok then tool = t end
     end
     local cb = Polar.Combat or getgenv().PolarCombat
-    if cb and type(cb.AttackTarget) == "function" then
-        if pcall(cb.AttackTarget, mob) then return end
+    if cb and type(cb.ExecuteAttack) == "function" then
+        local okA, did = pcall(cb.ExecuteAttack, cb, mob, hrpTarget, { skipAutoBuso = true })
+        if okA and did then return end
     end
     if tool then pcall(function() tool:Activate() end) end
     pcall(function()
@@ -519,10 +521,23 @@ function Dojo.DragonHunter(context, silent)
     local rf = getRemote("RF/DragonHunter")
     if not rf then return false, "missing_remote" end
     ensureNearNPC("Dragon Hunter", 24)
+    State.LastHunterCallAt = os.clock()
     local ok, res, extra = pcall(function() return rf:InvokeServer({ Context = context }) end)
     if not ok then
+        local errStr = tostring(res or "")
+        -- Server throws "bruh?" when RequestQuest is invoked while a quest is already active!
+        if context == "RequestQuest" and (string.find(string.lower(errStr), "bruh", 1, true) or string.find(string.lower(errStr), "quest", 1, true)) then
+            local ok2, r2 = pcall(function() return rf:InvokeServer({ Context = "Check" }) end)
+            if ok2 and type(r2) == "table" and r2.Text then
+                local clean = tostring(r2.Text):gsub("<[^>]+>", "")
+                State.HunterQuestText = clean:sub(1, 90)
+                State.HunterQuestType = classifyHunterText(clean)
+                if not silent then notify("Dragon Hunter", clean:sub(1, 130), 4.5) end
+                return true, r2
+            end
+        end
         logError("Dojo.Hunter", res)
-        return false, tostring(res)
+        return false, errStr
     end
     if res == "Locked" then
         if not silent then notify("Dragon Hunter", "Locked (need Yellow Belt).", 4) end
@@ -538,11 +553,16 @@ function Dojo.DragonHunter(context, silent)
         end
         return res == true, extra
     end
-    if type(res) == "table" and res.Text then
-        local clean = tostring(res.Text):gsub("<[^>]+>", "")
-        State.HunterQuestText = clean:sub(1, 90)
-        State.HunterQuestType = classifyHunterText(clean)
-        if not silent then notify("Dragon Hunter", clean:sub(1, 130), 4.5) end
+    if type(res) == "table" then
+        if res.Text then
+            local clean = tostring(res.Text):gsub("<[^>]+>", "")
+            State.HunterQuestText = clean:sub(1, 90)
+            State.HunterQuestType = classifyHunterText(clean)
+            if not silent then notify("Dragon Hunter", clean:sub(1, 130), 4.5) end
+        else
+            State.HunterQuestText = "None"
+            State.HunterQuestType = nil
+        end
     end
     return true, res
 end
@@ -835,17 +855,32 @@ local function stepDragonHunterLoop(snap)
         return true
     end
 
-    -- 3. Request a new quest if none active
+    -- 3. Check active quest FIRST before ever calling RequestQuest (server throws error if quest already active!)
     if not State.HunterQuestType or State.HunterQuestText == "None" or State.HunterQuestText == "Completed (+3)" then
-        stopOwnedTreeFarm("Requesting new quest")
+        if (os.clock() - (State.LastHunterCallAt or 0)) < 2.0 then
+            return true
+        end
+        stopOwnedTreeFarm("Checking Dragon Hunter")
         State.HunterStartEmbers = curEmbers
         State.HunterEmbersThisQuest = 0
         State.HunterDoneSignal = false
         State.HunterQuestStartedAt = os.clock()
-        local ok = Dojo.DragonHunter("RequestQuest", true)
-        if not ok then
-            State.LastAction = "Hunter: Moving to Dragon Hunter"
+        local okChk, chkRes = Dojo.DragonHunter("Check", true)
+        if okChk and type(chkRes) == "table" then
+            if chkRes.Text then
+                State.LastAction = "Hunter: Active -> " .. tostring(State.HunterQuestType)
+                return true
+            end
+            -- No active quest on server: safe to request a new one now!
+            local okReq = Dojo.DragonHunter("RequestQuest", true)
+            if okReq then
+                State.LastAction = "Hunter: Accepted -> " .. tostring(State.HunterQuestType)
+            else
+                State.LastAction = "Hunter: Waiting at Dragon Hunter"
+            end
+            return true
         end
+        State.LastAction = "Hunter: Moving to Dragon Hunter"
         return true
     end
 
