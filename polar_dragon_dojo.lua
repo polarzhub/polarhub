@@ -126,6 +126,8 @@ local State = {
     ActiveBeltQuest = nil,   -- { BeltName, QuestName, Progress, Goal, Description }
     LastBeltClaimAttemptAt = 0,
     BeltTimeout = false,
+    BeltCooldownObservedAt = nil,
+    BeltCooldownUntilAt = nil,
     BeltCompleted = false,
     BeltRecheckRequested = false,
     BlazeAtCapacity = false,
@@ -169,6 +171,24 @@ local State = {
     LastAscensionBeginAt = 0,
     LastAscensionCompleteAt = 0,
 }
+
+local DOJO_BELT_COOLDOWN_SECONDS = 12 * 60 * 60
+local DRACO_UNLOCK_CONTRACT_ID = "dragon_dojo.draco_unlock"
+
+local function beltCooldownUntilAt()
+    if State.BeltTimeout ~= true then return 0 end
+    local untilAt = tonumber(State.BeltCooldownUntilAt)
+    if not untilAt or untilAt <= 0 then
+        State.BeltCooldownObservedAt = os.time()
+        untilAt = State.BeltCooldownObservedAt + DOJO_BELT_COOLDOWN_SECONDS
+        State.BeltCooldownUntilAt = untilAt
+    end
+    return untilAt
+end
+
+local function beltCooldownIsActive()
+    return State.BeltTimeout == true and beltCooldownUntilAt() > os.time()
+end
 
 local _conns = {}
 local _ui: { [string]: any } = {}
@@ -563,6 +583,16 @@ function Dojo.DojoTrainer(claim, silent)
     end
     if type(res) == "table" then
         State.BeltTimeout = (res.Timeout == true)
+        if State.BeltTimeout then
+            local untilAt = tonumber(State.BeltCooldownUntilAt)
+            if not untilAt or untilAt <= os.time() then
+                State.BeltCooldownObservedAt = os.time()
+                State.BeltCooldownUntilAt = State.BeltCooldownObservedAt + DOJO_BELT_COOLDOWN_SECONDS
+            end
+        else
+            State.BeltCooldownObservedAt = nil
+            State.BeltCooldownUntilAt = nil
+        end
         State.BeltCompleted = (res.Completed == true)
         if type(res.Quest) == "table" then
             State.ActiveBeltQuest = res.Quest
@@ -1014,7 +1044,8 @@ local function setAutomationOption(key, value)
     if not control or type(control.Set) ~= "function" then return end
     local uiEnabled = type(control.GetValue) == "function" and control:GetValue() == true
     if uiEnabled ~= (value == true) or (wasEnabled and value ~= true) then
-        pcall(control.Set, control, value == true, false)
+        -- Wait for an in-flight toggle animation so Redz does not drop the state update.
+        pcall(control.Set, control, value == true, true)
     end
 end
 
@@ -1174,6 +1205,82 @@ local function haltWithBlocker(msg, stopOptions)
         State.LastManualNotifyAt = os.clock()
         notify("Polar Blocked (Manual Step)", msg, 6)
     end
+end
+
+local function dracoUnlockNeedsBelt(snap)
+    snap = snap or State.Snap
+    return Config.DracoGoal == "V1 (Draco Race)"
+        and type(snap) == "table"
+        and snap.nextBelt ~= nil
+end
+
+local function registerDracoUnlockContract()
+    local contracts = Polar.Contracts
+    if not contracts or type(contracts.RegisterFunction) ~= "function" then return false end
+
+    local registered = contracts:RegisterFunction({
+        id = DRACO_UNLOCK_CONTRACT_ID,
+        name = "Auto Unlock Draco",
+        kind = "CooldownBound",
+        module = "polar_dragon_dojo",
+        availability = { enabled = function() return Config.AutoUnlockDraco == true end },
+        ui = { mode = "sync" },
+        config = { enabled = { target = Config, key = "AutoUnlockDraco" } },
+        cooldown = {
+            untilAt = function()
+                if dracoUnlockNeedsBelt(State.Snap) and State.BeltTimeout == true then
+                    return beltCooldownUntilAt()
+                end
+                return 0
+            end,
+            stopOnBlock = true,
+        },
+        lifecycle = {
+            disableOnBlock = true,
+            notifyOnBlock = true,
+            blockMessage = "Dojo Trainer cooldown is active. Auto Unlock Draco was turned off.",
+        },
+    })
+    return registered ~= nil
+end
+
+local function enforceDracoUnlockContract(snap)
+    local contracts = Polar.Contracts
+    local contract = contracts and contracts.Functions and contracts.Functions[DRACO_UNLOCK_CONTRACT_ID]
+    local allowed, reason
+    if contract and type(contracts.EvaluateFunction) == "function" then
+        allowed, reason = contracts:EvaluateFunction(DRACO_UNLOCK_CONTRACT_ID)
+        if allowed then
+            if type(contracts.ClearBlock) == "function" then contracts:ClearBlock(DRACO_UNLOCK_CONTRACT_ID) end
+            return true
+        end
+    else
+        allowed = not (dracoUnlockNeedsBelt(snap) and beltCooldownIsActive())
+        reason = "cooldown_active:dojo_belt"
+        if allowed then return true end
+    end
+
+    local message = "12h Dojo cooldown active (max 3 belts/12h)"
+    if contract and type(contracts.HandleBlock) == "function" then
+        pcall(contracts.HandleBlock, contracts, DRACO_UNLOCK_CONTRACT_ID, reason or "cooldown_active:dojo_belt")
+    else
+        if (os.clock() - (State.LastManualNotifyAt or 0)) >= 8 then
+            State.LastManualNotifyAt = os.clock()
+            notify("Auto Unlock Draco", "Dojo Trainer cooldown is active. Auto Unlock Draco was turned off.", 5)
+        end
+    end
+
+    -- The feature contract owns this option. Keep the parent Dojo task and other
+    -- independent farms available, then release only work owned by this feature.
+    setAutomationOption("AutoUnlockDraco", false)
+    State.BeltRecheckRequested = false
+    State.Blocker = message
+    State.LastAction = "BLOCKED: " .. message
+    cancelMove()
+    syncForgeIntent()
+    releaseSideAutomationsIfIdle()
+    syncForgeIntent()
+    return false
 end
 
 local function stepDragonHunterLoop(snap)
@@ -1391,6 +1498,8 @@ local function stepDojoBeltLoop(snap)
 end
 
 local function stepDracoLoop(snap)
+    if not enforceDracoUnlockContract(snap) then return false end
+
     local goal = Config.DracoGoal
     if State.DracoTrackedGoal ~= goal then
         State.DracoTrackedGoal = goal
@@ -1879,6 +1988,8 @@ end
 
 -- POLAR FORGE REGISTRATION (Priority 73: below Prehistoric 77 & Kitsune 76)
 -- ==============================================================================
+registerDracoUnlockContract()
+
 if Polar.Forge and type(Polar.Forge.Register) == "function" then
     Polar.Forge:Register({
         id = "dragon_dojo",
@@ -1997,7 +2108,8 @@ local function BuildUI()
         Callback = function(v)
             Config.AutoUnlockDraco = (v == true)
             if v then
-                if State.BeltTimeout then State.BeltRecheckRequested = true end
+                if not enforceDracoUnlockContract(State.Snap) then return end
+                if State.BeltTimeout and not beltCooldownIsActive() then State.BeltRecheckRequested = true end
                 State.DracoTrackedGoal = nil
                 State.WizardStatus = nil
                 State.LastWizardSpeakAt = 0
@@ -2067,6 +2179,12 @@ local function BuildUI()
 
     local forge = Polar.LiveGraph or Polar.Forge or getgenv().PolarForge
     if forge and type(forge.BindUI) == "function" then
+        forge:BindUI(_ui.TgAutoUnlockDraco, {
+            functionId = DRACO_UNLOCK_CONTRACT_ID,
+            controlId = "dojo.auto_unlock_draco",
+            mode = "sync",
+            visibleWhen = function() return true end,
+        })
         forge:BindUI(_ui.TgAutoBlaze, {
             functionId = "dragon_dojo",
             controlId = "dojo.auto_blaze",

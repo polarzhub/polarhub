@@ -17,18 +17,26 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 7,
-    Patch = 0,
-    Current = "1.7.0",
-    Tag = "v1.7.0",
+    Patch = 1,
+    Current = "1.7.1",
+    Tag = "v1.7.1",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 170,
+    BuildNumber = 171,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.7.1",
+            date = "2026-12-30",
+            highlights = {
+                "Dojo: Auto Unlock Draco se apaga al detectar cooldown de cinturones",
+                "Forge/Contracts: bloqueo cooldown aislado y control UI sincronizado",
+            },
+        },
         {
             version = "1.7.0",
             date = "2026-12-30",
