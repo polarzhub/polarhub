@@ -105,6 +105,8 @@ local Config = {
     AutoHopIfNoIsland = false,
     HopTimeoutSec = 180,
     StopAtCaps = true,
+    MagnetMode = "Auto Craft / Farm", -- "Auto Craft / Farm" | "Hunt Anyway (Low Rate)" | "Pause Without Magnet"
+    UseSkullGuitarCracks = true,
 
     -- Ally / Squad coordination
     AllyMode = "Auto", -- "Auto" | "Manual" | "Solo"
@@ -123,6 +125,9 @@ local Config = {
 
 local State = {
     EventActive = false,
+    EventStartAt = 0,
+    LastCrackClosedAt = 0,
+    LastMagnetCount = nil,
     Pressure = 0,
     ActiveRocks = 0,
     ActiveMobs = 0,
@@ -430,6 +435,8 @@ function Prehistoric.GetOwnedItems(checkCraft)
         dragonScale = 0,
         magmaOre = 0,
         blazeEmber = 0,
+        scrapMetal = 0,
+        hasSkullGuitar = false,
         hasDinoHood = false,
         hasTrexSkull = false,
         hasDragonMantle = false,
@@ -451,12 +458,14 @@ function Prehistoric.GetOwnedItems(checkCraft)
             res.dragonScale = gc("Dragon Scale")
             res.magmaOre = gc("Magma Ore")
             res.blazeEmber = gc("Blaze Ember")
+            res.scrapMetal = gc("Scrap Metal")
         end
         if type(inv.HasItem) == "function" then
             local function hi(name)
                 local ok, b = pcall(inv.HasItem, name, 1)
                 return ok and b == true
             end
+            res.hasSkullGuitar = hi("Skull Guitar")
             res.hasDinoHood = hi("Dino Hood")
             res.hasTrexSkull = hi("T-Rex Skull")
             res.hasDragonMantle = hi("Dragon Mantle")
@@ -1026,13 +1035,29 @@ function Prehistoric.PatchVolcanoRockOnce(rocks)
     if target.prompt and target.prompt.Enabled then
         if firePrompt(target.prompt, 0.25) then
             State.RocksPatchedSession += 1
+            State.LastCrackClosedAt = os.clock()
             State.DidContribute = true
             return true
         end
     else
-        performAttack(target.inst:IsA("Model") and target.inst or nil, target.pos)
+        -- Wiki-verified: Volcano cracks require Destructible Physics (Skull Guitar M1, Gun, AoE)
+        local firedSG = false
+        if Config.UseSkullGuitarCracks then
+            local tf = Polar.TreeFarm or getgenv().PolarTreeFarm
+            if tf and type(tf.EnsureSkullGuitarEquipped) == "function" and type(tf.FireSkullGuitarAt) == "function" then
+                local okE, sgTool = pcall(tf.EnsureSkullGuitarEquipped)
+                if okE and sgTool then
+                    local okF, shot = pcall(tf.FireSkullGuitarAt, sgTool, target.pos, target.part)
+                    firedSG = (okF and shot == true)
+                end
+            end
+        end
+        if not firedSG then
+            performAttack(target.inst:IsA("Model") and target.inst or nil, target.pos)
+        end
         State.DidContribute = true
         State.RocksPatchedSession += 1
+        State.LastCrackClosedAt = os.clock()
         return true
     end
     return false
@@ -1485,12 +1510,14 @@ local function setupListeners()
                 if not State.EventActive then
                     State.DidContribute = false
                     State.EggCollectedThisEvent = false
+                    State.EventStartAt = os.clock()
                     table.clear(State.FailedEggs)
                     table.clear(State.VisitedBones)
                 end
                 State.EventActive = true
             elseif cmd == "HideLabels" then
                 State.EventActive = false
+                State.EventStartAt = 0
                 State.ActiveRocks = 0
                 State.ActiveMobs = 0
                 State.Pressure = 0
@@ -1649,7 +1676,14 @@ function Prehistoric.FormatStatusCard()
     local partStr = st.isParticipant and '<font color="#4ADE80">YES</font>' or '<font color="#9CA3AF">NO</font>'
     local beltOk = items.hasBlackBelt or (State.DragonQuest and type(State.DragonQuest.Belts) == "table" and State.DragonQuest.Belts.Black ~= nil)
     local beltStr = beltOk and '<font color="#4ADE80">OK</font>' or '<font color="#F87171">NO</font>'
+    local sgStr = items.hasSkullGuitar and '<font color="#4ADE80">OK</font>' or '<font color="#FACC15">NO</font>'
     local contribStr = State.DidContribute and '<font color="#4ADE80">OK</font>' or '<font color="#FACC15">NEED</font>'
+    local magCol = (items.volcanicMagnet > 0) and "#4ADE80" or "#F87171"
+    local timerStr = ""
+    if st.eventActive and State.EventStartAt and State.EventStartAt > 0 then
+        local rem = math.max(0, 300 - math.floor(os.clock() - State.EventStartAt))
+        timerStr = string.format(' <font color="#9CA3AF">•</font> <font color="#38BDF8">~%02d:%02d</font>', math.floor(rem / 60), rem % 60)
+    end
 
     local squadLine = "Solo"
     if Config.AllyMode ~= "Solo" then
@@ -1669,9 +1703,9 @@ function Prehistoric.FormatStatusCard()
 
     return table.concat({
         '<font color="#9CA3AF">Island</font>  ' .. islStr .. '  <font color="#9CA3AF">Part:</font> ' .. partStr,
-        string.format('<font color="#9CA3AF">Event</font>   <font color="#FB923C">P:%d%%</font> <font color="#9CA3AF">•</font> <font color="%s">Relic:%d%%</font> <font color="#9CA3AF">• R:%d M:%d</font>', math.floor(st.pressure), relCol, math.floor(st.relicPct), st.activeRocks, st.activeMobs),
-        string.format('<font color="#9CA3AF">Inv</font>     <font color="#E5E7EB">Bones %d/99 • Eggs %d/99 • Mag %d</font>', items.dinoBones, items.dragonEggs, items.volcanicMagnet),
-        string.format('<font color="#9CA3AF">Check</font>   Belt:%s <font color="#9CA3AF">•</font> Contrib:%s <font color="#9CA3AF">• Role:</font> <b><font color="#38BDF8">%s</font></b>', beltStr, contribStr, tostring(State.LastPolarRole)),
+        string.format('<font color="#9CA3AF">Event</font>   <font color="#FB923C">P:%d%%</font> <font color="#9CA3AF">•</font> <font color="%s">Relic:%d%%</font> <font color="#9CA3AF">• R:%d M:%d</font>%s', math.floor(st.pressure), relCol, math.floor(st.relicPct), st.activeRocks, st.activeMobs, timerStr),
+        string.format('<font color="#9CA3AF">Inv</font>     <font color="#E5E7EB">B:%d/99 • E:%d/99 • </font><font color="%s">Mag:%d</font>', items.dinoBones, items.dragonEggs, magCol, items.volcanicMagnet),
+        string.format('<font color="#9CA3AF">Check</font>   Belt:%s <font color="#9CA3AF">•</font> SG:%s <font color="#9CA3AF">•</font> Contrib:%s <font color="#9CA3AF">•</font> <b><font color="#38BDF8">%s</font></b>', beltStr, sgStr, contribStr, tostring(State.LastPolarRole)),
         '<font color="#9CA3AF">Squad</font>   <font color="#E5E7EB">' .. squadLine .. '</font>',
         '<font color="#9CA3AF">State</font>   <font color="#E5E7EB">' .. tostring(State.LastAction) .. '</font>',
     }, "\n")
@@ -1766,15 +1800,56 @@ local function stepAutomation()
             return
         end
 
-        -- Phase 1: Find island via Polar.SeaEvents AutoSail
+        -- Detect Volcanic Magnet consumption on island spawn
+        if hasIsl and State.LastMagnetCount and State.LastMagnetCount > items.volcanicMagnet then
+            notify("Volcanic Magnet", "Magnet consumed — Prehistoric Island spawned!", 4.5)
+        end
+        State.LastMagnetCount = items.volcanicMagnet
+
+        -- Phase 1: Volcanic Magnet prerequisite + Hunt island via Polar.SeaEvents AutoSail
         if not isl then
-            State.NoIslandSince = State.NoIslandSince or os.clock()
             local se = Polar.SeaEvents or getgenv().PolarSeaEvents
+            if items.volcanicMagnet == 0 then
+                if Config.MagnetMode == "Pause Without Magnet" then
+                    if se and se.Config and se.Config.AutoSail then se.Config.AutoSail = false end
+                    State.LastAction = string.format("PAUSED: 0 Magnet (BE:%d/15 SM:%d/10)", items.blazeEmber, items.scrapMetal)
+                    return
+                elseif Config.MagnetMode == "Auto Craft / Farm" then
+                    if se and se.Config and se.Config.AutoSail then se.Config.AutoSail = false end
+                    local dojo = Polar.DragonDojo or getgenv().PolarDragonDojo
+                    local snap = dojo and dojo.State and dojo.State.Snap or State.CraftSnapshot
+                    local hasYellow = (snap and snap.belts and snap.belts.Yellow ~= nil)
+                        or (State.DragonQuest and State.DragonQuest.Belts and State.DragonQuest.Belts.Yellow ~= nil)
+                    if not hasYellow then
+                        State.LastAction = "BLOCKED: Need Yellow Belt for Magnet"
+                        return
+                    end
+                    if items.blazeEmber >= 15 and items.scrapMetal >= 10 then
+                        State.LastAction = "FULLY: Crafting Volcanic Magnet..."
+                        Prehistoric.CraftRecipe("Volcanic Magnet", 1, false)
+                        return
+                    elseif items.scrapMetal < 10 and dojo and type(dojo.StepScrapMetalFarm) == "function" then
+                        State.LastAction = string.format("FULLY: Scrap Metal %d/10 (Magnet)", items.scrapMetal)
+                        dojo.StepScrapMetalFarm()
+                        return
+                    elseif items.blazeEmber < 15 and dojo and type(dojo.StepHunterForEmbers) == "function" then
+                        State.LastAction = string.format("FULLY: Blaze Ember %d/15 (Magnet)", items.blazeEmber)
+                        dojo.StepHunterForEmbers()
+                        return
+                    end
+                    State.LastAction = string.format("FULLY: Need Magnet (BE:%d/15 SM:%d/10)", items.blazeEmber, items.scrapMetal)
+                    return
+                end
+            end
+
+            State.NoIslandSince = State.NoIslandSince or os.clock()
             if se and se.Config and not se.Config.AutoSail then
                 se.Config.AutoSail = true
                 se.Config.TargetDanger = 6
             end
-            State.LastAction = "FULLY: Hunting Island (D6)"
+            State.LastAction = (items.volcanicMagnet > 0)
+                and "FULLY: Hunting Island (D6 + Magnet)"
+                or "FULLY: Hunting Island (D6, NO Magnet!)"
             if Config.AutoHopIfNoIsland and (os.clock() - State.NoIslandSince) >= (tonumber(Config.HopTimeoutSec) or 180) then
                 local hop = Polar.ServerHop or getgenv().PolarServerHop
                 if hop and type(hop.HopLowPop) == "function" then
@@ -2042,6 +2117,17 @@ local function BuildUI()
         end,
     })
 
+    Sec:AddDropdown({
+        Name = "Magnet Mode",
+        Options = { "Auto Craft / Farm", "Hunt Anyway (Low Rate)", "Pause Without Magnet" },
+        Default = Config.MagnetMode,
+        Callback = function(v) Config.MagnetMode = tostring(v) end,
+    })
+    Sec:AddToggle({
+        Name = "Skull Guitar for Cracks",
+        Default = Config.UseSkullGuitarCracks,
+        Callback = function(v) Config.UseSkullGuitarCracks = (v == true) end,
+    })
     Sec:AddDropdown({
         Name = "Ally Mode",
         Options = { "Auto", "Manual", "Solo" },

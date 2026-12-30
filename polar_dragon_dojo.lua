@@ -53,14 +53,35 @@ end
 local BELT_ORDER = { "White", "Yellow", "Orange", "Green", "Blue", "Purple", "Red", "Black" }
 local BELT_SHORT = { White = "W", Yellow = "Y", Orange = "O", Green = "G", Blue = "B", Purple = "P", Red = "R", Black = "BLK" }
 local BELT_DESC = {
-    White = "Kill 20-30 NPCs near level",
-    Yellow = "Kill 5 Sharks/Piranhas (Sea)",
-    Orange = "1 Player Trade [12h CD after]",
+    White = "20-30 NPCs +-100 lvl",
+    Yellow = "5 Sharks/Piranhas (Sea)",
+    Orange = "MANUAL: 1 Player Trade [12h CD]",
     Green = "Stay Danger 4-6 (5-10 min)",
-    Blue = "Swap dropped fruit w/ player",
-    Purple = "Kill 3 Elite Pirates [12h CD]",
+    Blue = "MANUAL: Fruit Swap w/ Player",
+    Purple = "3 Elite Pirates [12h CD]",
     Red = "Terrorshark / Rumbling Waters",
     Black = "Prehistoric + 3 Dino Bones",
+}
+
+local MANUAL_BELTS = {
+    Orange = "Orange Belt requires 1 real trade with another player.",
+    Blue = "Blue Belt requires picking up & returning a dropped fruit with another player.",
+}
+
+-- Verified Sea 3 Scrap Metal & level-matched mob spots (from sea3.lua)
+local SCRAP_SPOTS = {
+    { names = { "pirate millionaire", "pistol billionaire" }, cf = CFrame.new(-450.2, 107.6, 5950.7) }, -- Port Town
+    { names = { "forest pirate" }, cf = CFrame.new(-13234.1, 331.4, -7625.5) },                       -- Floating Turtle
+    { names = { "jungle pirate" }, cf = CFrame.new(-12680.4, 389.9, -9902.1) },                       -- Floating Turtle
+}
+
+local LEVEL_SPOTS = {
+    { minLvl = 2600, names = { "grand devotee", "high disciple", "ocean prophet", "sea chanter", "coral pirate", "reef bandit" }, cf = CFrame.new(9637.2, -1993.2, 9616.3) },
+    { minLvl = 2450, names = { "skull slayer", "serpent hunter", "isle champion", "sun-kissed warrior", "island boy", "isle outlaw" }, cf = CFrame.new(-16665.2, 104.5, 1579.6) },
+    { minLvl = 2200, names = { "head baker", "baking staff", "cake guard", "cookie crafter", "candy rebel", "sweet thief" }, cf = CFrame.new(-1928.3, 37.7, -12840.6) },
+    { minLvl = 1975, names = { "posessed mummy", "demonic soul", "living zombie", "reborn skeleton" }, cf = CFrame.new(-9517.0, 172.0, 6078.4) },
+    { minLvl = 1775, names = { "musketeer pirate", "jungle pirate", "mythological pirate", "forest pirate" }, cf = CFrame.new(-12680.4, 389.9, -9902.1) },
+    { minLvl = 1500, names = { "venomous assailant", "hydra enforcer", "dragon crew archer", "dragon crew warrior", "pirate millionaire" }, cf = CFrame.new(5214.3, 1003.5, 759.5) },
 }
 
 local NPC_POS = {
@@ -108,6 +129,7 @@ local State = {
     LastQuestCheckAt = 0,
     LastAttackAt = 0,
     LastAction = "Idle",
+    Blocker = nil,
     LastManualNotifyAt = 0,
     _savedYield = nil,
 }
@@ -638,11 +660,11 @@ end
 local function stepDestroyTreesHydra()
     local tf = Polar.TreeFarm or getgenv().PolarTreeFarm
     if tf and type(tf.Start) == "function" then
-        pcall(tf.Start, "BlazeEmber")
+        -- Verified real preset in polar_tree_farm.lua ("BlazeEmber" does NOT exist!)
+        pcall(tf.Start, "TreesAndCacti")
         State.LastAction = "Hunter: Destroying Trees"
         return true
     end
-    -- Fallback: fly around Hydra Dojo bamboo / trees and attack destructibles
     local _, hrp = getChar()
     if hrp and (hrp.Position - NPC_POS["Dragon Hunter"]).Magnitude > 600 then
         safeMoveTo(CFrame.new(NPC_POS["Dragon Hunter"] + Vector3.new(0, 18, 0)))
@@ -650,6 +672,37 @@ local function stepDestroyTreesHydra()
     end
     State.LastAction = "Hunter: Destroy 10 Trees (Hydra)"
     return false
+end
+
+local function stepScrapMetalFarm()
+    local spot = SCRAP_SPOTS[1]
+    State.LastAction = "Scrap Metal (Port Town)"
+    return stepHydraMobFarm(spot.names, spot.cf, "Scrap Metal")
+end
+
+local function stepWhiteBeltNearLevel()
+    local d = LocalPlayer:FindFirstChild("Data")
+    local lvl = d and d:FindFirstChild("Level") and tonumber(d.Level.Value) or 2500
+    local pick = LEVEL_SPOTS[#LEVEL_SPOTS]
+    for _, sp in ipairs(LEVEL_SPOTS) do
+        if lvl >= sp.minLvl then pick = sp; break end
+    end
+    State.LastAction = string.format("White Belt (Lv.%d)", lvl)
+    return stepHydraMobFarm(pick.names, pick.cf, "White Belt")
+end
+
+local function haltWithBlocker(msg)
+    State.Blocker = msg
+    State.LastAction = "BLOCKED: " .. msg
+    Config.AutoDojoBelts = false
+    Config.AutoUnlockDraco = false
+    Config.AutoFarmDragonstorm = false
+    getgenv()._PolarForgeWantDojo = (Config.AutoBlazeEmbers or Config.AutoDragonScale) == true
+    cancelMove()
+    if (os.clock() - State.LastManualNotifyAt) >= 8 then
+        State.LastManualNotifyAt = os.clock()
+        notify("Polar Blocked (Manual Step)", msg, 6)
+    end
 end
 
 local function stepDragonHunterLoop(snap)
@@ -677,10 +730,11 @@ end
 
 local function stepDojoBeltLoop(snap)
     if snap.talonMas < 500 then
-        State.LastAction = string.format("Belts: Need Dragon Talon 500 (%d/500)", snap.talonMas)
+        haltWithBlocker(string.format("Need Dragon Talon 500 Mastery (%d/500)", snap.talonMas))
         return false
     end
     if snap.nextBelt == nil then
+        State.Blocker = nil
         State.LastAction = "Belts: ALL 8 UNLOCKED!"
         Config.AutoDojoBelts = false
         notify("Dojo Belts", "All 8 Dojo Belts unlocked!", 5)
@@ -691,41 +745,34 @@ local function stepDojoBeltLoop(snap)
         Dojo.DojoTrainer(false, true)
     end
     if State.BeltTimeout then
-        State.LastAction = "Belts: 12h Cooldown active"
+        haltWithBlocker("12h Dojo cooldown active (max 3 belts/12h)")
         return false
     end
 
     local q = State.ActiveBeltQuest
     local belt = (q and q.BeltName) or snap.nextBelt
     if q and tonumber(q.Progress) and tonumber(q.Goal) and tonumber(q.Progress) >= tonumber(q.Goal) then
+        State.Blocker = nil
         State.LastAction = "Belts: Claiming " .. tostring(belt)
         Dojo.DojoTrainer(true, false)
         return true
     end
 
+    -- Explicit STOP on belts that require a second real player!
+    if MANUAL_BELTS[belt] then
+        haltWithBlocker(MANUAL_BELTS[belt])
+        return false
+    end
+    State.Blocker = nil
+
     if belt == "White" then
-        State.LastAction = "White Belt: Farm near-lvl NPCs"
-        return stepHydraMobFarm({ "dragon crew", "hydra enforcer", "venomous" }, HYDRA_SPOTS.DragonCrew, "White Belt")
+        return stepWhiteBeltNearLevel()
     elseif belt == "Yellow" then
         State.LastAction = "Yellow Belt: 5 Sharks/Piranhas"
         return setSeaEventsMode(true, 3, true, { HuntSharksPiranhas = true, HuntSeaBeast = false, HuntTerrorshark = false })
-    elseif belt == "Orange" then
-        State.LastAction = "Orange Belt: Manual Trade Needed!"
-        if (os.clock() - State.LastManualNotifyAt) >= 30 then
-            State.LastManualNotifyAt = os.clock()
-            notify("Orange Belt", "Requires 1 real trade with another player.", 5)
-        end
-        return false
     elseif belt == "Green" then
-        State.LastAction = "Green Belt: Stay Danger 4-6"
+        State.LastAction = "Green Belt: Stay Danger 4-6 (5-10m)"
         return setSeaEventsMode(true, 5, false)
-    elseif belt == "Blue" then
-        State.LastAction = "Blue Belt: Manual Fruit Swap!"
-        if (os.clock() - State.LastManualNotifyAt) >= 30 then
-            State.LastManualNotifyAt = os.clock()
-            notify("Blue Belt", "Pick up & return a dropped fruit w/ another player.", 5)
-        end
-        return false
     elseif belt == "Purple" then
         State.LastAction = "Purple Belt: Hunting 3 Elites"
         if not getgenv().PolarAutoElitePiratesEnabled then
@@ -740,7 +787,7 @@ local function stepDojoBeltLoop(snap)
         local pre = Polar.Prehistoric or getgenv().PolarPrehistoric
         if pre and pre.Config and not pre.Config.FullyPrehistoric then
             pre.Config.FullyPrehistoric = true
-            if type(pre.IsOwned) == "function" then getgenv()._PolarForgeWantPrehistoric = true end
+            getgenv()._PolarForgeWantPrehistoric = true
         end
         return true
     end
@@ -749,8 +796,13 @@ end
 
 local function stepDracoLoop(snap)
     local goal = Config.DracoGoal
+    if string.find(tostring(goal), "V4", 1, true) then
+        haltWithBlocker("Draco V4 NOT automated (needs Leviathan Heart + 5p; Leviathan WIP)")
+        return false
+    end
     if goal == "V1 (Draco Race)" then
         if snap.race == "Draco" then
+            State.Blocker = nil
             State.LastAction = "Draco V1: Already Draco!"
             Config.AutoUnlockDraco = false
             return false
@@ -784,7 +836,7 @@ local function stepDracoLoop(snap)
         return false
     elseif goal == "V2 (5 Fire Flowers)" then
         if snap.race ~= "Draco" then
-            State.LastAction = "Draco V2: Switch to Draco first"
+            haltWithBlocker("Draco V2 requires Draco race active first")
             return false
         end
         local fl, flPos = findNearbyFireFlower()
@@ -793,11 +845,11 @@ local function stepDracoLoop(snap)
             safeMoveTo(CFrame.new(flPos + Vector3.new(0, 2, 0)))
             return true
         end
-        State.LastAction = "Draco V2: Farming Hydra NPCs for Flowers"
-        return stepHydraMobFarm({ "dragon crew", "hydra enforcer", "venomous" }, HYDRA_SPOTS.DragonCrew, "Fire Flowers")
+        State.LastAction = "Draco V2: Farming NPCs (5-15m CD/flower)"
+        return stepWhiteBeltNearLevel()
     else -- V3 (Terrorshark + Horned Man)
         if snap.race ~= "Draco" then
-            State.LastAction = "Draco V3: Switch to Draco first"
+            haltWithBlocker("Draco V3 requires Draco race active first")
             return false
         end
         if not getgenv().PolarAutoHornedManEnabled and Polar.LastHornedManStatus and not Polar.LastHornedManStatus.Completed then
@@ -812,6 +864,7 @@ end
 
 local function stepDragonstormLoop(snap)
     if snap.hasDS then
+        State.Blocker = nil
         State.LastAction = "Dragonstorm: ALREADY OWNED!"
         Config.AutoFarmDragonstorm = false
         notify("Dragonstorm", "You already own Dragonstorm!", 5)
@@ -825,9 +878,9 @@ local function stepDragonstormLoop(snap)
         State.LastAction = string.format("Dragonstorm: Scales %d/5", snap.scales)
         return stepHydraMobFarm({ "dragon crew" }, HYDRA_SPOTS.DragonCrew, "Dragon Scale")
     end
-    local needEmbers = snap.hasDH and 30 or 45
-    if snap.embers < needEmbers then
-        State.LastAction = string.format("Dragonstorm: Embers %d/%d", snap.embers, needEmbers)
+    -- Dragonheart is NOT required to craft Dragonstorm (only for Draco V4!)
+    if snap.embers < 30 then
+        State.LastAction = string.format("Dragonstorm: Embers %d/30", snap.embers)
         return stepDragonHunterLoop(snap)
     end
     if snap.bones < 10 or snap.eggs < 2 then
@@ -931,7 +984,9 @@ function Dojo.FormatProgressCard()
         '<font color="#9CA3AF">Draco</font>   ' .. dracoStr,
         '<font color="#9CA3AF">DStorm</font>  ' .. dsStr,
         string.format('<font color="#9CA3AF">Mats</font>    <font color="#E5E7EB">B:%d E:%d BE:%d DS:%d T:%d SM:%d</font>', s.bones, s.eggs, s.embers, s.scales, s.tusk, s.scrap),
-        '<font color="#9CA3AF">State</font>   <font color="#E5E7EB">' .. tostring(State.LastAction) .. '</font>',
+        '<font color="#9CA3AF">V4</font>      <font color="#F87171">NOT AUTO (Leviathan WIP + 5p)</font>',
+        State.Blocker and ('<font color="#F87171">Block</font>   <font color="#FACC15">' .. tostring(State.Blocker) .. '</font>')
+            or ('<font color="#9CA3AF">State</font>   <font color="#E5E7EB">' .. tostring(State.LastAction) .. '</font>'),
     }, "\n")
 end
 
@@ -1087,7 +1142,7 @@ local function BuildUI()
     })
     Sec:AddDropdown({
         Name = "Draco Goal",
-        Options = { "V1 (Draco Race)", "V2 (5 Fire Flowers)", "V3 (Terrorshark)" },
+        Options = { "V1 (Draco Race)", "V2 (5 Fire Flowers)", "V3 (Terrorshark)", "V4: LOCKED (Leviathan)" },
         Default = Config.DracoGoal,
         Callback = function(v) Config.DracoGoal = tostring(v) end,
     })
@@ -1235,6 +1290,11 @@ getgenv()._PolarDragonDojoCleanup = function()
 end
 
 Dojo.IsOwned = isDojoOwned
+Dojo.StepScrapMetalFarm = stepScrapMetalFarm
+Dojo.StepHunterForEmbers = function()
+    return stepDragonHunterLoop(Dojo.FetchSnapshot(false))
+end
+Dojo.MANUAL_BELTS = MANUAL_BELTS
 Polar.DragonDojo = Dojo
 getgenv().PolarDragonDojo = Dojo
 

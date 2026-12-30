@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 25,
-    Current = "1.5.25",
-    Tag = "v1.5.25",
+    Patch = 26,
+    Current = "1.5.26",
+    Tag = "v1.5.26",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 175,
+    BuildNumber = 176,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.26",
+            date = "2026-12-30",
+            highlights = {
+                "Prehistoric conectado: Volcanic Magnet + Scrap Metal + Ember",
+                "Grietas con Skull Guitar (Destructible Physics) y timer 5m",
+                "Bloqueos reales: Orange/Blue (2 jugadores), 12h CD y Draco V4",
+            },
+        },
         {
             version = "1.5.25",
             date = "2026-12-30",
