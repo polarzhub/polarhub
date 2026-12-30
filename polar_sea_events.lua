@@ -7492,6 +7492,7 @@ function Islands.SubmitKitsuneShrine()
 end
 
 function Islands.StepAzureEmbers()
+    if Polar.Kitsune and Polar.Kitsune._Loaded then return false end
     if not Config.AutoAzureEmbers then return false end
     local _, hrp = Util.GetCharacter()
     if not hrp then return false end
@@ -12711,12 +12712,20 @@ local function BuildUI()
         Callback = function(v) Config.CannonRange = v end,
     })
 
-    -- ================= UNIQUE: ISLAS (SEA 3 ONLY) =================
+    -- ================= UNIQUE: SEA ISLANDS SUB-CATEGORY (SEA 3 ONLY) =================
     if curSeaUI ~= 1 and curSeaUI ~= 2 then
-    local SecIsles = Tab:AddSection("Islas")
+    local IslandsSubTab = (type(Tab.AddSubCategory) == "function")
+        and Tab:AddSubCategory({
+            Title = "SEA ISLANDS",
+            Desc = "Kitsune, Mirage & Prehistoric",
+        })
+        or Tab
+    Polar.TabSeaIslandsSub = IslandsSubTab
+    getgenv().PolarTabSeaIslandsSub = IslandsSubTab
+
+    local SecIsles = IslandsSubTab:AddSection("Mirage & Prehistoric")
     local isleOptMap = {
         ["ESP Blue Gear"] = "MirageGearESP",
-        ["Azure Embers"] = "AutoAzureEmbers",
         ["Def. Reliquia"] = "AutoPrehistoricDefend",
         ["Dragon Eggs"] = "AutoPrehistoricEggs",
         ["Cavar Tesoros"] = "AutoDigTreasure",
@@ -12727,7 +12736,7 @@ local function BuildUI()
     SecIsles:AddDropdown({
         Name = "Auto Islas",
         Multi = true,
-        Options = { "ESP Blue Gear", "Azure Embers", "Def. Reliquia", "Dragon Eggs", "Cavar Tesoros", "Chef Drops" },
+        Options = { "ESP Blue Gear", "Def. Reliquia", "Dragon Eggs", "Cavar Tesoros", "Chef Drops" },
         Default = isleOptDef,
         Callback = function(sel)
             for lbl, cfgK in pairs(isleOptMap) do Config[cfgK] = sel[lbl] == true end
@@ -12738,7 +12747,6 @@ local function BuildUI()
         Name = "Accion Isla",
         Options = {
             "Mirage Pico", "Mirage Gear", "Mirar Luna",
-            "Ir Kitsune", "Activar Shrine", "Ofrendar Embers",
             "Ir Prehistoric",
         },
         Default = isleAction,
@@ -12754,13 +12762,6 @@ local function BuildUI()
                 if g then Util.SafeMoveTo(CFrame.new(g.Position + Vector3.new(0, 3, 0))) else Util.Notify("Mirage", "Blue Gear no encontrado.", 3) end
             elseif isleAction == "Mirar Luna" then
                 Islands.LookAtMoon()
-            elseif isleAction == "Ir Kitsune" then
-                local p = Util.GetIslandPosition("KitsuneIsland", "Kitsune")
-                if p then Util.SafeMoveTo(CFrame.new(p + Vector3.new(0, 25, 0))) else Util.Notify("Kitsune", "No activa.", 3) end
-            elseif isleAction == "Activar Shrine" then
-                Islands.WakeKitsuneShrine()
-            elseif isleAction == "Ofrendar Embers" then
-                Islands.SubmitKitsuneShrine()
             elseif isleAction == "Ir Prehistoric" then
                 local p = Util.GetIslandPosition("PrehistoricIsland", "Prehistoric")
                 if p then Util.SafeMoveTo(CFrame.new(p + Vector3.new(0, 45, 0))) else Util.Notify("Prehistoric", "No activa.", 3) end
@@ -13003,6 +13004,38 @@ if loadedLevi then
 end
 
 pcall(BuildUI)
+
+-- Dedicated Kitsune Island & Blue Moon module (Sea 3 only; mounts inside SEA ISLANDS -> KITSUNE ISLAND)
+if ((Polar.GetSea and Polar.GetSea()) or 3) == 3 then
+    pcall(function()
+        local loadedKit = nil
+        if type(getgenv().PolarLoadScript) == "function" then
+            local ok, res = getgenv().PolarLoadScript("polar_kitsune.lua")
+            if ok and type(res) == "table" then loadedKit = res end
+        end
+        if not loadedKit and type(readfile) == "function" then
+            for _, p in ipairs({ "polar_kitsune.lua", "polarhub_repo/polar_kitsune.lua" }) do
+                local okR, src = pcall(readfile, p)
+                if okR and type(src) == "string" and #src > 100 then
+                    local fn = loadstring(src, "@polar_kitsune.lua")
+                    if fn then
+                        local okE, res = pcall(fn)
+                        if okE and type(res) == "table" then loadedKit = res; break end
+                    end
+                end
+            end
+        end
+        if not loadedKit then
+            local base = getgenv().PolarBaseURL or "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/"
+            local buster = getgenv().PolarCacheBuster or ("?t=" .. tostring(os.time()))
+            local fn = loadstring(game:HttpGet(base .. "polar_kitsune.lua" .. buster), "@polar_kitsune.lua")
+            if fn then loadedKit = fn() end
+        end
+        if loadedKit then
+            SeaEvents.Kitsune = loadedKit
+        end
+    end)
+end
 task.defer(function()
     if Util.IsAlive() then
         pcall(Boat.EnsureSeatWatcher)

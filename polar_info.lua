@@ -364,6 +364,10 @@ function Info.CollectModulesStatus()
         { name = "Events", ok = ((env.PolarEvents or Polar.Events) ~= nil) },
         { name = "Tree Farm", ok = ((env.PolarTreeFarm or Polar.TreeFarm) ~= nil) },
     }
+    if (Polar.GetSea and Polar.GetSea()) == 3 then
+        local kit = Polar.Kitsune or env.PolarKitsune
+        table.insert(entries, { name = "Kitsune Island", ok = (kit ~= nil and kit._Loaded == true) })
+    end
 
     local loaded = 0
     local rows = {}
@@ -791,7 +795,7 @@ local function BuildUI()
     local defaultsForSea = (curSeaForTasks == 2)
         and { "sea_events", "sea2_factory", "events_xmas", "boss_hunter", "sea2_bartilo", "sea2_alchemist", "tree_farm", "level_farm" }
         or ((curSeaForTasks == 3)
-            and { "sea_events", "s3_tyrant", "s3_dough_cake", "events_xmas", "s3_elite", "boss_hunter", "s3_horned_man", "s3_citizen", "s3_bones", "tree_farm", "level_farm" }
+            and { "sea_events", "s3_tyrant", "kitsune_island", "s3_dough_cake", "events_xmas", "s3_elite", "boss_hunter", "s3_horned_man", "s3_citizen", "s3_bones", "tree_farm", "level_farm" }
             or { "events_xmas", "boss_hunter", "tree_farm", "level_farm" })
     for _, did in ipairs(defaultsForSea) do
         local exists = false

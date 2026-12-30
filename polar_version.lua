@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 18,
-    Current = "1.5.18",
-    Tag = "v1.5.18",
+    Patch = 19,
+    Current = "1.5.19",
+    Tag = "v1.5.19",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 168,
+    BuildNumber = 169,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.19",
+            date = "2026-12-30",
+            highlights = {
+                "Nuevo polar_kitsune.lua en SEA ISLANDS -> KITSUNE ISLAND",
+                "Radar BlueMoonTimerTick, ESP Shrine/Embers y Auto Hunt",
+                "Auto Wake, Azure Embers, Pray seguro y Forge P76",
+            },
+        },
         {
             version = "1.5.18",
             date = "2026-12-30",
