@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 24,
-    Current = "1.5.24",
-    Tag = "v1.5.24",
+    Patch = 25,
+    Current = "1.5.25",
+    Tag = "v1.5.25",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 174,
+    BuildNumber = 175,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.25",
+            date = "2026-12-30",
+            highlights = {
+                "PREHISTORIC ISLAND dividido en Prehistoric Event y Dojo & Draco",
+                "Nuevo polar_dragon_dojo.lua: 8 cinturones, Blaze Embers y NPCs",
+                "Autopilot Unlock Draco (V1/V2/V3) y Unlock Dragonstorm",
+            },
+        },
         {
             version = "1.5.24",
             date = "2026-12-30",

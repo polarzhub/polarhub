@@ -259,6 +259,14 @@ function Info.CollectActiveFeatures()
                 add("Sea Events", "Prehistoric (" .. tostring(preMod.State and preMod.State.LastPolarRole or "ON") .. ")")
             end
         end
+        local dojoMod = Polar.DragonDojo or env.PolarDragonDojo
+        if dojoMod and dojoMod.Config then
+            if dojoMod.Config.AutoFarmDragonstorm then add("Sea Events", "Unlock Dragonstorm")
+            elseif dojoMod.Config.AutoUnlockDraco then add("Sea Events", "Unlock Draco")
+            elseif dojoMod.Config.AutoDojoBelts then add("Sea Events", "Auto Dojo Belts")
+            elseif dojoMod.Config.AutoBlazeEmbers then add("Sea Events", "Auto Blaze Embers")
+            elseif dojoMod.Config.AutoDragonScale then add("Sea Events", "Auto Dragon Scale") end
+        end
         if c.AutoDigTreasure then add("Sea Events", "Auto Tesoros") end
         if c.AutoChefDrops then add("Sea Events", "Auto Chef Drops") end
         if c.BoatTargetMode == "Seleccionado" and c.SelectedBoatRefKey then
@@ -377,6 +385,8 @@ function Info.CollectModulesStatus()
         table.insert(entries, { name = "Kitsune Island", ok = (kit ~= nil and kit._Loaded == true) })
         local pre = Polar.Prehistoric or env.PolarPrehistoric
         table.insert(entries, { name = "Prehistoric Island", ok = (pre ~= nil and pre._Loaded == true) })
+        local dojo = Polar.DragonDojo or env.PolarDragonDojo
+        table.insert(entries, { name = "Dojo & Draco", ok = (dojo ~= nil and dojo._Loaded == true) })
     end
 
     local loaded = 0
@@ -805,7 +815,7 @@ local function BuildUI()
     local defaultsForSea = (curSeaForTasks == 2)
         and { "sea_events", "sea2_factory", "events_xmas", "boss_hunter", "sea2_bartilo", "sea2_alchemist", "tree_farm", "level_farm" }
         or ((curSeaForTasks == 3)
-            and { "sea_events", "prehistoric_island", "s3_tyrant", "kitsune_island", "s3_dough_cake", "events_xmas", "s3_elite", "boss_hunter", "s3_horned_man", "s3_citizen", "s3_bones", "tree_farm", "level_farm" }
+            and { "sea_events", "prehistoric_island", "s3_tyrant", "kitsune_island", "s3_dough_cake", "dragon_dojo", "events_xmas", "s3_elite", "boss_hunter", "s3_horned_man", "s3_citizen", "s3_bones", "tree_farm", "level_farm" }
             or { "events_xmas", "boss_hunter", "tree_farm", "level_farm" })
     for _, did in ipairs(defaultsForSea) do
         local exists = false

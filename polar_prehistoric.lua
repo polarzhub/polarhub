@@ -1970,10 +1970,19 @@ end
 
 local function BuildUI()
     if not isSea3() then return end
-    local parentTab = Polar.TabSeaIslandsSub or getgenv().PolarTabSeaIslandsSub or Polar.TabSeaEvents or getgenv().PolarTabSeaEvents
-    if not parentTab then return end
+    local islandsTab = Polar.TabSeaIslandsSub or getgenv().PolarTabSeaIslandsSub or Polar.TabSeaEvents or getgenv().PolarTabSeaEvents
+    if not islandsTab then return end
 
-    local Sec = parentTab:AddSection("Prehistoric Island")
+    local preSubTab = (type(islandsTab.AddSubCategory) == "function")
+        and islandsTab:AddSubCategory({
+            Title = "PREHISTORIC ISLAND",
+            Desc = "Volcano Event, Dojo & Draco",
+        })
+        or islandsTab
+    Polar.TabPrehistoricSub = preSubTab
+    getgenv().PolarTabPrehistoricSub = preSubTab
+
+    local Sec = preSubTab:AddSection("Prehistoric Event")
     _ui.ParaStatus = Sec:AddParagraph({
         Title = "Prehistoric Radar",
         Text = Prehistoric.FormatStatusCard(),
@@ -2161,88 +2170,6 @@ local function BuildUI()
             else
                 Prehistoric.StopAll()
                 notify("Prehistoric Island", "Stopped.", 2.5)
-            end
-        end,
-    })
-
-    -- NPCs & Craft controls (Fossil Expert, Dragon Hunter, Dojo Trainer, Dragon Wizard)
-    _ui.ParaCraft = Sec:AddParagraph({
-        Title = "NPCs & Craft",
-        Text = Prehistoric.FormatCraftCard(),
-    })
-    local recipeLabels = {}
-    local labelToKey = {}
-    for _, m in ipairs(RECIPE_META) do
-        table.insert(recipeLabels, m.label)
-        labelToKey[m.label] = m.key
-    end
-    local selectedRecipeLbl = recipeLabels[1]
-    Sec:AddDropdown({
-        Name = "Craft Recipe",
-        Options = recipeLabels,
-        Default = selectedRecipeLbl,
-        Callback = function(v) selectedRecipeLbl = tostring(v) end,
-    })
-    Sec:AddButton({
-        Name = "Craft Selected",
-        Callback = function()
-            local rk = labelToKey[selectedRecipeLbl]
-            if rk then
-                Prehistoric.CraftRecipe(rk, 1, false)
-            end
-        end,
-    })
-    Sec:AddToggle({
-        Name = "Auto Blaze Embers (Dojo)",
-        Default = Config.AutoBlazeEmbers,
-        Callback = function(v) Config.AutoBlazeEmbers = (v == true) end,
-    })
-    local selectedNpcAction = "Refresh Craft Data"
-    Sec:AddDropdown({
-        Name = "NPC Action",
-        Options = {
-            "Refresh Craft Data",
-            "TP Fossil Expert",
-            "TP Dragon Hunter",
-            "TP Dojo Trainer",
-            "Dojo: Check / Request Belt",
-            "Dojo: Claim Belt",
-            "Hunter: Check Quest",
-            "Hunter: Request Quest",
-            "Hunter: Skin Gacha",
-            "Wizard: Speak / Status",
-            "Wizard: Learn Tether",
-        },
-        Default = selectedNpcAction,
-        Callback = function(v) selectedNpcAction = tostring(v) end,
-    })
-    Sec:AddButton({
-        Name = "Run NPC Action",
-        Callback = function()
-            if selectedNpcAction == "Refresh Craft Data" then
-                Prehistoric.FetchCraftAndQuestData(true)
-                if _ui.ParaCraft then setPara(_ui.ParaCraft, Prehistoric.FormatCraftCard()) end
-                notify("Prehistoric Craft", "Craft & Dojo data refreshed.", 2.5)
-            elseif selectedNpcAction == "TP Fossil Expert" then
-                Prehistoric.TeleportToNPC("Fossil Expert")
-            elseif selectedNpcAction == "TP Dragon Hunter" then
-                Prehistoric.TeleportToNPC("Dragon Hunter")
-            elseif selectedNpcAction == "TP Dojo Trainer" then
-                Prehistoric.TeleportToNPC("Dojo Trainer")
-            elseif selectedNpcAction == "Dojo: Check / Request Belt" then
-                Prehistoric.DojoTrainerAction(false)
-            elseif selectedNpcAction == "Dojo: Claim Belt" then
-                Prehistoric.DojoTrainerAction(true)
-            elseif selectedNpcAction == "Hunter: Check Quest" then
-                Prehistoric.DragonHunterAction("Check")
-            elseif selectedNpcAction == "Hunter: Request Quest" then
-                Prehistoric.DragonHunterAction("RequestQuest")
-            elseif selectedNpcAction == "Hunter: Skin Gacha" then
-                Prehistoric.DragonHunterAction("PurchaseRecipe")
-            elseif selectedNpcAction == "Wizard: Speak / Status" then
-                Prehistoric.DragonWizardAction("Speak")
-            elseif selectedNpcAction == "Wizard: Learn Tether" then
-                Prehistoric.DragonWizardAction("LearnTether")
             end
         end,
     })

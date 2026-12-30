@@ -1,0 +1,1241 @@
+--[[
+    ==============================================================================
+    POLAR HUB | DOJO, DRACO, DRAGONSTORM & NPCS ENGINE (polar_dragon_dojo.lua)
+    Verified against Blox Fruits Update 31 via decompiles of:
+      - DialoguesList.NPCs.{DojoTrainer,DragonHunter,DragonWizard,
+                            TalonTeacher,DragonTamer,DracoV4Upgrader}
+      - Controllers.{DojoTrainerClient,UI.CraftWindow.Requests}
+      - Modules.{Data.CraftingRecipes,CraftUtil}
+      - Live RF/GetCraftPlayerData & RF/Craft on PID 4808
+      - Blox Fruits Wiki (8 Dojo Belts, Draco V1-V4, Dragonstorm, Blaze Embers)
+
+    Lives inside:
+      Pages -> SEA EVENTS -> SEA ISLANDS -> PREHISTORIC ISLAND -> DOJO & DRACO
+    Exposed globally via: Polar.DragonDojo / getgenv().PolarDragonDojo
+    ==============================================================================
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local VirtualUser = game:GetService("VirtualUser")
+
+local LocalPlayer = Players.LocalPlayer
+while not LocalPlayer do
+    task.wait(0.1)
+    LocalPlayer = Players.LocalPlayer
+end
+
+local Polar = getgenv().Polar or {}
+getgenv().Polar = Polar
+
+local mySession = (tonumber(getgenv()._PolarDragonDojoSessionId) or 0) + 1
+getgenv()._PolarDragonDojoSessionId = mySession
+
+if type(getgenv()._PolarDragonDojoCleanup) == "function" then
+    pcall(getgenv()._PolarDragonDojoCleanup)
+end
+
+local function isAlive()
+    return getgenv()._PolarDragonDojoSessionId == mySession
+end
+
+local function isSea3()
+    if Polar and type(Polar.GetSea) == "function" then
+        return Polar.GetSea() == 3
+    end
+    local pid = game.PlaceId
+    return pid == 7449423635 or pid == 107567784013444 or pid == 100117331123089 or pid == 100117331123088
+end
+
+-- ==============================================================================
+-- VERIFIED CONSTANTS (Coords, Belts, Recipes, Dragon Crew / Venom Crew Spots)
+-- ==============================================================================
+local BELT_ORDER = { "White", "Yellow", "Orange", "Green", "Blue", "Purple", "Red", "Black" }
+local BELT_SHORT = { White = "W", Yellow = "Y", Orange = "O", Green = "G", Blue = "B", Purple = "P", Red = "R", Black = "BLK" }
+local BELT_DESC = {
+    White = "Kill 20-30 NPCs near level",
+    Yellow = "Kill 5 Sharks/Piranhas (Sea)",
+    Orange = "1 Player Trade [12h CD after]",
+    Green = "Stay Danger 4-6 (5-10 min)",
+    Blue = "Swap dropped fruit w/ player",
+    Purple = "Kill 3 Elite Pirates [12h CD]",
+    Red = "Terrorshark / Rumbling Waters",
+    Black = "Prehistoric + 3 Dino Bones",
+}
+
+local NPC_POS = {
+    ["Dojo Trainer"] = Vector3.new(5868, 1204, 870),
+    ["Dragon Hunter"] = Vector3.new(5862, 1205, 807),
+    ["Dragon Wizard"] = Vector3.new(5865, 1205, 845), -- Hydra Dojo hall fallback
+    ["Uzoth"] = Vector3.new(5661, 1211, 861),         -- Hydra tower fallback
+    ["Draco Statue"] = Vector3.new(-8, -7542, 16),
+}
+
+local HYDRA_SPOTS = {
+    DragonCrew = CFrame.new(6735.1, 126.9, -711.1), -- Dragon Crew Warrior & Archer (Dragon Scale)
+    VenomCrew = CFrame.new(5214.3, 1003.5, 759.5),  -- Hydra Enforcer & Venomous Assailant (Blaze Ember)
+}
+
+local RECIPE_META = {
+    { key = "DinoHood", label = "Dino Hood (Fossil Expert)", short = "Dino Hood", npc = "Fossil Expert" },
+    { key = "TRexSkull", label = "T-Rex Skull (Fossil Expert)", short = "T-Rex Skull", npc = "Fossil Expert" },
+    { key = "Volcanic Magnet", label = "Volcanic Magnet (Hunter)", short = "Volc Magnet", npc = "Dragon Hunter", reqBelt = "Yellow" },
+    { key = "Dragonheart", label = "Dragonheart (Hunter)", short = "Dragonheart", npc = "Dragon Hunter", reqBelt = "Red" },
+    { key = "Dragonstorm", label = "Dragonstorm (Hunter)", short = "Dragonstorm", npc = "Dragon Hunter", reqBelt = "Red" },
+}
+
+local Config = {
+    AutoDojoBelts = false,
+    AutoBlazeEmbers = false,
+    AutoDragonScale = false,
+    AutoUnlockDraco = false,
+    DracoGoal = "V1 (Draco Race)", -- "V1 (Draco Race)" | "V2 (5 Fire Flowers)" | "V3 (Terrorshark)"
+    AutoTransformDraco = false,     -- Explicit opt-in before switching player's race!
+    AutoFarmDragonstorm = false,
+    AutoCraftWhenReady = false,     -- Explicit opt-in before spending materials!
+    HoverHeight = 20,
+}
+
+local State = {
+    Snap = nil,
+    LastFetchAt = 0,
+    ActiveBeltQuest = nil,   -- { BeltName, QuestName, Progress, Goal, Description }
+    BeltTimeout = false,
+    BeltCompleted = false,
+    HunterQuestType = nil,   -- "trees" | "venom" | "enforcer" | "unknown"
+    HunterQuestText = "None",
+    WizardStatus = nil,
+    LastQuestCheckAt = 0,
+    LastAttackAt = 0,
+    LastAction = "Idle",
+    LastManualNotifyAt = 0,
+    _savedYield = nil,
+}
+
+local _conns = {}
+local _ui = {}
+
+local Dojo = {
+    _Loaded = true,
+    Config = Config,
+    State = State,
+}
+
+-- ==============================================================================
+-- HELPERS
+-- ==============================================================================
+local function notify(title, msg, dur)
+    if Polar and type(Polar.Notify) == "function" then
+        pcall(Polar.Notify, title, msg, dur or 3.5)
+    elseif getgenv().PolarUI and type(getgenv().PolarUI.Notify) == "function" then
+        pcall(function()
+            getgenv().PolarUI:Notify({ Title = title, Content = msg, Duration = dur or 3.5 })
+        end)
+    end
+end
+
+local function logError(src, err)
+    local forge = Polar.Forge or getgenv().PolarForge
+    if forge and type(forge.ReportError) == "function" then
+        pcall(forge.ReportError, forge, src, err, { category = "DragonDojo", severity = "ERROR" })
+    elseif Polar.Diagnostics and type(Polar.Diagnostics.LogError) == "function" then
+        pcall(Polar.Diagnostics.LogError, Polar.Diagnostics, src, err, "DragonDojo", "ERROR")
+    end
+end
+
+local function setPara(p, txt)
+    if not p then return end
+    if p.SetDesc then pcall(p.SetDesc, p, txt)
+    elseif p.Set then pcall(p.Set, p, txt) end
+end
+
+local function getRemote(name)
+    local mods = ReplicatedStorage:FindFirstChild("Modules")
+    local net = mods and mods:FindFirstChild("Net")
+    return net and net:FindFirstChild(name) or nil
+end
+
+local function getCommF()
+    local rem = ReplicatedStorage:FindFirstChild("Remotes")
+    return rem and rem:FindFirstChild("CommF_") or nil
+end
+
+local function getChar()
+    local c = LocalPlayer.Character
+    if not c then return nil, nil, nil end
+    return c, c:FindFirstChild("HumanoidRootPart"), c:FindFirstChildOfClass("Humanoid")
+end
+
+local function safeMoveTo(cf)
+    if typeof(cf) ~= "CFrame" then return false end
+    local tp = Polar.Teleport or getgenv().PolarTeleport
+    if tp and type(tp.MoveTo) == "function" then
+        local ok = pcall(tp.MoveTo, cf, { Speed = 340, NoClip = true })
+        if ok then return true end
+    end
+    local _, hrp = getChar()
+    if hrp then hrp.CFrame = cf; return true end
+    return false
+end
+
+local function cancelMove()
+    local tp = Polar.Teleport or getgenv().PolarTeleport
+    if tp and type(tp.Cancel) == "function" then pcall(tp.Cancel) end
+    local tr = Polar.Travel or getgenv().PolarTravel
+    if tr and type(tr.Cancel) == "function" then pcall(tr.Cancel) end
+end
+
+local function getLiveNPCPos(npcName)
+    local wn = workspace:FindFirstChild("NPCs")
+    local live = wn and wn:FindFirstChild(npcName)
+    if live then
+        local ok, piv = pcall(live.GetPivot, live)
+        if ok and typeof(piv) == "CFrame" then return piv.Position end
+    end
+    if npcName == "Fossil Expert" then
+        local pre = Polar.Prehistoric or getgenv().PolarPrehistoric
+        if pre and type(pre.FindFossilExpert) == "function" then
+            local fe = pre.FindFossilExpert()
+            if fe then
+                local ok, piv = pcall(fe.GetPivot, fe)
+                if ok and typeof(piv) == "CFrame" and piv.Position.Y > -2000 then
+                    return piv.Position
+                end
+            end
+        end
+        return nil
+    end
+    return NPC_POS[npcName]
+end
+
+local function ensureNearNPC(npcName, maxDist)
+    local pos = getLiveNPCPos(npcName)
+    if not pos then return false end
+    local _, hrp = getChar()
+    if not hrp then return false end
+    if (hrp.Position - pos).Magnitude > (maxDist or 24) then
+        safeMoveTo(CFrame.new(pos + Vector3.new(0, 3, 4)))
+        local t0 = os.clock()
+        while isAlive() and (os.clock() - t0) < 3.0 do
+            local _, hNow = getChar()
+            if hNow and (hNow.Position - pos).Magnitude <= (maxDist or 24) then break end
+            task.wait(0.1)
+        end
+    end
+    return true
+end
+
+local function ensureBuso()
+    local inv = Polar.Inventory or getgenv().PolarInventory
+    if inv and type(inv.EnsureBuso) == "function" then
+        pcall(inv.EnsureBuso)
+    elseif Polar.Combat and type(Polar.Combat.EnsureBuso) == "function" then
+        pcall(Polar.Combat.EnsureBuso)
+    end
+end
+
+local function attackMob(mob, hrpTarget)
+    local now = os.clock()
+    if (now - State.LastAttackAt) < 0.14 then return end
+    State.LastAttackAt = now
+    ensureBuso()
+    local tool = nil
+    if Polar and type(Polar.EquipTool) == "function" then
+        local ok, t = pcall(Polar.EquipTool, "Melee", { fallbacks = { "Sword", "Blox Fruit" }, returnCurrentIfMissing = true, waitSec = 0 })
+        if ok then tool = t end
+    end
+    local cb = Polar.Combat or getgenv().PolarCombat
+    if cb and type(cb.AttackTarget) == "function" then
+        if pcall(cb.AttackTarget, mob) then return end
+    end
+    if tool then pcall(function() tool:Activate() end) end
+    pcall(function()
+        VirtualUser:CaptureController()
+        VirtualUser:Button1Down(Vector2.new(0, 0), workspace.CurrentCamera and workspace.CurrentCamera.CFrame or CFrame.new())
+        task.defer(function()
+            pcall(function()
+                VirtualUser:Button1Up(Vector2.new(0, 0), workspace.CurrentCamera and workspace.CurrentCamera.CFrame or CFrame.new())
+            end)
+        end)
+    end)
+    if hrpTarget then
+        local _, hrp = getChar()
+        if hrp then
+            pcall(function()
+                hrp.CFrame = CFrame.lookAt(hrp.Position, Vector3.new(hrpTarget.Position.X, hrp.Position.Y, hrpTarget.Position.Z))
+            end)
+        end
+    end
+end
+
+local function findNearestEnemy(nameSubstrings, fallbackCF, maxDist)
+    local enemies = workspace:FindFirstChild("Enemies")
+    local _, hrp = getChar()
+    if not hrp then return nil, nil end
+    local bestMob, bestHrp, bestD = nil, nil, maxDist or 1800
+    if enemies then
+        for _, m in ipairs(enemies:GetChildren()) do
+            if m:IsA("Model") then
+                local nl = string.lower(m.Name)
+                local match = (nameSubstrings == nil)
+                if not match then
+                    for _, sub in ipairs(nameSubstrings) do
+                        if string.find(nl, sub, 1, true) then match = true; break end
+                    end
+                end
+                if match then
+                    local h = m:FindFirstChildOfClass("Humanoid")
+                    local r = m:FindFirstChild("HumanoidRootPart")
+                    if h and r and h.Health > 0 then
+                        local d = (r.Position - hrp.Position).Magnitude
+                        if d < bestD then
+                            bestD, bestMob, bestHrp = d, m, r
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if bestMob then return bestMob, bestHrp end
+    if fallbackCF and (hrp.Position - fallbackCF.Position).Magnitude > 120 then
+        safeMoveTo(fallbackCF + Vector3.new(0, 20, 0))
+    end
+    return nil, nil
+end
+
+local function findNearbyFireFlower()
+    local _, hrp = getChar()
+    if not hrp then return nil, nil end
+    local best, bestPos, bestD = nil, nil, 2500
+    for _, ch in ipairs(workspace:GetChildren()) do
+        if string.find(string.lower(ch.Name), "fireflower", 1, true) or string.find(string.lower(ch.Name), "fire flower", 1, true) then
+            local p = ch:IsA("BasePart") and ch.Position or (ch:IsA("Model") and ch:GetPivot().Position) or nil
+            if p then
+                local d = (p - hrp.Position).Magnitude
+                if d < bestD then best, bestPos, bestD = ch, p, d end
+            end
+        end
+    end
+    return best, bestPos
+end
+
+-- ==============================================================================
+-- LIVE SNAPSHOT: BELTS, RECIPES, INVENTORY, RACE, MASTERY
+-- ==============================================================================
+function Dojo.FetchSnapshot(force)
+    local now = os.clock()
+    if not force and State.Snap and (now - (State.LastFetchAt or 0)) < 20 then
+        return State.Snap
+    end
+    State.LastFetchAt = now
+    local inv = Polar.Inventory or getgenv().PolarInventory
+    local function gc(nm)
+        if inv and type(inv.GetCount) == "function" then
+            local ok, v = pcall(inv.GetCount, nm)
+            if ok and tonumber(v) then return math.max(0, math.floor(tonumber(v))) end
+        end
+        return 0
+    end
+    local dataFolder = LocalPlayer:FindFirstChild("Data")
+    local race = dataFolder and dataFolder:FindFirstChild("Race") and tostring(dataFolder.Race.Value) or "?"
+    local beli = dataFolder and dataFolder:FindFirstChild("Beli") and tonumber(dataFolder.Beli.Value) or 0
+    local frags = dataFolder and dataFolder:FindFirstChild("Fragments") and tonumber(dataFolder.Fragments.Value) or 0
+    local talonMas = (inv and inv.GetMastery) and select(2, pcall(inv.GetMastery, "Dragon Talon")) or 0
+    talonMas = tonumber(talonMas) or 0
+
+    local snap = {
+        belts = {},
+        progress = {},
+        foundPrehistoric = false,
+        upZ = false,
+        upX = false,
+        upC = false,
+        race = race,
+        beli = beli,
+        frags = frags,
+        talonMas = talonMas,
+        bones = gc("Dinosaur Bones"),
+        eggs = gc("Dragon Egg"),
+        scales = gc("Dragon Scale"),
+        embers = gc("Blaze Ember"),
+        tusk = gc("Mini Tusk"),
+        scrap = gc("Scrap Metal"),
+        magnet = gc("Volcanic Magnet"),
+        hasDH = (inv and inv.HasItem) and select(2, pcall(inv.HasItem, "Dragonheart", 1)) == true or false,
+        hasDS = (inv and inv.HasItem) and select(2, pcall(inv.HasItem, "Dragonstorm", 1)) == true or false,
+        hasHood = (inv and inv.HasItem) and select(2, pcall(inv.HasItem, "Dino Hood", 1)) == true or false,
+        hasSkull = (inv and inv.HasItem) and select(2, pcall(inv.HasItem, "T-Rex Skull", 1)) == true or false,
+        recipes = {},
+        nextBelt = nil,
+    }
+
+    local rfData = getRemote("RF/GetCraftPlayerData")
+    if rfData then
+        local ok, d = pcall(function() return rfData:InvokeServer() end)
+        if ok and type(d) == "table" and type(d.DragonQuest) == "table" then
+            local dq = d.DragonQuest
+            snap.belts = type(dq.Belts) == "table" and dq.Belts or {}
+            snap.progress = type(dq.Progress) == "table" and dq.Progress or {}
+            snap.foundPrehistoric = dq.FoundPrehistoric == true
+            snap.upZ = dq.UpgradedDragonTalonZ == true
+            snap.upX = dq.UpgradedDragonTalonX == true
+            snap.upC = dq.UpgradedDragonTalonC == true
+            if type(d.EtcItems) == "table" then
+                snap.bones = tonumber(d.EtcItems["Dinosaur Bones"]) or snap.bones
+                snap.eggs = tonumber(d.EtcItems["Dragon Egg"]) or snap.eggs
+                snap.scales = tonumber(d.EtcItems["Dragon Scale"]) or snap.scales
+                snap.embers = tonumber(d.EtcItems["Blaze Ember"]) or snap.embers
+                snap.tusk = tonumber(d.EtcItems["Mini Tusk"]) or snap.tusk
+                snap.scrap = tonumber(d.EtcItems["Scrap Metal"]) or snap.scrap
+            end
+        end
+    end
+
+    for _, bn in ipairs(BELT_ORDER) do
+        if not snap.belts[bn] then
+            snap.nextBelt = bn
+            break
+        end
+    end
+
+    local rfCraft = getRemote("RF/Craft")
+    if rfCraft then
+        for _, meta in ipairs(RECIPE_META) do
+            local okP, poss = pcall(function() return rfCraft:InvokeServer("PossibleHardcode", meta.key) end)
+            local okC, chk = pcall(function() return rfCraft:InvokeServer("Check", meta.key) end)
+            snap.recipes[meta.key] = {
+                unlocked = okP and poss == true,
+                could = (okC and type(chk) == "table" and chk.Result and chk.Result.Could == true) or false,
+                required = (okC and type(chk) == "table" and type(chk.Required) == "table") and chk.Required or {},
+                short = meta.short,
+                reqBelt = meta.reqBelt,
+            }
+        end
+    end
+
+    State.Snap = snap
+    return snap
+end
+
+-- ==============================================================================
+-- NPC ACTIONS (Dojo Trainer, Hunter, Wizard, Uzoth, Fossil, Tamer, DracoV4)
+-- ==============================================================================
+function Dojo.DojoTrainer(claim, silent)
+    local rf = getRemote("RF/InteractDragonQuest")
+    if not rf then return false, "missing_remote" end
+    ensureNearNPC("Dojo Trainer", 24)
+    local cmd = claim and "ClaimQuest" or "RequestQuest"
+    local ok, res = pcall(function()
+        return rf:InvokeServer({ NPC = "Dojo Trainer", Command = cmd })
+    end)
+    if not ok then
+        logError("Dojo.Trainer", res)
+        return false, tostring(res)
+    end
+    State.LastQuestCheckAt = os.clock()
+    if claim then
+        if res then
+            State.ActiveBeltQuest = nil
+            task.defer(function() pcall(Dojo.FetchSnapshot, true) end)
+            if not silent then notify("Dojo Trainer", "Belt claimed!", 4) end
+            return true, "claimed"
+        end
+        if not silent then notify("Dojo Trainer", "Quest not ready to claim.", 3) end
+        return false, "not_ready"
+    end
+    if type(res) == "table" then
+        State.BeltTimeout = (res.Timeout == true)
+        State.BeltCompleted = (res.Completed == true)
+        if type(res.Quest) == "table" then
+            State.ActiveBeltQuest = res.Quest
+            if not silent then
+                local q = res.Quest
+                notify("Dojo " .. tostring(q.BeltName or "") .. " Belt", string.format("%s (%s/%s)", tostring(q.QuestName or "Quest"), tostring(q.Progress or 0), tostring(q.Goal or "?")), 4.5)
+            end
+            return true, res.Quest
+        elseif res.Timeout then
+            State.ActiveBeltQuest = nil
+            if not silent then notify("Dojo Trainer", "12h cooldown active (max 3 belts/12h).", 4) end
+            return false, "timeout"
+        elseif res.Completed then
+            State.ActiveBeltQuest = nil
+            if not silent then notify("Dojo Trainer", "All 8 belts completed!", 4) end
+            return true, "completed"
+        end
+    end
+    if not silent then notify("Dojo Trainer", "Need Dragon Talon 500 Mastery.", 4) end
+    return false, "locked"
+end
+
+local function classifyHunterText(txt)
+    local tl = string.lower(tostring(txt or ""))
+    if string.find(tl, "tree", 1, true) then return "trees" end
+    if string.find(tl, "venom", 1, true) or string.find(tl, "assailant", 1, true) then return "venom" end
+    if string.find(tl, "enforcer", 1, true) or string.find(tl, "hydra enforcer", 1, true) then return "enforcer" end
+    return "unknown"
+end
+
+function Dojo.DragonHunter(context, silent)
+    local rf = getRemote("RF/DragonHunter")
+    if not rf then return false, "missing_remote" end
+    ensureNearNPC("Dragon Hunter", 24)
+    local ok, res, extra = pcall(function() return rf:InvokeServer({ Context = context }) end)
+    if not ok then
+        logError("Dojo.Hunter", res)
+        return false, tostring(res)
+    end
+    if res == "Locked" then
+        if not silent then notify("Dragon Hunter", "Locked (need Yellow Belt).", 4) end
+        return false, "locked"
+    end
+    if res == false or res == nil then
+        if not silent then notify("Dragon Hunter", "Move closer to Dragon Hunter.", 3.5) end
+        return false, "too_far"
+    end
+    if context == "PurchaseRecipe" then
+        if not silent then
+            notify("Dragon Hunter", res == true and "Skin recipe purchased!" or ((type(extra) == "table" and extra.Context == "Material") and "Missing materials." or "Purchase failed."), 4)
+        end
+        return res == true, extra
+    end
+    if type(res) == "table" and res.Text then
+        local clean = tostring(res.Text):gsub("<[^>]+>", "")
+        State.HunterQuestText = clean:sub(1, 90)
+        State.HunterQuestType = classifyHunterText(clean)
+        if not silent then notify("Dragon Hunter", clean:sub(1, 130), 4.5) end
+    end
+    return true, res
+end
+
+function Dojo.DragonWizard(command, action, silent)
+    local rf = getRemote("RF/InteractDragonQuest")
+    if not rf then return false, "missing_remote" end
+    ensureNearNPC("Dragon Wizard", 28)
+    local payload = { NPC = "Dragon Wizard", Command = command }
+    if action then payload.Action = action end
+    local ok, res = pcall(function() return rf:InvokeServer(payload) end)
+    if not ok then
+        logError("Dojo.Wizard", res)
+        return false, tostring(res)
+    end
+    if not res then
+        if not silent then notify("Dragon Wizard", "Move closer to Dragon Wizard (Dojo).", 4) end
+        return false, "too_far"
+    end
+    if command == "Speak" and type(res) == "table" then
+        State.WizardStatus = res
+        local bits = {}
+        if res.CanLearnTether then table.insert(bits, "Can Learn Tether") end
+        if res.TetherLearned then table.insert(bits, "Tether OK") end
+        if res.CanTransform then table.insert(bits, res.CanTransformFree and "Draco FREE" or "Draco (1 Egg)") end
+        if res.AvailableVQuest then table.insert(bits, "VQuest: " .. tostring(res.AvailableVQuest)) end
+        if not silent then notify("Dragon Wizard", (#bits > 0) and table.concat(bits, " • ") or "Complete Black Belt first.", 4.5) end
+    elseif command == "LearnTether" then
+        if not silent then notify("Dragon Wizard", res == true and "Dragon Tether learned!" or "Need Black Belt.", 4.5) end
+    elseif command == "DragonRace" then
+        task.defer(function() pcall(Dojo.FetchSnapshot, true) end)
+        if not silent then notify("Dragon Wizard", res == true and "Race changed to Draco!" or "Cannot transform yet.", 4.5) end
+    elseif command == "Ascension" then
+        if not silent then notify("Dragon Wizard", res == true and ("Ascension " .. tostring(action) .. " OK!") or "Requirements not met.", 4.5) end
+    end
+    return res == true or type(res) == "table", res
+end
+
+function Dojo.UzothAction(mode)
+    ensureNearNPC("Uzoth", 28)
+    if mode == "Buy/Equip Dragon Talon" then
+        local cf = getCommF()
+        if not cf then return false end
+        local ok, res = pcall(function() return cf:InvokeServer("BuyDragonTalon") end)
+        notify("Uzoth", ok and ("Result: " .. tostring(res)) or "Error calling BuyDragonTalon", 4)
+        return ok
+    elseif mode == "Upgrade Move (Z/X/C)" then
+        local rf = getRemote("RF/InteractDragonQuest")
+        if not rf then return false end
+        local ok, res = pcall(function() return rf:InvokeServer({ NPC = "Uzoth", Command = "Upgrade" }) end)
+        task.defer(function() pcall(Dojo.FetchSnapshot, true) end)
+        notify("Uzoth Upgrade", (ok and res) and "Dragon Talon move upgraded!" or "Need materials / Blue Belt / mastery.", 4)
+        return ok and res == true
+    end
+    local rf = getRemote("RF/InteractDragonQuest")
+    if rf then
+        local ok, res = pcall(function() return rf:InvokeServer({ NPC = "Uzoth", Command = "Speak" }) end)
+        if ok and type(res) == "table" and res.Hotkey then
+            notify("Uzoth Next", string.format("[%s] needs %s %s", tostring(res.Hotkey), tostring(res.Cost and res.Cost[1] and res.Cost[1].Amount or "?"), tostring(res.Cost and res.Cost[1] and res.Cost[1].Name or "")), 4.5)
+        elseif ok and res == "Completed" then
+            notify("Uzoth", "Dragon Talon fully upgraded (Z/X/C)!", 4)
+        else
+            notify("Uzoth", "Move closer or unlock Blue Belt first.", 4)
+        end
+        return ok
+    end
+    return false
+end
+
+function Dojo.DracoV4CheckOrBuy(buy)
+    local cf = getCommF()
+    if not cf then return false end
+    local ok, v1, v2, price = pcall(function()
+        return cf:InvokeServer("UpgradeRace", buy and "Buy" or "Check", 2)
+    end)
+    if not ok then
+        notify("Draco V4", "Error querying Red Essence.", 3.5)
+        return false
+    end
+    if buy then
+        notify("Draco V4", v1 and "Upgrade purchased!" or "Cannot purchase right now.", 4)
+    else
+        notify("Draco V4 Status", string.format("Stage:%s Prog:%s Cost:%s Frags", tostring(v1), tostring(v2), tostring(price or "?")), 4.5)
+    end
+    return ok
+end
+
+function Dojo.CraftRecipe(recipeKey)
+    local pre = Polar.Prehistoric or getgenv().PolarPrehistoric
+    if pre and type(pre.CraftRecipe) == "function" then
+        return pre.CraftRecipe(recipeKey, 1, false)
+    end
+    local rf = getRemote("RF/Craft")
+    if not rf then return false end
+    local ok, res = pcall(function() return rf:InvokeServer("Craft", recipeKey, 1) end)
+    notify("Craft", ok and tostring(res or "OK") or "Failed", 4)
+    return ok and res ~= false
+end
+
+-- ==============================================================================
+-- SMART AUTOMATION HELPERS (Sea Events, Elite, Horned Man, Hydra Mobs, Trees)
+-- ==============================================================================
+local function setSeaEventsMode(sail, danger, hunt, opts)
+    local se = Polar.SeaEvents or getgenv().PolarSeaEvents
+    if not se or not se.Config then return false end
+    se.Config.AutoSail = sail
+    if danger then se.Config.TargetDanger = danger end
+    if hunt ~= nil then se.Config.AutoHuntEvents = hunt end
+    if type(opts) == "table" then
+        for k, v in pairs(opts) do se.Config[k] = v end
+    end
+    return true
+end
+
+local function stepHydraMobFarm(substrings, fallbackCF, label)
+    local mob, hrpM = findNearestEnemy(substrings, fallbackCF, 2200)
+    if not mob or not hrpM then
+        State.LastAction = label .. " (waiting spawn)"
+        return false
+    end
+    local _, hrp = getChar()
+    if hrp then
+        local dest = hrpM.Position + Vector3.new(0, tonumber(Config.HoverHeight) or 20, 0)
+        if (hrp.Position - dest).Magnitude > 18 then
+            safeMoveTo(CFrame.new(dest))
+        end
+    end
+    State.LastAction = label .. ": " .. mob.Name
+    attackMob(mob, hrpM)
+    return true
+end
+
+local function stepDestroyTreesHydra()
+    local tf = Polar.TreeFarm or getgenv().PolarTreeFarm
+    if tf and type(tf.Start) == "function" then
+        pcall(tf.Start, "BlazeEmber")
+        State.LastAction = "Hunter: Destroying Trees"
+        return true
+    end
+    -- Fallback: fly around Hydra Dojo bamboo / trees and attack destructibles
+    local _, hrp = getChar()
+    if hrp and (hrp.Position - NPC_POS["Dragon Hunter"]).Magnitude > 600 then
+        safeMoveTo(CFrame.new(NPC_POS["Dragon Hunter"] + Vector3.new(0, 18, 0)))
+        return true
+    end
+    State.LastAction = "Hunter: Destroy 10 Trees (Hydra)"
+    return false
+end
+
+local function stepDragonHunterLoop(snap)
+    if snap and not snap.belts.Yellow then
+        State.LastAction = "Hunter: Locked (need Yellow Belt)"
+        return false
+    end
+    if not State.HunterQuestType or State.HunterQuestText == "None" then
+        Dojo.DragonHunter("RequestQuest", true)
+        return true
+    end
+    if State.HunterQuestType == "trees" then
+        return stepDestroyTreesHydra()
+    elseif State.HunterQuestType == "venom" then
+        return stepHydraMobFarm({ "venomous assailant" }, HYDRA_SPOTS.VenomCrew, "Hunter")
+    elseif State.HunterQuestType == "enforcer" then
+        return stepHydraMobFarm({ "hydra enforcer" }, HYDRA_SPOTS.VenomCrew, "Hunter")
+    end
+    if (os.clock() - State.LastQuestCheckAt) >= 12 then
+        State.LastQuestCheckAt = os.clock()
+        Dojo.DragonHunter("RequestQuest", true)
+    end
+    return false
+end
+
+local function stepDojoBeltLoop(snap)
+    if snap.talonMas < 500 then
+        State.LastAction = string.format("Belts: Need Dragon Talon 500 (%d/500)", snap.talonMas)
+        return false
+    end
+    if snap.nextBelt == nil then
+        State.LastAction = "Belts: ALL 8 UNLOCKED!"
+        Config.AutoDojoBelts = false
+        notify("Dojo Belts", "All 8 Dojo Belts unlocked!", 5)
+        return false
+    end
+
+    if not State.ActiveBeltQuest and (os.clock() - State.LastQuestCheckAt) >= 6 then
+        Dojo.DojoTrainer(false, true)
+    end
+    if State.BeltTimeout then
+        State.LastAction = "Belts: 12h Cooldown active"
+        return false
+    end
+
+    local q = State.ActiveBeltQuest
+    local belt = (q and q.BeltName) or snap.nextBelt
+    if q and tonumber(q.Progress) and tonumber(q.Goal) and tonumber(q.Progress) >= tonumber(q.Goal) then
+        State.LastAction = "Belts: Claiming " .. tostring(belt)
+        Dojo.DojoTrainer(true, false)
+        return true
+    end
+
+    if belt == "White" then
+        State.LastAction = "White Belt: Farm near-lvl NPCs"
+        return stepHydraMobFarm({ "dragon crew", "hydra enforcer", "venomous" }, HYDRA_SPOTS.DragonCrew, "White Belt")
+    elseif belt == "Yellow" then
+        State.LastAction = "Yellow Belt: 5 Sharks/Piranhas"
+        return setSeaEventsMode(true, 3, true, { HuntSharksPiranhas = true, HuntSeaBeast = false, HuntTerrorshark = false })
+    elseif belt == "Orange" then
+        State.LastAction = "Orange Belt: Manual Trade Needed!"
+        if (os.clock() - State.LastManualNotifyAt) >= 30 then
+            State.LastManualNotifyAt = os.clock()
+            notify("Orange Belt", "Requires 1 real trade with another player.", 5)
+        end
+        return false
+    elseif belt == "Green" then
+        State.LastAction = "Green Belt: Stay Danger 4-6"
+        return setSeaEventsMode(true, 5, false)
+    elseif belt == "Blue" then
+        State.LastAction = "Blue Belt: Manual Fruit Swap!"
+        if (os.clock() - State.LastManualNotifyAt) >= 30 then
+            State.LastManualNotifyAt = os.clock()
+            notify("Blue Belt", "Pick up & return a dropped fruit w/ another player.", 5)
+        end
+        return false
+    elseif belt == "Purple" then
+        State.LastAction = "Purple Belt: Hunting 3 Elites"
+        if not getgenv().PolarAutoElitePiratesEnabled then
+            getgenv().PolarAutoElitePiratesEnabled = true
+        end
+        return true
+    elseif belt == "Red" then
+        State.LastAction = "Red Belt: Terrorshark / Rumbling"
+        return setSeaEventsMode(true, 6, true, { HuntTerrorshark = true, HuntSeaBeast = true })
+    elseif belt == "Black" then
+        State.LastAction = "Black Belt: Prehistoric + 3 Bones"
+        local pre = Polar.Prehistoric or getgenv().PolarPrehistoric
+        if pre and pre.Config and not pre.Config.FullyPrehistoric then
+            pre.Config.FullyPrehistoric = true
+            if type(pre.IsOwned) == "function" then getgenv()._PolarForgeWantPrehistoric = true end
+        end
+        return true
+    end
+    return false
+end
+
+local function stepDracoLoop(snap)
+    local goal = Config.DracoGoal
+    if goal == "V1 (Draco Race)" then
+        if snap.race == "Draco" then
+            State.LastAction = "Draco V1: Already Draco!"
+            Config.AutoUnlockDraco = false
+            return false
+        end
+        if snap.nextBelt ~= nil then
+            State.LastAction = "Draco V1 -> Need " .. tostring(snap.nextBelt) .. " Belt"
+            return stepDojoBeltLoop(snap)
+        end
+        if not State.WizardStatus or (os.clock() - State.LastQuestCheckAt) >= 12 then
+            State.LastQuestCheckAt = os.clock()
+            Dojo.DragonWizard("Speak", nil, true)
+        end
+        if State.WizardStatus and State.WizardStatus.CanLearnTether then
+            State.LastAction = "Draco V1: Learning Tether"
+            return Dojo.DragonWizard("LearnTether", nil, false)
+        end
+        if snap.eggs < 1 then
+            State.LastAction = "Draco V1: Farming 1 Dragon Egg"
+            local pre = Polar.Prehistoric or getgenv().PolarPrehistoric
+            if pre and pre.Config then
+                pre.Config.FullyPrehistoric = true
+                getgenv()._PolarForgeWantPrehistoric = true
+            end
+            return true
+        end
+        if Config.AutoTransformDraco then
+            State.LastAction = "Draco V1: Transforming!"
+            return Dojo.DragonWizard("DragonRace", nil, false)
+        end
+        State.LastAction = "Draco V1: READY (enable Transform)"
+        return false
+    elseif goal == "V2 (5 Fire Flowers)" then
+        if snap.race ~= "Draco" then
+            State.LastAction = "Draco V2: Switch to Draco first"
+            return false
+        end
+        local fl, flPos = findNearbyFireFlower()
+        if fl and flPos then
+            State.LastAction = "Draco V2: Picking Fire Flower"
+            safeMoveTo(CFrame.new(flPos + Vector3.new(0, 2, 0)))
+            return true
+        end
+        State.LastAction = "Draco V2: Farming Hydra NPCs for Flowers"
+        return stepHydraMobFarm({ "dragon crew", "hydra enforcer", "venomous" }, HYDRA_SPOTS.DragonCrew, "Fire Flowers")
+    else -- V3 (Terrorshark + Horned Man)
+        if snap.race ~= "Draco" then
+            State.LastAction = "Draco V3: Switch to Draco first"
+            return false
+        end
+        if not getgenv().PolarAutoHornedManEnabled and Polar.LastHornedManStatus and not Polar.LastHornedManStatus.Completed then
+            State.LastAction = "Draco V3: Horned Man (Rainbow Aura)"
+            getgenv().PolarAutoHornedManEnabled = true
+            return true
+        end
+        State.LastAction = "Draco V3: Hunting Terrorshark"
+        return setSeaEventsMode(true, 6, true, { HuntTerrorshark = true })
+    end
+end
+
+local function stepDragonstormLoop(snap)
+    if snap.hasDS then
+        State.LastAction = "Dragonstorm: ALREADY OWNED!"
+        Config.AutoFarmDragonstorm = false
+        notify("Dragonstorm", "You already own Dragonstorm!", 5)
+        return false
+    end
+    if not snap.belts.Red then
+        State.LastAction = "Dragonstorm -> Need Red Belt"
+        return stepDojoBeltLoop(snap)
+    end
+    if snap.scales < 5 then
+        State.LastAction = string.format("Dragonstorm: Scales %d/5", snap.scales)
+        return stepHydraMobFarm({ "dragon crew" }, HYDRA_SPOTS.DragonCrew, "Dragon Scale")
+    end
+    local needEmbers = snap.hasDH and 30 or 45
+    if snap.embers < needEmbers then
+        State.LastAction = string.format("Dragonstorm: Embers %d/%d", snap.embers, needEmbers)
+        return stepDragonHunterLoop(snap)
+    end
+    if snap.bones < 10 or snap.eggs < 2 then
+        State.LastAction = string.format("Dragonstorm: B:%d/10 E:%d/2", snap.bones, snap.eggs)
+        local pre = Polar.Prehistoric or getgenv().PolarPrehistoric
+        if pre and pre.Config then
+            pre.Config.FullyPrehistoric = true
+            getgenv()._PolarForgeWantPrehistoric = true
+        end
+        return true
+    end
+    if Config.AutoCraftWhenReady then
+        State.LastAction = "Dragonstorm: Crafting!"
+        return Dojo.CraftRecipe("Dragonstorm")
+    end
+    State.LastAction = "Dragonstorm: READY TO CRAFT!"
+    return false
+end
+
+local function isDojoOwned()
+    return (Config.AutoDojoBelts or Config.AutoBlazeEmbers or Config.AutoDragonScale or Config.AutoUnlockDraco or Config.AutoFarmDragonstorm) == true
+end
+
+local function syncForgeIntent()
+    getgenv()._PolarForgeWantDojo = isDojoOwned()
+end
+
+function Dojo.StopAll()
+    getgenv()._PolarForgeWantDojo = false
+    Config.AutoDojoBelts = false
+    Config.AutoBlazeEmbers = false
+    Config.AutoDragonScale = false
+    Config.AutoUnlockDraco = false
+    Config.AutoFarmDragonstorm = false
+    cancelMove()
+    State.LastAction = "Stopped"
+end
+
+-- ==============================================================================
+-- PASSIVE BLAZE EMBER LISTENER (DojoTrainerClient)
+-- ==============================================================================
+local function setupListeners()
+    local de = getRemote("RE/DragonDojoEmber")
+    if de and de:IsA("RemoteEvent") then
+        table.insert(_conns, de.OnClientEvent:Connect(function(args)
+            if not isAlive() then return end
+            if not (Config.AutoBlazeEmbers or Config.AutoFarmDragonstorm) then return end
+            if type(args) ~= "table" or args.Context ~= "SpawnEmber" or type(args.Embers) ~= "table" then return end
+            task.spawn(function()
+                for _, cf in ipairs(args.Embers) do
+                    if not isAlive() then break end
+                    if typeof(cf) == "CFrame" then
+                        safeMoveTo(cf + Vector3.new(0, 2, 0))
+                        task.wait(0.28)
+                        pcall(function() de:FireServer() end)
+                    end
+                end
+                local inv = Polar.Inventory or getgenv().PolarInventory
+                if inv and type(inv.Refresh) == "function" then pcall(inv.Refresh, true) end
+                task.defer(function() pcall(Dojo.FetchSnapshot, true) end)
+            end)
+        end))
+    end
+end
+
+-- ==============================================================================
+-- RICH STATUS CARDS
+-- ==============================================================================
+function Dojo.FormatProgressCard()
+    local s = State.Snap
+    if not s then
+        return '<font color="#9CA3AF">Loading Dojo, Draco &amp; Dragonstorm data...</font>'
+    end
+    local beltTags = {}
+    for _, bn in ipairs(BELT_ORDER) do
+        local st = BELT_SHORT[bn]
+        if s.belts[bn] then
+            table.insert(beltTags, '<font color="#4ADE80">' .. st .. '</font>')
+        elseif s.progress[bn] then
+            table.insert(beltTags, '<font color="#FACC15">' .. st .. ':' .. tostring(s.progress[bn]) .. '</font>')
+        else
+            table.insert(beltTags, '<font color="#6B7280">' .. st .. '</font>')
+        end
+    end
+    local talonCol = (s.talonMas >= 500) and "#4ADE80" or "#F87171"
+    local ups = (s.upZ and "Z" or "-") .. (s.upX and "X" or "-") .. (s.upC and "C" or "-")
+    local nextInfo = s.nextBelt and (s.nextBelt .. " (" .. (BELT_DESC[s.nextBelt] or "") .. ")") or "ALL 8 DONE!"
+
+    local dracoStr = (s.race == "Draco")
+        and '<font color="#4ADE80">UNLOCKED</font>'
+        or string.format('<font color="#FACC15">%s -> Need %s</font>', s.race, s.nextBelt and "Black Belt" or (s.eggs < 1 and "1 Egg" or "Wizard"))
+    local dsStr = s.hasDS
+        and '<font color="#4ADE80">OWNED</font>'
+        or (not s.belts.Red and '<font color="#F87171">LOCKED (Red Belt)</font>'
+            or string.format('<font color="#FACC15">E:%d/2 B:%d/10 BE:%d/30 DS:%d/5</font>', s.eggs, s.bones, s.embers, s.scales))
+
+    return table.concat({
+        string.format('<font color="#9CA3AF">Talon</font>   <font color="%s">%d/500</font>  <font color="#9CA3AF">Up:</font> <font color="#E5E7EB">%s</font>  <font color="#9CA3AF">Race:</font> <font color="#38BDF8">%s</font>', talonCol, s.talonMas, ups, s.race),
+        '<font color="#9CA3AF">Belts</font>   ' .. table.concat(beltTags, " "),
+        '<font color="#9CA3AF">Next</font>    <font color="#E5E7EB">' .. nextInfo .. '</font>',
+        '<font color="#9CA3AF">Draco</font>   ' .. dracoStr,
+        '<font color="#9CA3AF">DStorm</font>  ' .. dsStr,
+        string.format('<font color="#9CA3AF">Mats</font>    <font color="#E5E7EB">B:%d E:%d BE:%d DS:%d T:%d SM:%d</font>', s.bones, s.eggs, s.embers, s.scales, s.tusk, s.scrap),
+        '<font color="#9CA3AF">State</font>   <font color="#E5E7EB">' .. tostring(State.LastAction) .. '</font>',
+    }, "\n")
+end
+
+function Dojo.FormatCraftCard()
+    local s = State.Snap
+    if not s or not s.recipes then return '<font color="#9CA3AF">Loading recipes...</font>' end
+    local lines = {}
+    for _, meta in ipairs(RECIPE_META) do
+        local rec = s.recipes[meta.key]
+        if rec then
+            local status
+            if rec.could then
+                status = '<b><font color="#4ADE80">READY</font></b>'
+            elseif not rec.unlocked then
+                status = '<font color="#F87171">LOCKED' .. (rec.reqBelt and (" (" .. rec.reqBelt .. ")") or "") .. '</font>'
+            else
+                local miss = {}
+                for _, req in ipairs(rec.required or {}) do
+                    local have = tonumber(req.Count) or 0
+                    local need = tonumber(req.Required) or 0
+                    if have < need then
+                        local sn = tostring(req.Name):gsub("Dinosaur Bones", "Bones"):gsub("Dragon Scale", "Scale"):gsub("Blaze Ember", "Ember"):gsub("Dragon Egg", "Egg"):gsub("Scrap Metal", "Scrap"):gsub("Mini Tusk", "Tusk")
+                        table.insert(miss, string.format("%s %d/%d", sn, have, need))
+                    end
+                end
+                status = '<font color="#FACC15">' .. ((#miss > 0) and table.concat(miss, ", ") or "Missing") .. '</font>'
+            end
+            table.insert(lines, string.format('<font color="#9CA3AF">%-11s</font> %s', meta.short, status))
+        end
+    end
+    return table.concat(lines, "\n")
+end
+
+-- ==============================================================================
+-- MAIN STEP LOOP
+-- ==============================================================================
+local function stepAutomation()
+    if not isSea3() or not isDojoOwned() then return end
+    local snap = Dojo.FetchSnapshot(false)
+    if Config.AutoFarmDragonstorm then
+        stepDragonstormLoop(snap)
+    elseif Config.AutoUnlockDraco then
+        stepDracoLoop(snap)
+    elseif Config.AutoDojoBelts then
+        stepDojoBeltLoop(snap)
+    elseif Config.AutoBlazeEmbers then
+        stepDragonHunterLoop(snap)
+    elseif Config.AutoDragonScale then
+        stepHydraMobFarm({ "dragon crew" }, HYDRA_SPOTS.DragonCrew, "Dragon Scale")
+    end
+end
+
+-- ==============================================================================
+-- POLAR FORGE REGISTRATION (Priority 73: below Prehistoric 77 & Kitsune 76)
+-- ==============================================================================
+if Polar.Forge and type(Polar.Forge.Register) == "function" then
+    Polar.Forge:Register({
+        id = "dragon_dojo",
+        name = "Dojo & Draco",
+        category = "Sea",
+        seas = { 3 },
+        priority = 73,
+        needs = { body = true, haki = true },
+        requires = {
+            remotes = { "RF/InteractDragonQuest", "RF/DragonHunter", "RF/Craft", "RF/GetCraftPlayerData", "RE/DragonDojoEmber" },
+        },
+        isEnabled = function()
+            return isAlive() and isSea3() and getgenv()._PolarForgeWantDojo == true
+        end,
+        when = function()
+            return isDojoOwned()
+        end,
+        onYield = function()
+            State._savedYield = {
+                AutoDojoBelts = Config.AutoDojoBelts,
+                AutoBlazeEmbers = Config.AutoBlazeEmbers,
+                AutoDragonScale = Config.AutoDragonScale,
+                AutoUnlockDraco = Config.AutoUnlockDraco,
+                AutoFarmDragonstorm = Config.AutoFarmDragonstorm,
+            }
+            Config.AutoDojoBelts = false
+            Config.AutoBlazeEmbers = false
+            Config.AutoDragonScale = false
+            Config.AutoUnlockDraco = false
+            Config.AutoFarmDragonstorm = false
+            cancelMove()
+        end,
+        onResume = function()
+            if getgenv()._PolarForgeWantDojo and State._savedYield then
+                for k, v in pairs(State._savedYield) do Config[k] = v end
+            end
+            State._savedYield = nil
+        end,
+        stop = function()
+            State._savedYield = nil
+            Dojo.StopAll()
+        end,
+    })
+end
+
+-- ==============================================================================
+-- UI BUILDER (Inside PREHISTORIC ISLAND -> DOJO & DRACO panel!)
+-- ==============================================================================
+local function BuildUI()
+    if not isSea3() then return end
+    local parentTab = Polar.TabPrehistoricSub or getgenv().PolarTabPrehistoricSub
+        or Polar.TabSeaIslandsSub or getgenv().PolarTabSeaIslandsSub
+    if not parentTab then return end
+
+    local Sec = parentTab:AddSection("Dojo, Draco & NPCs")
+    _ui.ParaProg = Sec:AddParagraph({
+        Title = "Dojo & Unlock Tracker",
+        Text = Dojo.FormatProgressCard(),
+    })
+    _ui.ParaCraft = Sec:AddParagraph({
+        Title = "Recipes & Crafts",
+        Text = Dojo.FormatCraftCard(),
+    })
+
+    Sec:AddToggle({
+        Name = "Auto Dojo Belts",
+        Default = Config.AutoDojoBelts,
+        Callback = function(v)
+            Config.AutoDojoBelts = (v == true)
+            syncForgeIntent()
+            if v then Dojo.DojoTrainer(false, false) else cancelMove() end
+        end,
+    })
+    Sec:AddToggle({
+        Name = "Auto Blaze Embers",
+        Default = Config.AutoBlazeEmbers,
+        Callback = function(v)
+            Config.AutoBlazeEmbers = (v == true)
+            syncForgeIntent()
+            if v then Dojo.DragonHunter("RequestQuest", false) else cancelMove() end
+        end,
+    })
+    Sec:AddToggle({
+        Name = "Auto Dragon Scale",
+        Default = Config.AutoDragonScale,
+        Callback = function(v)
+            Config.AutoDragonScale = (v == true)
+            syncForgeIntent()
+        end,
+    })
+    Sec:AddToggle({
+        Name = "Auto Unlock Draco",
+        Default = Config.AutoUnlockDraco,
+        Callback = function(v)
+            Config.AutoUnlockDraco = (v == true)
+            syncForgeIntent()
+        end,
+    })
+    Sec:AddDropdown({
+        Name = "Draco Goal",
+        Options = { "V1 (Draco Race)", "V2 (5 Fire Flowers)", "V3 (Terrorshark)" },
+        Default = Config.DracoGoal,
+        Callback = function(v) Config.DracoGoal = tostring(v) end,
+    })
+    Sec:AddToggle({
+        Name = "Auto Transform Draco",
+        Default = Config.AutoTransformDraco,
+        Callback = function(v) Config.AutoTransformDraco = (v == true) end,
+    })
+    Sec:AddToggle({
+        Name = "Auto Unlock Dragonstorm",
+        Default = Config.AutoFarmDragonstorm,
+        Callback = function(v)
+            Config.AutoFarmDragonstorm = (v == true)
+            syncForgeIntent()
+        end,
+    })
+    Sec:AddToggle({
+        Name = "Auto Craft When Ready",
+        Default = Config.AutoCraftWhenReady,
+        Callback = function(v) Config.AutoCraftWhenReady = (v == true) end,
+    })
+
+    local recipeLabels, lblToKey = {}, {}
+    for _, m in ipairs(RECIPE_META) do
+        table.insert(recipeLabels, m.label)
+        lblToKey[m.label] = m.key
+    end
+    local selRecipe = recipeLabels[1]
+    Sec:AddDropdown({
+        Name = "Craft Recipe",
+        Options = recipeLabels,
+        Default = selRecipe,
+        Callback = function(v) selRecipe = tostring(v) end,
+    })
+    Sec:AddButton({
+        Name = "Craft Selected",
+        Callback = function()
+            local rk = lblToKey[selRecipe]
+            if rk then Dojo.CraftRecipe(rk) end
+        end,
+    })
+
+    local npcAction = "Refresh Tracker"
+    Sec:AddDropdown({
+        Name = "NPC Action",
+        Options = {
+            "Refresh Tracker",
+            "TP Dojo Trainer",
+            "TP Dragon Hunter",
+            "TP Dragon Wizard",
+            "TP Uzoth",
+            "TP Fossil Expert",
+            "Dojo: Check / Request Belt",
+            "Dojo: Claim Belt",
+            "Hunter: Check Quest",
+            "Hunter: Request Quest",
+            "Hunter: Skin Gacha",
+            "Wizard: Speak / Status",
+            "Wizard: Learn Tether",
+            "Wizard: Become Draco",
+            "Wizard: V2/V3 Begin",
+            "Wizard: V2/V3 Complete",
+            "Uzoth: Status",
+            "Uzoth: Buy/Equip Talon",
+            "Uzoth: Upgrade Z/X/C",
+            "Draco V4: Check",
+            "Draco V4: Buy Upgrade",
+            "Stop All Dojo",
+        },
+        Default = npcAction,
+        Callback = function(v) npcAction = tostring(v) end,
+    })
+    Sec:AddButton({
+        Name = "Run NPC Action",
+        Callback = function()
+            if npcAction == "Refresh Tracker" then
+                Dojo.FetchSnapshot(true)
+                setPara(_ui.ParaProg, Dojo.FormatProgressCard())
+                setPara(_ui.ParaCraft, Dojo.FormatCraftCard())
+                notify("Dojo & Draco", "Tracker refreshed.", 2.5)
+            elseif npcAction == "TP Dojo Trainer" then ensureNearNPC("Dojo Trainer", 10)
+            elseif npcAction == "TP Dragon Hunter" then ensureNearNPC("Dragon Hunter", 10)
+            elseif npcAction == "TP Dragon Wizard" then ensureNearNPC("Dragon Wizard", 10)
+            elseif npcAction == "TP Uzoth" then ensureNearNPC("Uzoth", 10)
+            elseif npcAction == "TP Fossil Expert" then
+                if not ensureNearNPC("Fossil Expert", 10) then notify("Fossil Expert", "Not spawned (Prehistoric only).", 3) end
+            elseif npcAction == "Dojo: Check / Request Belt" then Dojo.DojoTrainer(false, false)
+            elseif npcAction == "Dojo: Claim Belt" then Dojo.DojoTrainer(true, false)
+            elseif npcAction == "Hunter: Check Quest" then Dojo.DragonHunter("Check", false)
+            elseif npcAction == "Hunter: Request Quest" then Dojo.DragonHunter("RequestQuest", false)
+            elseif npcAction == "Hunter: Skin Gacha" then Dojo.DragonHunter("PurchaseRecipe", false)
+            elseif npcAction == "Wizard: Speak / Status" then Dojo.DragonWizard("Speak", nil, false)
+            elseif npcAction == "Wizard: Learn Tether" then Dojo.DragonWizard("LearnTether", nil, false)
+            elseif npcAction == "Wizard: Become Draco" then Dojo.DragonWizard("DragonRace", nil, false)
+            elseif npcAction == "Wizard: V2/V3 Begin" then Dojo.DragonWizard("Ascension", "Begin", false)
+            elseif npcAction == "Wizard: V2/V3 Complete" then Dojo.DragonWizard("Ascension", "Complete", false)
+            elseif npcAction == "Uzoth: Status" then Dojo.UzothAction("Status")
+            elseif npcAction == "Uzoth: Buy/Equip Talon" then Dojo.UzothAction("Buy/Equip Dragon Talon")
+            elseif npcAction == "Uzoth: Upgrade Z/X/C" then Dojo.UzothAction("Upgrade Move (Z/X/C)")
+            elseif npcAction == "Draco V4: Check" then Dojo.DracoV4CheckOrBuy(false)
+            elseif npcAction == "Draco V4: Buy Upgrade" then Dojo.DracoV4CheckOrBuy(true)
+            else
+                Dojo.StopAll()
+                notify("Dojo & Draco", "Stopped.", 2.5)
+            end
+        end,
+    })
+end
+
+-- ==============================================================================
+-- BOOT & CLEANUP
+-- ==============================================================================
+setupListeners()
+pcall(BuildUI)
+
+task.spawn(function()
+    local lastUI = 0
+    if isSea3() then
+        task.defer(function()
+            if isAlive() then
+                pcall(Dojo.FetchSnapshot, true)
+                setPara(_ui.ParaProg, Dojo.FormatProgressCard())
+                setPara(_ui.ParaCraft, Dojo.FormatCraftCard())
+            end
+        end)
+    end
+    while isAlive() do
+        local ok, err = pcall(stepAutomation)
+        if not ok then logError("Dojo.Step", err) end
+        local now = os.clock()
+        if (now - lastUI) >= 1.5 then
+            lastUI = now
+            setPara(_ui.ParaProg, Dojo.FormatProgressCard())
+            setPara(_ui.ParaCraft, Dojo.FormatCraftCard())
+        end
+        task.wait(0.35)
+    end
+end)
+
+getgenv()._PolarDragonDojoCleanup = function()
+    for _, c in ipairs(_conns) do
+        pcall(function() c:Disconnect() end)
+    end
+    table.clear(_conns)
+end
+
+Dojo.IsOwned = isDojoOwned
+Polar.DragonDojo = Dojo
+getgenv().PolarDragonDojo = Dojo
+
+return Dojo

@@ -13213,6 +13213,36 @@ if ((Polar.GetSea and Polar.GetSea()) or 3) == 3 then
             SeaEvents.Prehistoric = loadedPre
         end
     end)
+
+    -- Dedicated Dojo, Draco, Dragonstorm & NPCs module (mounts inside PREHISTORIC ISLAND -> DOJO & DRACO)
+    pcall(function()
+        local loadedDojo = nil
+        if type(getgenv().PolarLoadScript) == "function" then
+            local ok, res = getgenv().PolarLoadScript("polar_dragon_dojo.lua")
+            if ok and type(res) == "table" then loadedDojo = res end
+        end
+        if not loadedDojo and type(readfile) == "function" then
+            for _, p in ipairs({ "polar_dragon_dojo.lua", "polarhub_repo/polar_dragon_dojo.lua" }) do
+                local okR, src = pcall(readfile, p)
+                if okR and type(src) == "string" and #src > 100 then
+                    local fn = loadstring(src, "@polar_dragon_dojo.lua")
+                    if fn then
+                        local okE, res = pcall(fn)
+                        if okE and type(res) == "table" then loadedDojo = res; break end
+                    end
+                end
+            end
+        end
+        if not loadedDojo then
+            local base = getgenv().PolarBaseURL or "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/"
+            local buster = getgenv().PolarCacheBuster or ("?t=" .. tostring(os.time()))
+            local fn = loadstring(game:HttpGet(base .. "polar_dragon_dojo.lua" .. buster), "@polar_dragon_dojo.lua")
+            if fn then loadedDojo = fn() end
+        end
+        if loadedDojo then
+            SeaEvents.DragonDojo = loadedDojo
+        end
+    end)
 end
 task.defer(function()
     if Util.IsAlive() then
