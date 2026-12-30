@@ -12039,8 +12039,16 @@ local function BuildUI()
     Polar.TabSeaEvents = Tab
     getgenv().PolarTabSeaEvents = Tab
 
-    -- ================= COL 1: RADAR & INTEL =================
-    local SecRadar = Tab:AddSection("Radar e Intel")
+    local curSeaUI = (Polar.GetSea and Polar.GetSea()) or 3
+    local VoyageTab = (type(Tab.AddSubCategory) == "function")
+        and Tab:AddSubCategory({
+            Title = "SEA VOYAGE",
+            Desc = "Radar, sailing, crew, combat & repair",
+        })
+        or Tab
+
+    -- ================= VOYAGE: RADAR & INTEL =================
+    local SecRadar = VoyageTab:AddSection("Radar e Intel")
     UI.ParaDanger = SecRadar:AddParagraph({ Title = "Mar y Peligro", Text = "Escaneando..." })
     UI.ParaIslands = SecRadar:AddParagraph({ Title = "Niebla y Spawns", Text = "Escaneando..." })
     UI.ParaBoat = SecRadar:AddParagraph({ Title = "Barco y Luna", Text = "Escaneando..." })
@@ -12216,8 +12224,8 @@ local function BuildUI()
         end,
     })
 
-    -- ================= COL 2: BARCO Y PILOTO =================
-    local SecBoat = Tab:AddSection("Barco y Piloto")
+    -- ================= VOYAGE: BARCO Y PILOTO =================
+    local SecBoat = VoyageTab:AddSection("Barco y Piloto")
     SecBoat:AddDropdown({
         Name = "Barco",
         Options = BOAT_OPTIONS,
@@ -12393,8 +12401,8 @@ local function BuildUI()
         end,
     })
 
-    -- ================= TRIPULACION Y SELECTOR DE BARCOS (MAPA) =================
-    local SecCrew = Tab:AddSection("Tripulacion y Barcos")
+    -- ================= VOYAGE: TRIPULACION Y SELECTOR DE BARCOS =================
+    local SecCrew = VoyageTab:AddSection("Tripulacion y Barcos")
     UI.ParaCrew = SecCrew:AddParagraph({
         Title = "Tripulacion y Barcos",
         Text = Crew.FormatStatusCard(),
@@ -12612,8 +12620,8 @@ local function BuildUI()
         end,
     })
 
-    -- ================= COL 1: COMBATE MARINO =================
-    local SecFarm = Tab:AddSection("Combate Marino")
+    -- ================= VOYAGE: COMBATE MARINO =================
+    local SecFarm = VoyageTab:AddSection("Combate Marino")
     SecFarm:AddToggle({
         Name = "Auto Hunt Events",
         Default = Config.AutoHuntEvents,
@@ -12703,7 +12711,8 @@ local function BuildUI()
         Callback = function(v) Config.CannonRange = v end,
     })
 
-    -- ================= COL 2: ISLAS =================
+    -- ================= UNIQUE: ISLAS (SEA 3 ONLY) =================
+    if curSeaUI ~= 1 and curSeaUI ~= 2 then
     local SecIsles = Tab:AddSection("Islas")
     local isleOptMap = {
         ["ESP Blue Gear"] = "MirageGearESP",
@@ -12759,15 +12768,16 @@ local function BuildUI()
         end,
     })
 
-    -- ================= LEVIATHAN (COMING SOON — funciones en polar_leviathan.lua) =================
+    -- ================= UNIQUE: LEVIATHAN (SEA 3 ONLY — polar_leviathan.lua) =================
     local SecLeviathan = Tab:AddSection("Leviathan")
     SecLeviathan:AddParagraph({
         Title = "Leviathan",
         Text = "Coming Soon",
     })
+    end -- Sea 3 only (Islas & Leviathan)
 
-    -- ================= COL 1: SHIPWRIGHT Y CHEF =================
-    local SecSupport = Tab:AddSection("Shipwright y Chef")
+    -- ================= VOYAGE: SHIPWRIGHT Y CHEF =================
+    local SecSupport = VoyageTab:AddSection("Shipwright y Chef")
     UI.ParaRepair = SecSupport:AddParagraph({
         Title = "Reparacion",
         Text = "Inactivo | Lv:? | Plank:?\nP:0 R:0 F:0",

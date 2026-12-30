@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 17,
-    Current = "1.5.17",
-    Tag = "v1.5.17",
+    Patch = 18,
+    Current = "1.5.18",
+    Tag = "v1.5.18",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 167,
+    BuildNumber = 168,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.18",
+            date = "2026-12-30",
+            highlights = {
+                "Sea Events reorganizado en 2x2 sin scroll",
+                "Nuevo sub-menu SEA VOYAGE (5 tarjetas juntas)",
+                "SEA ISLANDS, LEVIATHAN y FISHING como unicas",
+            },
+        },
         {
             version = "1.5.17",
             date = "2026-12-30",
