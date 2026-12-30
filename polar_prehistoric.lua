@@ -75,6 +75,14 @@ end
 local MAX_DINO_BONES = 99
 local MAX_DRAGON_EGGS = 99
 
+-- Verified directly from ReplicatedStorage.Modules.WeaponData + ShootTypes (Update 31, PID 4808)
+-- Only these 3 Guns have M1 Custom/Projectile splash physics (Global.destroyRadiusWithPlayer)
+local DESTRUCTIBLE_GUNS = {
+    { name = "Skull Guitar", id = "SkullGuitar", shootType = "Custom",     cooldown = 1.5, splash = nil },
+    { name = "Bazooka",      id = "Bazooka",     shootType = "Projectile", cooldown = 3.5, splash = 40 },
+    { name = "Cannon",       id = "Cannon",      shootType = "Projectile", cooldown = 3.5, splash = 40 },
+}
+
 local NPC_COORDS = {
     ["Dragon Hunter"] = Vector3.new(5862, 1205, 807),
     ["Dojo Trainer"] = Vector3.new(5868, 1204, 870),
@@ -107,6 +115,8 @@ local Config = {
     StopAtCaps = true,
     MagnetMode = "Auto Craft / Farm", -- "Auto Craft / Farm" | "Hunt Anyway (Low Rate)" | "Pause Without Magnet"
     UseSkullGuitarCracks = true,
+    CrackStandoffDist = 34, -- horizontal distance away from volcano wall/lava
+    CrackHoverY = 18,       -- vertical clearance above crack/lava
 
     -- Ally / Squad coordination
     AllyMode = "Auto", -- "Auto" | "Manual" | "Solo"
@@ -126,7 +136,9 @@ local Config = {
 local State = {
     EventActive = false,
     EventStartAt = 0,
+    RaidTimerDeadline = nil,
     LastCrackClosedAt = 0,
+    LastCrackGunShotAt = 0,
     LastMagnetCount = nil,
     Pressure = 0,
     ActiveRocks = 0,
@@ -241,12 +253,22 @@ end
 
 local function safeMoveTo(cf)
     if typeof(cf) ~= "CFrame" then return false end
+    local _, hrp = getChar()
+    if hrp and (hrp.Position - cf.Position).Magnitude > 2200 then
+        local tr = Polar.Travel or getgenv().PolarTravel
+        if tr and type(tr.PlanRoute) == "function" and type(tr.ExecutePlan) == "function" then
+            local okP, plan = pcall(tr.PlanRoute, hrp.Position, cf.Position)
+            if okP and plan and type(plan) == "table" and plan.steps and #plan.steps > 1 then
+                local okE = pcall(tr.ExecutePlan, plan)
+                if okE then return true end
+            end
+        end
+    end
     local tp = Polar.Teleport or getgenv().PolarTeleport
     if tp and type(tp.MoveTo) == "function" then
         local ok = pcall(tp.MoveTo, cf, { Speed = 340, NoClip = true })
         if ok then return true end
     end
-    local _, hrp = getChar()
     if hrp then
         hrp.CFrame = cf
         return true
@@ -437,6 +459,9 @@ function Prehistoric.GetOwnedItems(checkCraft)
         blazeEmber = 0,
         scrapMetal = 0,
         hasSkullGuitar = false,
+        hasBazooka = false,
+        hasCannon = false,
+        bestCrackGun = nil,
         hasDinoHood = false,
         hasTrexSkull = false,
         hasDragonMantle = false,
@@ -466,6 +491,11 @@ function Prehistoric.GetOwnedItems(checkCraft)
                 return ok and b == true
             end
             res.hasSkullGuitar = hi("Skull Guitar")
+            res.hasBazooka = hi("Bazooka")
+            res.hasCannon = hi("Cannon")
+            if res.hasSkullGuitar then res.bestCrackGun = "Skull Guitar"
+            elseif res.hasBazooka then res.bestCrackGun = "Bazooka"
+            elseif res.hasCannon then res.bestCrackGun = "Cannon" end
             res.hasDinoHood = hi("Dino Hood")
             res.hasTrexSkull = hi("T-Rex Skull")
             res.hasDragonMantle = hi("Dragon Mantle")
@@ -1019,6 +1049,95 @@ function Prehistoric.StartEventOnce(silent)
     return ok
 end
 
+local function isNearLavaHazard(pos, radius)
+    radius = radius or 16
+    for _, tag in ipairs({ "CalderaLava" }) do
+        for _, inst in ipairs(CollectionService:GetTagged(tag)) do
+            local p = select(1, getInstPos(inst))
+            if p and (p - pos).Magnitude <= radius then
+                return true
+            end
+        end
+    end
+    local isl = Prehistoric.FindIsland()
+    local core = isl and isl:FindFirstChild("Core")
+    if core then
+        for _, d in ipairs(core:GetChildren()) do
+            local nl = string.lower(d.Name)
+            if string.find(nl, "lava", 1, true) or string.find(nl, "magma", 1, true) or string.find(nl, "crater", 1, true) then
+                local p = select(1, getInstPos(d))
+                if p and (p - pos).Magnitude <= radius then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function computeSafeCrackPos(targetPos, isl)
+    local standoff = math.clamp(tonumber(Config.CrackStandoffDist) or 34, 18, 65)
+    local hoverY = math.clamp(tonumber(Config.CrackHoverY) or 18, 10, 36)
+    local relic = Prehistoric.GetRelic(isl)
+    local relicPos = relic and select(1, getInstPos(relic)) or nil
+    local outDir = Vector3.new(0, 0, 1)
+    if relicPos then
+        local flat = Vector3.new(relicPos.X - targetPos.X, 0, relicPos.Z - targetPos.Z)
+        if flat.Magnitude > 1 then
+            outDir = flat.Unit
+        end
+    else
+        local _, hrp = getChar()
+        if hrp then
+            local flat = Vector3.new(hrp.Position.X - targetPos.X, 0, hrp.Position.Z - targetPos.Z)
+            if flat.Magnitude > 1 then outDir = flat.Unit end
+        end
+    end
+    local candidate = targetPos + outDir * standoff + Vector3.new(0, hoverY, 0)
+    if isNearLavaHazard(candidate, 18) then
+        candidate = candidate + Vector3.new(0, 12, 0)
+    end
+    return candidate
+end
+
+local function fireDestructibleGunAt(targetPos, targetPart)
+    -- 1. Best: Skull Guitar (Custom, 1.5s CD) via Polar.TreeFarm
+    if Config.UseSkullGuitarCracks then
+        local tf = Polar.TreeFarm or getgenv().PolarTreeFarm
+        if tf and type(tf.EnsureSkullGuitarEquipped) == "function" and type(tf.FireSkullGuitarAt) == "function" then
+            local okE, sgTool = pcall(tf.EnsureSkullGuitarEquipped)
+            if okE and sgTool then
+                local okF, shot = pcall(tf.FireSkullGuitarAt, sgTool, targetPos, targetPart)
+                if okF and shot == true then
+                    return true, "Skull Guitar"
+                end
+            end
+        end
+    end
+    -- 2. Verified Projectile guns (Bazooka / Cannon -> splash=40, Global.destroyRadiusWithPlayer)
+    local inv = Polar.Inventory or getgenv().PolarInventory
+    if inv and type(inv.LoadAndEquip) == "function" and type(inv.HasItem) == "function" then
+        for _, gName in ipairs({ "Bazooka", "Cannon" }) do
+            local okH, has = pcall(inv.HasItem, gName, 1)
+            if okH and has then
+                if (os.clock() - (State.LastCrackGunShotAt or 0)) < 3.6 then
+                    return true, gName .. " (cd)"
+                end
+                local okL = pcall(inv.LoadAndEquip, gName)
+                if okL then
+                    local shootEv = getRemote("RE/ShootGunEvent")
+                    if shootEv and shootEv:IsA("RemoteEvent") then
+                        pcall(function() shootEv:FireServer(targetPos) end)
+                        State.LastCrackGunShotAt = os.clock()
+                        return true, gName
+                    end
+                end
+            end
+        end
+    end
+    return false, nil
+end
+
 function Prehistoric.PatchVolcanoRockOnce(rocks)
     rocks = rocks or Prehistoric.GetActiveVolcanoRocks()
     if #rocks == 0 then return false end
@@ -1026,12 +1145,19 @@ function Prehistoric.PatchVolcanoRockOnce(rocks)
     local _, hrp = getChar()
     if not hrp then return false end
 
-    local hover = target.pos + Vector3.new(0, target.prompt and 3.5 or 6, 0)
-    State.LastAction = string.format("Volcano Rock (%.0fm)", target.dist / 3.57)
-    if (hrp.Position - target.pos).Magnitude > 14 then
-        safeMoveTo(CFrame.new(hover))
+    local isl = Prehistoric.FindIsland()
+    local safePos = target.prompt
+        and (target.pos + Vector3.new(0, 6, 0))
+        or computeSafeCrackPos(target.pos, isl)
+    local aimCF = CFrame.lookAt(safePos, target.pos)
+
+    State.LastAction = string.format("Volcano Rock (%.0fm safe)", target.dist / 3.57)
+    if (hrp.Position - safePos).Magnitude > 14 then
+        safeMoveTo(aimCF)
         return true
     end
+    pcall(function() hrp.CFrame = aimCF end)
+
     if target.prompt and target.prompt.Enabled then
         if firePrompt(target.prompt, 0.25) then
             State.RocksPatchedSession += 1
@@ -1040,19 +1166,11 @@ function Prehistoric.PatchVolcanoRockOnce(rocks)
             return true
         end
     else
-        -- Wiki-verified: Volcano cracks require Destructible Physics (Skull Guitar M1, Gun, AoE)
-        local firedSG = false
-        if Config.UseSkullGuitarCracks then
-            local tf = Polar.TreeFarm or getgenv().PolarTreeFarm
-            if tf and type(tf.EnsureSkullGuitarEquipped) == "function" and type(tf.FireSkullGuitarAt) == "function" then
-                local okE, sgTool = pcall(tf.EnsureSkullGuitarEquipped)
-                if okE and sgTool then
-                    local okF, shot = pcall(tf.FireSkullGuitarAt, sgTool, target.pos, target.part)
-                    firedSG = (okF and shot == true)
-                end
-            end
-        end
-        if not firedSG then
+        local fired, gunName = fireDestructibleGunAt(target.pos, target.part)
+        if fired then
+            State.LastAction = "Crack -> " .. tostring(gunName)
+        else
+            -- Elevated melee fallback (never stands flat in lava!)
             performAttack(target.inst:IsA("Model") and target.inst or nil, target.pos)
         end
         State.DidContribute = true
@@ -1557,6 +1675,19 @@ local function setupListeners()
         end))
     end
 
+    -- Official Prehistoric Raid Timer (ReplicatedStorage.Remotes.Raids -> TopHUDList.RaidTimer)
+    local raidsEv = ReplicatedStorage:FindFirstChild("Remotes") and ReplicatedStorage.Remotes:FindFirstChild("Raids")
+    if raidsEv and raidsEv:IsA("RemoteEvent") then
+        table.insert(_conns, raidsEv.OnClientEvent:Connect(function(cmd, dur, startTime)
+            if not isAlive() then return end
+            if cmd == "StartTimer" and type(dur) == "number" then
+                State.RaidTimerDeadline = (tonumber(startTime) or workspace:GetServerTimeNow()) + dur
+            elseif cmd == "Finished" then
+                State.RaidTimerDeadline = nil
+            end
+        end))
+    end
+
     -- Dragon Hunter Dojo Blaze Embers (from DojoTrainerClient)
     local de = getRemote("RE/DragonDojoEmber")
     if de and de:IsA("RemoteEvent") then
@@ -1676,13 +1807,36 @@ function Prehistoric.FormatStatusCard()
     local partStr = st.isParticipant and '<font color="#4ADE80">YES</font>' or '<font color="#9CA3AF">NO</font>'
     local beltOk = items.hasBlackBelt or (State.DragonQuest and type(State.DragonQuest.Belts) == "table" and State.DragonQuest.Belts.Black ~= nil)
     local beltStr = beltOk and '<font color="#4ADE80">OK</font>' or '<font color="#F87171">NO</font>'
-    local sgStr = items.hasSkullGuitar and '<font color="#4ADE80">OK</font>' or '<font color="#FACC15">NO</font>'
+    local sgStr = items.bestCrackGun
+        and ('<font color="#4ADE80">' .. (items.bestCrackGun == "Skull Guitar" and "SG" or (items.bestCrackGun == "Bazooka" and "BZ" or "CN")) .. '</font>')
+        or '<font color="#FACC15">NO</font>'
     local contribStr = State.DidContribute and '<font color="#4ADE80">OK</font>' or '<font color="#FACC15">NEED</font>'
     local magCol = (items.volcanicMagnet > 0) and "#4ADE80" or "#F87171"
+
+    -- Real official RaidTimer (Remotes.Raids / TopHUDList.RaidTimer), fallback ~05:00 estimate
     local timerStr = ""
-    if st.eventActive and State.EventStartAt and State.EventStartAt > 0 then
+    local realSec, isRealTimer = nil, false
+    if State.RaidTimerDeadline then
+        local rem = math.floor(State.RaidTimerDeadline - workspace:GetServerTimeNow())
+        if rem >= 0 and rem <= 900 then
+            realSec, isRealTimer = rem, true
+        end
+    end
+    if not realSec then
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        local rt = pg and pg:FindFirstChild("Main") and pg.Main:FindFirstChild("TopHUDList") and pg.Main.TopHUDList:FindFirstChild("RaidTimer")
+        if rt and rt:IsA("TextLabel") and rt.Visible then
+            local mm, ss = string.match(rt.Text or "", "(%d+):(%d+)")
+            if mm and ss then
+                realSec, isRealTimer = tonumber(mm) * 60 + tonumber(ss), true
+            end
+        end
+    end
+    if realSec then
+        timerStr = string.format(' <font color="#9CA3AF">•</font> <font color="#38BDF8">%02d:%02d</font>', math.floor(realSec / 60), realSec % 60)
+    elseif st.eventActive and State.EventStartAt and State.EventStartAt > 0 then
         local rem = math.max(0, 300 - math.floor(os.clock() - State.EventStartAt))
-        timerStr = string.format(' <font color="#9CA3AF">•</font> <font color="#38BDF8">~%02d:%02d</font>', math.floor(rem / 60), rem % 60)
+        timerStr = string.format(' <font color="#9CA3AF">•</font> <font color="#9CA3AF">~%02d:%02d</font>', math.floor(rem / 60), rem % 60)
     end
 
     local squadLine = "Solo"
@@ -1705,7 +1859,7 @@ function Prehistoric.FormatStatusCard()
         '<font color="#9CA3AF">Island</font>  ' .. islStr .. '  <font color="#9CA3AF">Part:</font> ' .. partStr,
         string.format('<font color="#9CA3AF">Event</font>   <font color="#FB923C">P:%d%%</font> <font color="#9CA3AF">•</font> <font color="%s">Relic:%d%%</font> <font color="#9CA3AF">• R:%d M:%d</font>%s', math.floor(st.pressure), relCol, math.floor(st.relicPct), st.activeRocks, st.activeMobs, timerStr),
         string.format('<font color="#9CA3AF">Inv</font>     <font color="#E5E7EB">B:%d/99 • E:%d/99 • </font><font color="%s">Mag:%d</font>', items.dinoBones, items.dragonEggs, magCol, items.volcanicMagnet),
-        string.format('<font color="#9CA3AF">Check</font>   Belt:%s <font color="#9CA3AF">•</font> SG:%s <font color="#9CA3AF">•</font> Contrib:%s <font color="#9CA3AF">•</font> <b><font color="#38BDF8">%s</font></b>', beltStr, sgStr, contribStr, tostring(State.LastPolarRole)),
+        string.format('<font color="#9CA3AF">Check</font>   Belt:%s <font color="#9CA3AF">•</font> Gun:%s <font color="#9CA3AF">•</font> Contrib:%s <font color="#9CA3AF">•</font> <b><font color="#38BDF8">%s</font></b>', beltStr, sgStr, contribStr, tostring(State.LastPolarRole)),
         '<font color="#9CA3AF">Squad</font>   <font color="#E5E7EB">' .. squadLine .. '</font>',
         '<font color="#9CA3AF">State</font>   <font color="#E5E7EB">' .. tostring(State.LastAction) .. '</font>',
     }, "\n")
@@ -2128,6 +2282,16 @@ local function BuildUI()
         Default = Config.UseSkullGuitarCracks,
         Callback = function(v) Config.UseSkullGuitarCracks = (v == true) end,
     })
+    Sec:AddSlider({
+        Name = "Crack Standoff (No Lava)",
+        Min = 18, Max = 65, Default = Config.CrackStandoffDist, Step = 2, Decimals = 0, Suffix = " st",
+        Callback = function(v) Config.CrackStandoffDist = math.clamp(tonumber(v) or 34, 18, 65) end,
+    })
+    Sec:AddSlider({
+        Name = "Crack Hover Height",
+        Min = 10, Max = 36, Default = Config.CrackHoverY, Step = 2, Decimals = 0, Suffix = " st",
+        Callback = function(v) Config.CrackHoverY = math.clamp(tonumber(v) or 18, 10, 36) end,
+    })
     Sec:AddDropdown({
         Name = "Ally Mode",
         Options = { "Auto", "Manual", "Solo" },
@@ -2329,6 +2493,8 @@ getgenv()._PolarPrehistoricCleanup = function()
 end
 
 Prehistoric.IsOwned = isPrehistoricOwned
+Prehistoric.DestructibleGuns = DESTRUCTIBLE_GUNS
+Prehistoric.ComputeSafeCrackPos = computeSafeCrackPos
 Polar.Prehistoric = Prehistoric
 getgenv().PolarPrehistoric = Prehistoric
 

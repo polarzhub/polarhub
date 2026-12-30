@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 26,
-    Current = "1.5.26",
-    Tag = "v1.5.26",
+    Patch = 27,
+    Current = "1.5.27",
+    Tag = "v1.5.27",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 176,
+    BuildNumber = 177,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.27",
+            date = "2026-12-30",
+            highlights = {
+                "Prehistoric grietas sin lava (standoff 34st + lift CalderaLava)",
+                "Armas destructibles verificadas: Skull Guitar, Bazooka, Cannon",
+                "Timer real Remotes.Raids/RaidTimer y rutas Polar.Travel",
+            },
+        },
         {
             version = "1.5.26",
             date = "2026-12-30",

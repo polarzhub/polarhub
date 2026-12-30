@@ -190,12 +190,22 @@ end
 
 local function safeMoveTo(cf)
     if typeof(cf) ~= "CFrame" then return false end
+    local _, hrp = getChar()
+    if hrp and (hrp.Position - cf.Position).Magnitude > 2200 then
+        local tr = Polar.Travel or getgenv().PolarTravel
+        if tr and type(tr.PlanRoute) == "function" and type(tr.ExecutePlan) == "function" then
+            local okP, plan = pcall(tr.PlanRoute, hrp.Position, cf.Position)
+            if okP and plan and type(plan) == "table" and plan.steps and #plan.steps > 1 then
+                local okE = pcall(tr.ExecutePlan, plan)
+                if okE then return true end
+            end
+        end
+    end
     local tp = Polar.Teleport or getgenv().PolarTeleport
     if tp and type(tp.MoveTo) == "function" then
         local ok = pcall(tp.MoveTo, cf, { Speed = 340, NoClip = true })
         if ok then return true end
     end
-    local _, hrp = getChar()
     if hrp then hrp.CFrame = cf; return true end
     return false
 end
