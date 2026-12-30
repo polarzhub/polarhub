@@ -175,13 +175,13 @@ Polar.Data.QuestInfo = {
 }
 
 Polar.Data.Bosses = {
-    {name = "Stone", q = "PiratePortQuest", ql = 3, giver = "Pirate Port Quest Giver", island = "Port Town", lvl = 1550, cd = 300, pos = Vector3.new(-1109.9, 53.4, 6811.7)},
-    {name = "Hydra Leader", q = "VenomCrewQuest", ql = 3, giver = "Hydra Town Quest Giver", island = "Hydra Island", lvl = 1675, cd = 300, pos = Vector3.new(5888.8, 1020.1, -117.8)},
-    {name = "Kilo Admiral", q = "MarineTreeIsland", ql = 3, giver = "Marine Tree Quest Giver", island = "Great Tree", lvl = 1750, cd = 300, pos = Vector3.new(2998.3, 508.8, -7344.3)},
-    {name = "Captain Elephant", q = "DeepForestIsland", ql = 3, giver = "Deep Forest Quest Giver", island = "Floating Turtle", lvl = 1875, cd = 300, pos = Vector3.new(-13366.0, 321.0, -8485.0)},
-    {name = "Beautiful Pirate", q = "DeepForestIsland2", ql = 3, giver = "Deep Forest Area 2 Quest Giver", island = "Floating Turtle", lvl = 1950, cd = 600, pos = Vector3.new(5366.5, 71.1, -225.9)},
-    {name = "Cake Queen", q = "IceCreamIslandQuest", ql = 3, giver = "Ice Cream Quest Giver", island = "Sea of Treats", lvl = 2175, cd = 600, pos = Vector3.new(-678.5, 381.9, -11114.3)},
-    {name = "Longma", q = nil, ql = nil, giver = nil, island = "Floating Turtle", lvl = 2000, cd = 900, pos = Vector3.new(-10156.2, 337.8, -9445.9)},
+    {name = "Stone", q = "PiratePortQuest", ql = 3, giver = "Pirate Port Quest Giver", island = "Port Town", lvl = 1550, cd = 1200, pos = Vector3.new(-1109.9, 53.4, 6811.7)},
+    {name = "Hydra Leader", q = "VenomCrewQuest", ql = 3, giver = "Hydra Town Quest Giver", island = "Hydra Island", lvl = 1675, cd = 1800, pos = Vector3.new(5888.8, 1020.1, -117.8)},
+    {name = "Kilo Admiral", q = "MarineTreeIsland", ql = 3, giver = "Marine Tree Quest Giver", island = "Great Tree", lvl = 1750, cd = 1800, pos = Vector3.new(2998.3, 508.8, -7344.3)},
+    {name = "Captain Elephant", q = "DeepForestIsland", ql = 3, giver = "Deep Forest Quest Giver", island = "Floating Turtle", lvl = 1875, cd = 1800, pos = Vector3.new(-13366.0, 321.0, -8485.0)},
+    {name = "Beautiful Pirate", q = "DeepForestIsland2", ql = 3, giver = "Deep Forest Area 2 Quest Giver", island = "Floating Turtle", lvl = 1950, cd = 2700, pos = Vector3.new(5366.5, 71.1, -225.9)},
+    {name = "Cake Queen", q = "IceCreamIslandQuest", ql = 3, giver = "Ice Cream Quest Giver", island = "Sea of Treats", lvl = 2175, cd = 1800, pos = Vector3.new(-678.5, 381.9, -11114.3)},
+    {name = "Longma", q = nil, ql = nil, giver = nil, island = "Floating Turtle", lvl = 2000, cd = 1800, pos = Vector3.new(-10156.2, 337.8, -9445.9)},
     {name = "Soul Reaper", q = nil, ql = nil, giver = nil, island = "Haunted Castle", lvl = 2100, cd = 3600, pos = Vector3.new(-9517.0, 172.0, 6078.4)},
     {name = "Cake Prince", q = nil, ql = nil, giver = nil, island = "Sea of Treats", lvl = 2300, cd = 3600, pos = Vector3.new(-2137.7, 66.3, -12326.3)},
     {name = "Dough King", q = nil, ql = nil, giver = nil, island = "Sea of Treats", lvl = 2300, cd = 3600, pos = Vector3.new(-2137.7, 66.3, -12326.3)},
