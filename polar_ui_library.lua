@@ -698,7 +698,11 @@ local function buildReturnButton(parent, onClick)
 
     if onClick then
         btn.MouseButton1Click:Connect(function()
-            safeUICall("ReturnButton", onClick)
+            if type(PolarUI.SafeCall) == "function" then
+                PolarUI.SafeCall("ReturnButton", onClick)
+            else
+                onClick()
+            end
         end)
     end
     return btn
