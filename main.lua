@@ -163,6 +163,9 @@ print("[Polar Hub] [OK] Mar detectado con éxito: Sea " .. tostring(detectedSea)
 
 local seaFile = "sea" .. tostring(detectedSea) .. ".lua"
 local seaSuccess, seaResult = LoadScriptFile(seaFile)
+if getgenv().Polar and getgenv().Polar.Contracts then
+	pcall(getgenv().Polar.Contracts.RefreshProviders, getgenv().Polar.Contracts, getgenv().Polar)
+end
 
 if not seaSuccess then
 	warn("[Polar Hub] [WARN] Advertencia cargando " .. seaFile .. ":")

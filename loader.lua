@@ -82,8 +82,9 @@ local function DetectSea()
         end
     end
     
-    if workspace:FindFirstChild("NPCs") then
-        if workspace.NPCs:FindFirstChild("Area 1 Quest Giver") or workspace.NPCs:FindFirstChild("Zombie Quest Giver") or workspace.NPCs:FindFirstChild("Alchemist") or workspace.NPCs:FindFirstChild("Ship Quest Giver") then
+    local npcFolder = workspace:FindFirstChild("NPCs")
+    if npcFolder then
+        if npcFolder:FindFirstChild("Area 1 Quest Giver") or npcFolder:FindFirstChild("Zombie Quest Giver") or npcFolder:FindFirstChild("Alchemist") or npcFolder:FindFirstChild("Ship Quest Giver") then
             return 2
         end
     end
@@ -143,6 +144,9 @@ print("[Polar Hub] 🌊 Mar detectado con éxito: Sea " .. tostring(detectedSea)
 
 local seaFile = "sea" .. tostring(detectedSea) .. ".lua"
 local seaSuccess, seaResult = LoadScriptFile(seaFile)
+if getgenv().Polar and getgenv().Polar.Contracts then
+    pcall(getgenv().Polar.Contracts.RefreshProviders, getgenv().Polar.Contracts, getgenv().Polar)
+end
 
 if not seaSuccess then
     warn("[Polar Hub] ⚠️ Advertencia cargando " .. seaFile .. ":")

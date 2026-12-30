@@ -155,6 +155,17 @@ function Polar.Registry:RegisterControl(ctrlType, section, config, backendKey)
 
     self.Controls[controlKey] = entry
 
+    if Polar.Contracts and type(Polar.Contracts.RegisterControl) == "function" then
+        pcall(Polar.Contracts.RegisterControl, Polar.Contracts, controlKey, nil, {
+            functionId = config.FunctionId or config.ContractId,
+            mode = config.SyncMode or config.UIMode or "manual",
+            kind = ctrlType,
+            section = secName,
+            name = ctrlName,
+            configKey = backendKey,
+        })
+    end
+
     if backendKey and backendKey ~= "" then
         self.Bindings[backendKey] = self.Bindings[backendKey] or {}
         table.insert(self.Bindings[backendKey], controlKey)
@@ -183,6 +194,7 @@ function Polar.Registry:BindToggle(section, config, backendKey)
     local entry = self:RegisterControl("Toggle", section, config, backendKey)
     local instance = section:AddToggle(config)
     entry.instance = instance
+    if Polar.Contracts and entry then pcall(Polar.Contracts.RegisterControl, Polar.Contracts, entry.key, instance, { functionId = config.FunctionId or config.ContractId, mode = config.SyncMode or "manual", kind = "Toggle", section = entry.section, name = entry.name, configKey = backendKey }) end
     return instance
 end
 
@@ -190,6 +202,7 @@ function Polar.Registry:BindSlider(section, config, backendKey)
     local entry = self:RegisterControl("Slider", section, config, backendKey)
     local instance = section:AddSlider(config)
     entry.instance = instance
+    if Polar.Contracts and entry then pcall(Polar.Contracts.RegisterControl, Polar.Contracts, entry.key, instance, { functionId = config.FunctionId or config.ContractId, mode = config.SyncMode or "manual", kind = "Slider", section = entry.section, name = entry.name, configKey = backendKey }) end
     return instance
 end
 
@@ -197,6 +210,7 @@ function Polar.Registry:BindDropdown(section, config, backendKey)
     local entry = self:RegisterControl("Dropdown", section, config, backendKey)
     local instance = section:AddDropdown(config)
     entry.instance = instance
+    if Polar.Contracts and entry then pcall(Polar.Contracts.RegisterControl, Polar.Contracts, entry.key, instance, { functionId = config.FunctionId or config.ContractId, mode = config.SyncMode or "manual", kind = "Dropdown", section = entry.section, name = entry.name, configKey = backendKey }) end
     return instance
 end
 
@@ -230,7 +244,10 @@ function Polar.Registry:HookUILibrary(uiLib)
             local config = (type(cfg) == "table" and cfg) or { Name = tostring(cfg), Default = def, Callback = cb }
             local ctrl = Polar.Registry:RegisterControl("Toggle", selfRef, config, config.BackendKey or config.Flag)
             local instance = rawAddToggle(selfRef, config, def, config.Callback, overrideParent)
-            if ctrl then ctrl.instance = instance end
+            if ctrl then
+                ctrl.instance = instance
+                if Polar.Contracts then pcall(Polar.Contracts.RegisterControl, Polar.Contracts, ctrl.key, instance, { functionId = config.FunctionId or config.ContractId, mode = config.SyncMode or "manual", kind = "Toggle", section = ctrl.section, name = ctrl.name, configKey = ctrl.backendKey }) end
+            end
             return instance
         end
     end
@@ -241,7 +258,10 @@ function Polar.Registry:HookUILibrary(uiLib)
             local config = (type(cfg) == "table" and cfg) or { Name = tostring(cfg), Min = min, Max = max, Default = def, Callback = cb }
             local ctrl = Polar.Registry:RegisterControl("Slider", selfRef, config, config.BackendKey or config.Flag)
             local instance = rawAddSlider(selfRef, config, min, max, def, config.Callback, overrideParent)
-            if ctrl then ctrl.instance = instance end
+            if ctrl then
+                ctrl.instance = instance
+                if Polar.Contracts then pcall(Polar.Contracts.RegisterControl, Polar.Contracts, ctrl.key, instance, { functionId = config.FunctionId or config.ContractId, mode = config.SyncMode or "manual", kind = "Slider", section = ctrl.section, name = ctrl.name, configKey = ctrl.backendKey }) end
+            end
             return instance
         end
     end
@@ -252,7 +272,10 @@ function Polar.Registry:HookUILibrary(uiLib)
             local config = (type(cfg) == "table" and cfg) or { Name = tostring(cfg), Options = opt, Default = def, Callback = cb }
             local ctrl = Polar.Registry:RegisterControl("Dropdown", selfRef, config, config.BackendKey or config.Flag)
             local instance = rawAddDropdown(selfRef, config, opt, def, config.Callback, overrideParent)
-            if ctrl then ctrl.instance = instance end
+            if ctrl then
+                ctrl.instance = instance
+                if Polar.Contracts then pcall(Polar.Contracts.RegisterControl, Polar.Contracts, ctrl.key, instance, { functionId = config.FunctionId or config.ContractId, mode = config.SyncMode or "manual", kind = "Dropdown", section = ctrl.section, name = ctrl.name, configKey = ctrl.backendKey }) end
+            end
             return instance
         end
     end
@@ -263,7 +286,10 @@ function Polar.Registry:HookUILibrary(uiLib)
             local config = (type(cfg) == "table" and cfg) or { Name = tostring(cfg), Callback = cb }
             local ctrl = Polar.Registry:RegisterControl("Button", selfRef, config, config.BackendKey or config.Flag)
             local instance = rawAddButton(selfRef, config, config.Callback, overrideParent)
-            if ctrl then ctrl.instance = instance end
+            if ctrl then
+                ctrl.instance = instance
+                if Polar.Contracts then pcall(Polar.Contracts.RegisterControl, Polar.Contracts, ctrl.key, instance, { functionId = config.FunctionId or config.ContractId, mode = config.SyncMode or "manual", kind = "Button", section = ctrl.section, name = ctrl.name, configKey = ctrl.backendKey }) end
+            end
             return instance
         end
     end
@@ -284,6 +310,9 @@ function Polar.FunctionRegistry:Register(moduleName, funcName, fnRef)
         ref = fnRef,
         verifiedAt = os.date("%X")
     }
+    if Polar.Contracts and type(Polar.Contracts.RegisterLinkage) == "function" then
+        pcall(Polar.Contracts.RegisterLinkage, Polar.Contracts, moduleName, funcName, fnRef)
+    end
 end
 
 function Polar.FunctionRegistry:VerifyCoreLinkages()
@@ -315,6 +344,9 @@ function Polar.FunctionRegistry:VerifyCoreLinkages()
             status = isOk and "LINKED" or "MISSING",
             detail = isOk and "Function callable in memory" or "Function reference nil"
         })
+        if Polar.Contracts and type(Polar.Contracts.RegisterLinkage) == "function" then
+            pcall(Polar.Contracts.RegisterLinkage, Polar.Contracts, mod, name, fn)
+        end
     end
 
     return {
@@ -599,6 +631,21 @@ function Polar.Diagnostics:RunAudit()
     -- CATEGORY 3: FUNCTION REGISTRY & CORE LINKAGES
     local funcAudit = Polar.FunctionRegistry:VerifyCoreLinkages()
     check("Architecture", "Engine Function Linkages", funcAudit.failed == 0, string.format("%d / %d core functions verified callable in memory", funcAudit.passed, funcAudit.total), funcAudit.failed > 0)
+
+    local contractAudit = Polar.Contracts and Polar.Contracts.Audit and Polar.Contracts:Audit() or nil
+    if contractAudit then
+        local contractOk = #contractAudit.unresolvedProviders == 0
+            and #contractAudit.unresolvedCapabilities == 0
+            and #contractAudit.dependencyErrors == 0
+            and #contractAudit.missingDependencies == 0
+            and #contractAudit.missingLinkages == 0
+        check("Architecture", "Polar Function Contracts", contractOk,
+            string.format("%d functions (%d explicit, %d adapted), %d providers, %d UI controls; %d unresolved requirements",
+                contractAudit.functions, contractAudit.completeFunctions, contractAudit.legacyFunctions,
+                contractAudit.providers, contractAudit.controls,
+                #contractAudit.unresolvedProviders + #contractAudit.unresolvedCapabilities + #contractAudit.dependencyErrors + #contractAudit.missingDependencies + #contractAudit.missingLinkages),
+            not contractOk)
+    end
 
     -- CATEGORY 4: UI CONTROLS, ORPHANS & DUPLICATES
     local totalControls = 0

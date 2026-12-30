@@ -16,19 +16,38 @@ getgenv().Polar = Polar
 
 local Version = {
     Major = 1,
-    Minor = 6,
+    Minor = 7,
     Patch = 0,
-    Current = "1.6.0",
-    Tag = "v1.6.0",
+    Current = "1.7.0",
+    Tag = "v1.7.0",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 160,
+    BuildNumber = 170,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.7.0",
+            date = "2026-12-30",
+            highlights = {
+                "Polar Function Contracts: tipos, proveedores globales, dependencias y enlaces SyncUI",
+                "Forge: tiempos límite de recursos y dependencias, timeout de pasos y cancelación por ciclo de vida",
+                "Dojo y Prehistoric: contratos explícitos, política de Blaze Ember y callbacks bajo contexto Forge",
+                "Guía de arquitectura y migración de funciones añadida",
+            },
+        },
+        {
+            version = "1.6.1",
+            date = "2026-12-30",
+            highlights = {
+                "Dojo: detiene funciones dependientes del cooldown antes de pedir otra misión",
+                "Blaze Embers: lee Polar Inventory, avisa al llegar a 99/99 y desactiva el control",
+                "UI: controles programáticos sincronizados y bloqueables",
+            },
+        },
         {
             version = "1.6.0",
             date = "2026-12-30",

@@ -4057,17 +4057,30 @@ function PolarUI:AddToggle(cfg, def, cb, overrideParent)
     end
 
     local toggleApi
+    local enabled = true
     local function applyVisual()
         TweenService:Create(outer, TweenInfo.new(0.15), {
-            ImageColor3 = state and Tokens.Palette.AccentNeon or Color3.fromRGB(115, 115, 115),
+            ImageColor3 = (not enabled) and Color3.fromRGB(82, 82, 82)
+                or (state and Tokens.Palette.AccentNeon or Color3.fromRGB(115, 115, 115)),
+            ImageTransparency = enabled and 0 or 0.35,
         }):Play()
         TweenService:Create(inner, TweenInfo.new(0.15, Enum.EasingStyle.Back), {
             Size = state and UDim2.new(0.60, 0, 0.80, 0) or UDim2.new(0, 0, 0, 0),
-            ImageTransparency = state and 0 or 1,
+            ImageTransparency = state and (enabled and 0 or 0.55) or 1,
         }):Play()
+        titleLbl.TextTransparency = enabled and 0 or 0.35
         if secObj._PrimaryToggle == toggleApi and secObj._SyncPrimaryPill then
             secObj._SyncPrimaryPill(state)
         end
+    end
+
+    local function setEnabled(v)
+        enabled = (v == true)
+        row.Active = enabled
+        tog.Active = enabled
+        row.Selectable = enabled
+        tog.Selectable = enabled
+        applyVisual()
     end
 
     local winCfg = self.Window or _activeWindow
@@ -4092,7 +4105,10 @@ function PolarUI:AddToggle(cfg, def, cb, overrideParent)
         end
     end
 
-    local function onClick() setVal(not state, false) end
+    local function onClick()
+        if not enabled then return end
+        setVal(not state, false)
+    end
     row.MouseButton1Click:Connect(onClick)
     tog.MouseButton1Click:Connect(onClick)
 
@@ -4101,6 +4117,8 @@ function PolarUI:AddToggle(cfg, def, cb, overrideParent)
         Name = rawName,
         Set = function(_, val, silent) setVal(val, silent) end,
         GetValue = function(_) return state end,
+        SetEnabled = function(_, val) setEnabled(val) end,
+        GetEnabled = function(_) return enabled end,
         Visible = function(_, b) row.Visible = (b == nil) and (not row.Visible) or (b == true) end,
     }
 

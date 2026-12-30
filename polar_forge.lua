@@ -108,6 +108,11 @@ local Forge = {
     _lastWeaponAttempt = 0,
 }
 
+local Contracts = Polar.Contracts or getgenv().PolarContracts
+if Contracts and type(Contracts.Providers) == "table" then
+    Forge.Modules = Contracts.Providers
+end
+
 local RESOURCE_NAMES = { body = true, boat = true, travel = true, combat = true }
 local AUX_NEED_NAMES = { haki = true, weapon = true }
 
@@ -581,23 +586,35 @@ end
 function Forge:RegisterModule(id, module, methods)
     assert(type(id) == "string" and id ~= "", "Forge:RegisterModule requires an id")
     assert(type(module) == "table", "Forge:RegisterModule requires a module table")
+    if Contracts and type(Contracts.RegisterProvider) == "function" then
+        local discovery = type(methods) ~= "table" or next(methods) == nil
+        return Contracts:RegisterProvider(id, module, methods or {}, {
+            source = "Forge:RegisterModule",
+            discoverPublicMethods = discovery,
+            defaultStyle = "colon",
+        })
+    end
     local verified = {}
     if type(methods) == "table" then
         for _, name in ipairs(methods) do
             assert(type(module[name]) == "function", "Module " .. id .. " is missing " .. tostring(name))
-            verified[name] = true
+            verified[name] = { style = "colon" }
         end
     end
-    self.Modules[id] = {
-        module = module,
-        methods = verified,
-        resource = RESOURCE_NAMES[id] and id or nil,
-    }
+    self.Modules[id] = { id = id, module = module, methods = verified, resource = RESOURCE_NAMES[id] and id or nil }
     return true
 end
 
 function Forge:BindUI(control, spec)
     if type(control) ~= "table" or type(spec) ~= "table" then return false end
+    local functionId = spec.functionId or spec.contractId
+    if functionId and Contracts and type(Contracts.BindUI) == "function" then
+        if not Contracts.Functions[functionId] then
+            Contracts:EnsureForgeTask({ id = functionId, name = functionId, category = "UI" })
+        end
+        local ok = Contracts:BindUI(functionId, control, spec)
+        if ok then return true end
+    end
     for _, binding in ipairs(self._UIBindings) do
         if binding.control == control then
             binding.visibleWhen = spec.visibleWhen
@@ -612,6 +629,9 @@ function Forge:BindUI(control, spec)
 end
 
 function Forge:RefreshUIBindings()
+    if Contracts and type(Contracts.RefreshUIBindings) == "function" then
+        pcall(Contracts.RefreshUIBindings, Contracts)
+    end
     for i = #self._UIBindings, 1, -1 do
         local binding = self._UIBindings[i]
         local instance = binding.control and binding.control.Instance
@@ -653,10 +673,14 @@ local function effectiveNeeds(taskObj)
     return type(needs) == "table" and needs or {}
 end
 
-local function makeTaskContext(taskObj, generation)
-    local ctx = { id = taskObj.id, name = taskObj.name, generation = generation, forge = Forge }
+local function makeTaskContext(taskObj, generation, persistent)
+    local contextGeneration = persistent and taskObj._lifecycleGeneration or generation
+    local ctx = { id = taskObj.id, name = taskObj.name, generation = contextGeneration, forge = Forge, persistent = persistent == true }
     function ctx:IsCurrent()
-        if taskObj._generation ~= generation or taskObj.state ~= "RUNNING" then return false end
+        local generationCurrent = persistent
+            and taskObj._lifecycleGeneration == contextGeneration
+            or (not persistent and taskObj._generation == generation)
+        if not generationCurrent or taskObj.state ~= "RUNNING" then return false end
         local needs = taskObj._effectiveNeeds or {}
         for resource, requested in pairs(needs) do
             if RESOURCE_NAMES[resource] and requested == true and Forge.Leases[resource] ~= taskObj.id then return false end
@@ -670,8 +694,78 @@ local function makeTaskContext(taskObj, generation)
         task.wait(math.max(0, tonumber(seconds) or 0))
         return self:IsCurrent()
     end
+    function ctx:Guard(fn)
+        if type(fn) ~= "function" then return nil end
+        local expectedGeneration = contextGeneration
+        return function(...)
+            local current = persistent and taskObj._lifecycleGeneration == expectedGeneration or (not persistent and taskObj._generation == expectedGeneration)
+            if not current or not self:IsCurrent() then return false, "stale_context" end
+            return fn(...)
+        end
+    end
+    function ctx:Connect(signal, fn)
+        if not self:IsCurrent() or type(fn) ~= "function" or not signal or type(signal.Connect) ~= "function" then
+            return nil, "invalid_connection"
+        end
+        local callbackContext = makeTaskContext(taskObj, taskObj._generation, true)
+        local guarded = callbackContext:Guard(function(...)
+            local thread = coroutine.running()
+            local previous = Forge._contexts[thread]
+            taskObj._threads = taskObj._threads or {}
+            taskObj._threads[thread] = true
+            Forge._contexts[thread] = callbackContext
+            local results = table.pack(pcall(fn, ...))
+            Forge._contexts[thread] = previous
+            if taskObj._threads then taskObj._threads[thread] = nil end
+            if not results[1] then
+                if callbackContext:IsCurrent() then Forge:ReportError("Forge:" .. self.id .. ".connection", results[2], { category = "ForgeTask", severity = "ERROR" }) end
+                return false, results[2]
+            end
+            return table.unpack(results, 2, results.n)
+        end)
+        local ok, connection = pcall(signal.Connect, signal, guarded)
+        if not ok then return nil, connection end
+        taskObj._connections = taskObj._connections or {}
+        taskObj._connections[connection] = true
+        return connection
+    end
+    function ctx:ConfigWrite(target, key, value)
+        if not self:IsCurrent() or type(target) ~= "table" then return false, "stale_context" end
+        taskObj._configWrites = taskObj._configWrites or {}
+        table.insert(taskObj._configWrites, { target = target, key = key, before = target[key], written = value, generation = generation })
+        target[key] = value
+        return true
+    end
     function ctx:Use(moduleId, methodName, ...)
         if not self:IsCurrent() then return false, "stale_context" end
+        local contract = taskObj.contract
+        if contract and contract.registration == "explicit" then
+            local allowed = false
+            for key, value in pairs(contract.providers or {}) do
+                local providerId = type(key) == "number" and value or key
+                local methods = nil
+                if type(key) ~= "number" then methods = value end
+                if providerId == moduleId then
+                    if type(methods) == "string" then
+                        allowed = methods == methodName
+                    elseif type(methods) ~= "table" then allowed = true
+                    else
+                        for methodKey, methodValue in pairs(methods) do
+                            local declared = type(methodKey) == "number" and methodValue or (methodValue == true and methodKey or nil)
+                            if declared == methodName then
+                                allowed = true
+                                break
+                            end
+                        end
+                    end
+                    break
+                end
+            end
+            if not allowed then return false, "capability_not_declared" end
+        end
+        if Contracts and type(Contracts.InvokeProvider) == "function" and Contracts:GetProvider(moduleId) then
+            return Contracts:InvokeProvider(self, moduleId, methodName, ...)
+        end
         local provider = Forge.Modules[moduleId]
         if not provider or (next(provider.methods) ~= nil and not provider.methods[methodName]) then
             return false, "capability_unavailable"
@@ -689,18 +783,24 @@ local function makeTaskContext(taskObj, generation)
             opts.owner = self.id
             args[#args] = opts
         end
-        return pcall(fn, provider.module, table.unpack(args))
+        local results = table.pack(pcall(fn, provider.module, table.unpack(args)))
+        if not self:IsCurrent() then return false, "stale_context" end
+        return table.unpack(results, 1, results.n)
     end
     function ctx:Spawn(fn, ...)
         if type(fn) ~= "function" or not self:IsCurrent() then return nil end
         local args = table.pack(...)
+        local childContext = makeTaskContext(taskObj, taskObj._generation, true)
         return task.spawn(function()
-            if not self:IsCurrent() then return end
+            if not childContext:IsCurrent() then return end
             local thread = coroutine.running()
-            Forge._contexts[thread] = self
-            local ok, err = xpcall(function() return fn(self, table.unpack(args, 1, args.n)) end, debug.traceback)
+            taskObj._threads = taskObj._threads or {}
+            taskObj._threads[thread] = true
+            Forge._contexts[thread] = childContext
+            local ok, err = xpcall(function() return fn(childContext, table.unpack(args, 1, args.n)) end, debug.traceback)
             Forge._contexts[thread] = nil
-            if not ok and self:IsCurrent() then Forge:ReportError("Forge:" .. self.id .. ".spawn", err, { category = "ForgeTask", severity = "ERROR" }) end
+            if taskObj._threads then taskObj._threads[thread] = nil end
+            if not ok and childContext:IsCurrent() then Forge:ReportError("Forge:" .. self.id .. ".spawn", err, { category = "ForgeTask", severity = "ERROR" }) end
         end)
     end
     function ctx:MoveTo(target, opts)
@@ -714,9 +814,50 @@ local function makeTaskContext(taskObj, generation)
     return ctx
 end
 
+function Forge:RunTaskCallback(id, fn, ...)
+    local taskObj = self.Tasks[id]
+    if not taskObj or taskObj.state ~= "RUNNING" or type(fn) ~= "function" then return nil, "task_not_running" end
+    local ctx = makeTaskContext(taskObj, taskObj._generation, true)
+    if not ctx:IsCurrent() then return nil, "stale_context" end
+    local args = table.pack(...)
+    return task.spawn(function()
+        local thread = coroutine.running()
+        taskObj._threads = taskObj._threads or {}
+        taskObj._threads[thread] = true
+        Forge._contexts[thread] = ctx
+        local ok, err = xpcall(function() return fn(ctx, table.unpack(args, 1, args.n)) end, debug.traceback)
+        Forge._contexts[thread] = nil
+        if taskObj._threads then taskObj._threads[thread] = nil end
+        if not ok and ctx:IsCurrent() then Forge:ReportError("Forge:" .. id .. ".callback", err, { category = "ForgeTask", severity = "ERROR" }) end
+    end)
+end
+
+local function releaseTaskOwnedWork(taskObj, reason)
+    for connection in pairs(taskObj._connections or {}) do
+        pcall(function() connection:Disconnect() end)
+    end
+    taskObj._connections = {}
+    for thread in pairs(taskObj._threads or {}) do
+        if thread ~= coroutine.running() and type(task.cancel) == "function" then pcall(task.cancel, thread) end
+    end
+    taskObj._threads = {}
+    for i = #(taskObj._configWrites or {}), 1, -1 do
+        local write = taskObj._configWrites[i]
+        if write.target and write.target[write.key] == write.written then
+            write.target[write.key] = write.before
+        end
+    end
+    taskObj._configWrites = {}
+end
+
 local function invalidateTask(taskObj, reason)
     taskObj._generation = (taskObj._generation or 0) + 1
+    taskObj._lifecycleGeneration = (taskObj._lifecycleGeneration or 0) + 1
     taskObj._cancelReason = reason
+    releaseTaskOwnedWork(taskObj, reason)
+    if Contracts and type(Contracts.CancelOwner) == "function" then
+        pcall(Contracts.CancelOwner, Contracts, taskObj.id, reason)
+    end
     if Polar.Teleport and type(Polar.Teleport.CancelOwner) == "function" then
         pcall(Polar.Teleport.CancelOwner, Polar.Teleport, taskObj.id)
     end
@@ -743,6 +884,7 @@ local function releaseTask(taskObj, reason, invokeStop, status)
     if wasActive then invalidateTask(taskObj, reason) end
     releaseLeasesFor(taskObj.id)
     taskObj._effectiveNeeds = {}
+    taskObj._resourceWaitStartedAt = nil
     if invokeStop and wasActive then
         callTaskHook(taskObj, "stop", reason)
     elseif wasActive then
@@ -763,6 +905,14 @@ local function startTaskStep(taskObj, now)
     local ctx = makeTaskContext(taskObj, generation)
     taskObj._stepRunning = true
     taskObj._stepGeneration = generation
+    taskObj._stepStartedAt = now
+
+    task.delay(math.max(1, tonumber(taskObj.maxStepSeconds) or 180), function()
+        if taskObj._stepGeneration == generation and taskObj._stepRunning and taskObj._generation == generation then
+            releaseTask(taskObj, "step_timeout", true, "STUCK")
+            notifyForge("Forge Step Timeout", string.format("%s exceeded %.0fs and was stopped. Resume it after the old operation exits.", taskObj.name, taskObj.maxStepSeconds or 180), 5)
+        end
+    end)
 
     task.spawn(function()
         local thread = coroutine.running()
@@ -774,6 +924,7 @@ local function startTaskStep(taskObj, now)
         if taskObj._stepGeneration == generation then
             taskObj._stepRunning = false
             taskObj._stepGeneration = nil
+            taskObj._stepStartedAt = nil
         end
     end)
 end
@@ -843,6 +994,12 @@ end
 function Forge:Register(spec)
     assert(type(spec) == "table" and type(spec.id) == "string" and spec.id ~= "", "Forge:Register requires spec.id")
     local id = spec.id
+    local contract = nil
+    if Contracts and type(Contracts.EnsureForgeTask) == "function" then
+        local contractErr
+        contract, contractErr = Contracts:EnsureForgeTask(spec)
+        assert(contract ~= nil, "Forge contract rejected " .. id .. ": " .. tostring(contractErr))
+    end
     local previous = self.Tasks[id]
     if previous then
         invalidateTask(previous, "replaced")
@@ -853,6 +1010,8 @@ function Forge:Register(spec)
     local obj = {
         id = id,
         name = spec.name or id,
+        contract = contract,
+        contractId = contract and contract.id or id,
         category = spec.category or "General",
         seas = spec.seas,
         priority = prio,
@@ -879,11 +1038,56 @@ function Forge:Register(spec)
         runCount = 0,
         _hasYielded = false,
         _generation = 0,
+        _lifecycleGeneration = 0,
         _stepRunning = false,
         _effectiveNeeds = {},
+        _resourceWaitStartedAt = nil,
+        maxResourceWaitSeconds = math.max(1, tonumber(spec.maxResourceWaitSeconds)
+            or (contract and tonumber(contract.forge.maxResourceWaitSeconds)) or 900),
+        maxDependencyWaitSeconds = math.max(1, tonumber(spec.maxDependencyWaitSeconds)
+            or (contract and tonumber(contract.forge.maxDependencyWaitSeconds)) or 900),
+        maxStepSeconds = math.max(1, tonumber(spec.maxStepSeconds)
+            or (contract and tonumber(contract.forge.maxStepSeconds)) or 180),
+        _connections = {},
+        _threads = {},
+        _configWrites = {},
     }
     self.Tasks[id] = obj
     return obj
+end
+
+function Forge:RegisterFunction(spec)
+    assert(type(spec) == "table", "Forge:RegisterFunction requires a contract spec")
+    assert(type(spec.id) == "string" and type(spec.run or spec.step) == "function", "Function contract requires id and run(ctx)")
+    local forgeSpec = type(spec.forge) == "table" and spec.forge or {}
+    local lifecycle = type(spec.lifecycle) == "table" and spec.lifecycle or {}
+    local availability = type(spec.availability) == "table" and spec.availability or {}
+    return self:Register({
+        id = spec.id,
+        name = spec.name or spec.id,
+        category = spec.kind or "Function",
+        module = spec.module,
+        priority = forgeSpec.priority,
+        needs = forgeSpec.resources or forgeSpec.needs or {},
+        requires = forgeSpec.requires,
+        seas = forgeSpec.seas,
+        interval = forgeSpec.interval or spec.interval,
+        maxErrors = forgeSpec.maxErrors,
+        cooldownSec = forgeSpec.cooldownSec,
+        maxStepSeconds = forgeSpec.maxStepSeconds,
+        maxResourceWaitSeconds = forgeSpec.maxResourceWaitSeconds,
+        maxDependencyWaitSeconds = forgeSpec.maxDependencyWaitSeconds,
+        dependsOn = spec.dependsOn,
+        providers = spec.providers or spec.capabilities,
+        contract = spec,
+        isEnabled = spec.isEnabled or availability.enabled,
+        when = spec.when or availability.when,
+        step = spec.run or spec.step,
+        stop = lifecycle.stop or spec.stop,
+        onYield = lifecycle.onYield or spec.onYield,
+        onSuspend = lifecycle.onSuspend or spec.onSuspend,
+        onResume = lifecycle.onResume or spec.onResume,
+    })
 end
 
 function Forge:CancelTask(id, reason)
@@ -944,6 +1148,7 @@ end
 function Forge:ResumeTask(id)
     local t = self.Tasks[id]
     if not t then return false end
+    if t._stepRunning then return false, "step_still_running" end
     t.pausedUntil = 0
     t.quarantineUntil = 0
     t.consecutiveErrors = 0
@@ -971,7 +1176,44 @@ local function arbiterTick()
     local candidates = {}
 
     for _, t in pairs(Forge.Tasks) do
-        if not isTaskAllowedInSea(t) then
+        local policyAllowed, policyReason, policyTerminal = true, nil, false
+        if Contracts and t.contract and t.state ~= "STUCK" and t.state ~= "WAIT_TIMEOUT" then
+            policyAllowed, policyReason, policyTerminal = Contracts:EvaluateFunction(t.id)
+        end
+        if not policyAllowed then
+            t._waitingReason = policyReason
+            if Contracts then pcall(Contracts.HandleBlock, Contracts, t.id, policyReason) end
+            local stillEnabled = true
+            if type(t.isEnabled) == "function" then
+                local okEnabled, valueEnabled = pcall(t.isEnabled)
+                stillEnabled = okEnabled and valueEnabled == true
+            end
+            releaseTask(t, policyReason or "contract_blocked", policyTerminal == true, stillEnabled and "WATCHING" or "IDLE")
+        elseif t.state == "STUCK" then
+            local enabled = true
+            if type(t.isEnabled) == "function" then
+                local okEnabled, valueEnabled = pcall(t.isEnabled)
+                enabled = okEnabled and valueEnabled == true
+            end
+            if not enabled and not t._stepRunning then
+                t.state = "IDLE"
+            else
+                releaseLeasesFor(t.id)
+            end
+        elseif t.state == "WAIT_TIMEOUT" then
+            local enabled = true
+            if type(t.isEnabled) == "function" then
+                local okEnabled, valueEnabled = pcall(t.isEnabled)
+                enabled = okEnabled and valueEnabled == true
+            end
+            if not enabled then
+                t.state = "IDLE"
+                t._resourceWaitStartedAt = nil
+                t._dependencyWaitStartedAt = nil
+            else
+                releaseLeasesFor(t.id)
+            end
+        elseif not isTaskAllowedInSea(t) then
             releaseTask(t, "sea_changed", true, "SLEEP_SEA")
             t.state = "SLEEP_SEA"
         elseif now < (t.quarantineUntil or 0) then
@@ -983,6 +1225,7 @@ local function arbiterTick()
             t.state = "PAUSED"
             releaseLeasesFor(t.id)
         else
+            if Contracts and t.contract then pcall(Contracts.ClearBlock, Contracts, t.id) end
             local enabled = true
             if type(t.isEnabled) == "function" then
                 local okE, resE = pcall(t.isEnabled)
@@ -997,8 +1240,27 @@ local function arbiterTick()
                     ready = okW and (resW == true)
                 end
                 if not ready then
+                    t._dependencyWaitStartedAt = nil
                     releaseTask(t, "conditions_not_met", false, "WATCHING")
                 else
+                    local contractReady, contractReason = true, nil
+                    if Contracts and t.contract then
+                        contractReady, contractReason = Contracts:CheckDependencies(t.id)
+                        if contractReady then contractReady, contractReason = Contracts:CheckRequirements(t.id) end
+                    end
+                    if not contractReady then
+                        t._waitingReason = contractReason
+                        t._dependencyWaitStartedAt = t._dependencyWaitStartedAt or now
+                        local dependencyLimit = tonumber(t.maxDependencyWaitSeconds) or 900
+                        if dependencyLimit > 0 and (now - t._dependencyWaitStartedAt) >= dependencyLimit then
+                            releaseTask(t, "dependency_wait_timeout", true, "WAIT_TIMEOUT")
+                            notifyForge("Forge Dependency Timeout", string.format("%s waited %.0fs for %s and was stopped.", t.name, dependencyLimit, tostring(contractReason)), 5)
+                        else
+                            releaseTask(t, "contract_wait", false, "WATCHING")
+                        end
+                    else
+                    t._dependencyWaitStartedAt = nil
+                    t._waitingReason = nil
                     local needs = effectiveNeeds(t)
                     if needs == nil then
                         releaseTask(t, "invalid_resource_claim", false, "ERROR")
@@ -1027,6 +1289,7 @@ local function arbiterTick()
                             t._requestedNeeds = needs
                             table.insert(candidates, { task = t, needs = needs })
                         end
+                    end
                     end
                 end
             end
@@ -1085,11 +1348,13 @@ local function arbiterTick()
             end
             t._effectiveNeeds = entry.needs
             t._blockedBy = nil
+            t._resourceWaitStartedAt = nil
             if entry.needs.haki then pcall(ensureHakiActive) end
             if entry.needs.weapon then pcall(ensureWeaponEquipped, entry.needs.weapon) end
             startTaskStep(t, now)
         else
             local previousState = t.state
+            t._resourceWaitStartedAt = t._resourceWaitStartedAt or now
             if previousState == "RUNNING" or (previousState ~= "PAUSED" and previousState ~= "WATCHING") then
                 invalidateTask(t, "resource_conflict")
                 t._hasYielded = true
@@ -1097,6 +1362,14 @@ local function arbiterTick()
                 callTaskHook(t, "onYield", t._blockedBy)
             end
             t.state = "PAUSED"
+            local waitLimit = tonumber(t.maxResourceWaitSeconds) or 900
+            if waitLimit > 0 and (now - t._resourceWaitStartedAt) >= waitLimit then
+                releaseTask(t, "resource_wait_timeout", true, "WAIT_TIMEOUT")
+                notifyForge("Forge Resource Timeout", string.format("%s waited %.0fs for %s and was stopped.", t.name, waitLimit, tostring(t._blockedBy or "a resource")), 5)
+            end
+        end
+        if Contracts and type(Contracts.SetFunctionState) == "function" then
+            pcall(Contracts.SetFunctionState, Contracts, t.id, t.state, { waiting = t._waitingReason, blockedBy = t._blockedBy })
         end
     end
 end

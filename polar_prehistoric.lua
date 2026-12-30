@@ -1753,20 +1753,38 @@ local function setupListeners()
         table.insert(_conns, de.OnClientEvent:Connect(function(args)
             if not isAlive() or not Config.AutoBlazeEmbers then return end
             if type(args) ~= "table" or args.Context ~= "SpawnEmber" or type(args.Embers) ~= "table" then return end
-            task.spawn(function()
+            local function collect(ctx)
                 for _, cf in ipairs(args.Embers) do
-                    if not isAlive() or not Config.AutoBlazeEmbers then break end
+                    if not isAlive() or not Config.AutoBlazeEmbers or (ctx and not ctx:IsCurrent()) then break end
                     if typeof(cf) == "CFrame" then
-                        safeMoveTo(cf + Vector3.new(0, 2, 0))
-                        task.wait(0.28)
+                        if not safeMoveTo(cf + Vector3.new(0, 2, 0)) then break end
+                        if ctx then
+                            if not ctx:Wait(0.28) then break end
+                        else
+                            task.wait(0.28)
+                            if not isAlive() or not Config.AutoBlazeEmbers then break end
+                        end
+                        if ctx and not ctx:IsCurrent() then break end
                         pcall(function() de:FireServer() end)
                     end
                 end
                 local inv = Polar.Inventory or getgenv().PolarInventory
-                if inv and type(inv.Refresh) == "function" then
+                if (not ctx or ctx:IsCurrent()) and inv and type(inv.Refresh) == "function" then
                     pcall(inv.Refresh, true)
                 end
-            end)
+            end
+            local forge = Polar.Forge or getgenv().PolarForge
+            if forge and type(forge.RunTaskCallback) == "function" then
+                local ownerId = nil
+                for _, candidateId in ipairs({ "dragon_dojo", "prehistoric_island" }) do
+                    local candidate = forge.Tasks and forge.Tasks[candidateId]
+                    if candidate and candidate.state == "RUNNING" and forge:Owns(candidateId, "travel") then
+                        ownerId = candidateId
+                        break
+                    end
+                end
+                if ownerId then forge:RunTaskCallback(ownerId, collect) end
+            end
         end))
     end
 end
@@ -2233,6 +2251,15 @@ if Polar.Forge and type(Polar.Forge.Register) == "function" then
         id = "prehistoric_island",
         name = "Prehistoric Island",
         category = "Sea",
+        contract = {
+            id = "prehistoric_island",
+            kind = "EventAutomation",
+            module = "polar_prehistoric",
+            providers = { combat = { "ExecuteAttack", "MaintainHover" } },
+            forge = { maxStepSeconds = 180, maxResourceWaitSeconds = 900 },
+            ui = { mode = "sync" },
+            lifecycle = { disableOnBlock = false },
+        },
         seas = { 3 },
         priority = 77,
         needs = prehistoricNeeds,
@@ -2469,14 +2496,14 @@ local function BuildUI()
     if forge and type(forge.BindUI) == "function" then
         local manualOnly = function() return Config.AllyMode == "Manual" end
         local notSolo = function() return Config.AllyMode ~= "Solo" end
-        forge:BindUI(_ui.DdAllies, { visibleWhen = manualOnly })
-        forge:BindUI(_ui.DdAllyRole, { visibleWhen = manualOnly })
-        forge:BindUI(_ui.BtnApplyRole, { visibleWhen = manualOnly })
-        forge:BindUI(_ui.BtnClearRoles, { visibleWhen = manualOnly })
-        forge:BindUI(_ui.DdPolarRole, { visibleWhen = notSolo })
-        forge:BindUI(_ui.DdSafetyOverrides, { visibleWhen = notSolo })
-        forge:BindUI(_ui.SliderEmergencyRelic, { visibleWhen = notSolo })
-        forge:BindUI(_ui.SliderEmergencyPressure, { visibleWhen = notSolo })
+        forge:BindUI(_ui.DdAllies, { functionId = "prehistoric_island", controlId = "prehistoric.allies", mode = "sync", visibleWhen = manualOnly })
+        forge:BindUI(_ui.DdAllyRole, { functionId = "prehistoric_island", controlId = "prehistoric.ally_role", mode = "sync", visibleWhen = manualOnly })
+        forge:BindUI(_ui.BtnApplyRole, { functionId = "prehistoric_island", controlId = "prehistoric.apply_role", mode = "sync", visibleWhen = manualOnly })
+        forge:BindUI(_ui.BtnClearRoles, { functionId = "prehistoric_island", controlId = "prehistoric.clear_roles", mode = "sync", visibleWhen = manualOnly })
+        forge:BindUI(_ui.DdPolarRole, { functionId = "prehistoric_island", controlId = "prehistoric.polar_role", mode = "sync", visibleWhen = notSolo })
+        forge:BindUI(_ui.DdSafetyOverrides, { functionId = "prehistoric_island", controlId = "prehistoric.safety_overrides", mode = "sync", visibleWhen = notSolo })
+        forge:BindUI(_ui.SliderEmergencyRelic, { functionId = "prehistoric_island", controlId = "prehistoric.emergency_relic", mode = "sync", visibleWhen = notSolo })
+        forge:BindUI(_ui.SliderEmergencyPressure, { functionId = "prehistoric_island", controlId = "prehistoric.emergency_pressure", mode = "sync", visibleWhen = notSolo })
     end
 
     local selectedAction = "TP Prehistoric Island"

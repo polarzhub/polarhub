@@ -127,6 +127,9 @@ local State = {
     LastBeltClaimAttemptAt = 0,
     BeltTimeout = false,
     BeltCompleted = false,
+    BeltRecheckRequested = false,
+    BlazeAtCapacity = false,
+    BlazeCapacityNotified = false,
     HunterQuestType = nil,   -- "trees" | "venom" | "enforcer" | "unknown"
     HunterQuestText = "None",
     HunterStartEmbers = nil,
@@ -168,7 +171,7 @@ local State = {
 }
 
 local _conns = {}
-local _ui = {}
+local _ui: { [string]: any } = {}
 
 local Dojo = {
     _Loaded = true,
@@ -984,7 +987,7 @@ local function getLiveEmberCount()
         local amount = tonumber(v)
         if ok and amount then return math.max(0, math.floor(amount)) end
     end
-    return 0
+    return nil
 end
 
 local function stopOwnedTreeFarm(reason)
@@ -994,6 +997,67 @@ local function stopOwnedTreeFarm(reason)
     if tf and type(tf.Stop) == "function" then
         pcall(tf.Stop, reason or "Dojo Hunter done")
     end
+end
+
+local AUTOMATION_UI = {
+    AutoDojoBelts = "TgAutoDojoBelts",
+    AutoBlazeEmbers = "TgAutoBlaze",
+    AutoDragonScale = "TgAutoDragonScale",
+    AutoUnlockDraco = "TgAutoUnlockDraco",
+    AutoFarmDragonstorm = "TgAutoDragonstorm",
+}
+
+local function setAutomationOption(key, value)
+    local wasEnabled = Config[key] == true
+    Config[key] = value == true
+    local control = _ui[AUTOMATION_UI[key]]
+    if not control or type(control.Set) ~= "function" then return end
+    local uiEnabled = type(control.GetValue) == "function" and control:GetValue() == true
+    if uiEnabled ~= (value == true) or (wasEnabled and value ~= true) then
+        pcall(control.Set, control, value == true, false)
+    end
+end
+
+local function enforceBlazeEmberCapacity()
+    local count = getLiveEmberCount()
+    if count == nil then return false end
+    if count < 99 then
+        State.BlazeAtCapacity = false
+        State.BlazeCapacityNotified = false
+        local control = _ui.TgAutoBlaze
+        if control and type(control.SetEnabled) == "function" then
+            pcall(control.SetEnabled, control, true)
+        end
+        return false
+    end
+
+    local wasActive = Config.AutoBlazeEmbers == true
+        or State.HunterQuestType ~= nil
+        or State.StartedTreeFarm == true
+    State.BlazeAtCapacity = true
+    setAutomationOption("AutoBlazeEmbers", false)
+    if wasActive then
+        stopOwnedTreeFarm("Blaze Embers maxed")
+        releaseCombatHover()
+        cancelMove()
+        State.HunterQuestType = nil
+        State.HunterQuestText = "Blaze Embers maxed (99/99)"
+        State.HunterDoneSignal = false
+        State.HunterEmbersThisQuest = 0
+        State.HunterStartEmbers = 99
+        State.LastAction = "Blaze Embers maxed (99/99)"
+    end
+    syncForgeIntent()
+
+    local control = _ui.TgAutoBlaze
+    if control and type(control.SetEnabled) == "function" then
+        pcall(control.SetEnabled, control, false)
+    end
+    if not State.BlazeCapacityNotified then
+        State.BlazeCapacityNotified = true
+        notify("Auto Blaze Embers", "Inventory is full (99/99 Blaze Embers); farming has been disabled.", 5)
+    end
+    return true
 end
 
 local function findLiveBlazeEmbers()
@@ -1095,16 +1159,16 @@ local function stepWhiteBeltNearLevel()
     return stepHydraMobFarm(pick.names, pick.cf, "White Belt")
 end
 
-local function haltWithBlocker(msg)
+local function haltWithBlocker(msg, stopOptions)
     State.Blocker = msg
     State.LastAction = "BLOCKED: " .. msg
-    Config.AutoDojoBelts = false
-    Config.AutoUnlockDraco = false
-    Config.AutoFarmDragonstorm = false
+    State.BeltRecheckRequested = false
+    for _, key in ipairs(stopOptions or {}) do
+        setAutomationOption(key, false)
+    end
     syncForgeIntent()
     stopOwnedSideAutomations()
     syncForgeIntent()
-    getgenv()._PolarForgeWantDojo = (Config.AutoBlazeEmbers or Config.AutoDragonScale) == true
     cancelMove()
     if (os.clock() - State.LastManualNotifyAt) >= 8 then
         State.LastManualNotifyAt = os.clock()
@@ -1113,6 +1177,7 @@ local function haltWithBlocker(msg)
 end
 
 local function stepDragonHunterLoop(snap)
+    if enforceBlazeEmberCapacity() then return false end
     if snap and not snap.belts.Yellow then
         stopOwnedTreeFarm("Hunter locked")
         State.LastAction = "Hunter: Locked (need Yellow Belt)"
@@ -1125,7 +1190,7 @@ local function stepDragonHunterLoop(snap)
     end
 
     -- 2. Detect completion immediately (exact server ember count +3 OR debounced Dojo toast!)
-    local curEmbers = getLiveEmberCount()
+    local curEmbers = getLiveEmberCount() or (snap and tonumber(snap.embers)) or 0
     if State.HunterQuestType and (
         State.HunterDoneSignal == true
         or (State.HunterStartEmbers ~= nil and curEmbers >= State.HunterStartEmbers + 3)
@@ -1207,25 +1272,44 @@ end
 
 local function stepDojoBeltLoop(snap)
     if snap.talonMas < 500 then
-        haltWithBlocker(string.format("Need Dragon Talon 500 Mastery (%d/500)", snap.talonMas))
+        haltWithBlocker(
+            string.format("Need Dragon Talon 500 Mastery (%d/500)", snap.talonMas),
+            { "AutoDojoBelts", "AutoUnlockDraco", "AutoFarmDragonstorm" }
+        )
         return false
     end
     if snap.nextBelt == nil then
         State.Blocker = nil
         State.LastAction = "Belts: ALL 8 UNLOCKED!"
         stopOwnedSideAutomations()
-        Config.AutoDojoBelts = false
+        setAutomationOption("AutoDojoBelts", false)
         syncForgeIntent()
         notify("Dojo Belts", "All 8 Dojo Belts unlocked!", 5)
         return false
     end
 
-    if not State.ActiveBeltQuest and (os.clock() - State.LastQuestCheckAt) >= 6 then
-        Dojo.DojoTrainer(false, true)
+    if State.BeltTimeout then
+        if State.BeltRecheckRequested then
+            State.BeltRecheckRequested = false
+            Dojo.DojoTrainer(false, true)
+        end
     end
     if State.BeltTimeout then
-        haltWithBlocker("12h Dojo cooldown active (max 3 belts/12h)")
+        haltWithBlocker(
+            "12h Dojo cooldown active (max 3 belts/12h)",
+            { "AutoDojoBelts", "AutoUnlockDraco", "AutoFarmDragonstorm" }
+        )
         return false
+    end
+    if not State.ActiveBeltQuest and (os.clock() - State.LastQuestCheckAt) >= 6 then
+        Dojo.DojoTrainer(false, true)
+        if State.BeltTimeout then
+            haltWithBlocker(
+                "12h Dojo cooldown active (max 3 belts/12h)",
+                { "AutoDojoBelts", "AutoUnlockDraco", "AutoFarmDragonstorm" }
+            )
+            return false
+        end
     end
 
     local q = State.ActiveBeltQuest
@@ -1271,7 +1355,10 @@ local function stepDojoBeltLoop(snap)
 
     -- Explicit STOP on belts that require a second real player!
     if MANUAL_BELTS[belt] then
-        haltWithBlocker(MANUAL_BELTS[belt])
+        haltWithBlocker(
+            MANUAL_BELTS[belt],
+            { "AutoDojoBelts", "AutoUnlockDraco", "AutoFarmDragonstorm" }
+        )
         return false
     end
     State.Blocker = nil
@@ -1321,14 +1408,14 @@ local function stepDracoLoop(snap)
         State.LastDracoV3StatusCheckAt = 0
     end
     if string.find(tostring(goal), "V4", 1, true) then
-        haltWithBlocker("Draco V4 NOT automated (needs Leviathan Heart + 5p; Leviathan WIP)")
+        haltWithBlocker("Draco V4 NOT automated (needs Leviathan Heart + 5p; Leviathan WIP)", { "AutoUnlockDraco" })
         return false
     end
     if goal == "V1 (Draco Race)" then
         if snap.race == "Draco" then
             State.Blocker = nil
             State.LastAction = "Draco V1: Already Draco!"
-            Config.AutoUnlockDraco = false
+            setAutomationOption("AutoUnlockDraco", false)
             syncForgeIntent()
             releaseSideAutomationsIfIdle()
             return false
@@ -1355,7 +1442,7 @@ local function stepDracoLoop(snap)
         return false
     elseif goal == "V2 (5 Fire Flowers)" then
         if snap.race ~= "Draco" then
-            haltWithBlocker("Draco V2 requires Draco race active first")
+            haltWithBlocker("Draco V2 requires Draco race active first", { "AutoUnlockDraco" })
             return false
         end
         local wizard = State.WizardStatus
@@ -1370,7 +1457,7 @@ local function stepDracoLoop(snap)
         local stage = tostring(wizard.AvailableVQuest or "")
         if stage == "V3" or stage == "V3InProgress" or stage == "V3TurnInReady" or stage == "V3Complete"
             or (State.DracoV2CompletePending and stage == "") then
-            Config.AutoUnlockDraco = false
+            setAutomationOption("AutoUnlockDraco", false)
             State.DracoV2Begun = false
             State.DracoV2CompletePending = false
             syncForgeIntent()
@@ -1440,7 +1527,7 @@ local function stepDracoLoop(snap)
         return false
     else -- V3 (Terrorshark + Horned Man / Rainbow Saviour)
         if snap.race ~= "Draco" then
-            haltWithBlocker("Draco V3 requires Draco race active first")
+            haltWithBlocker("Draco V3 requires Draco race active first", { "AutoUnlockDraco" })
             return false
         end
         -- Check Horned Man live even if Polar.LastHornedManStatus was never populated!
@@ -1518,7 +1605,7 @@ local function stepDracoLoop(snap)
             end
             return false
         elseif State.DracoV3CompletePending and stage ~= "V3" and stage ~= "V3InProgress" and stage ~= "V3TurnInReady" then
-            Config.AutoUnlockDraco = false
+            setAutomationOption("AutoUnlockDraco", false)
             syncForgeIntent()
             releaseSideAutomationsIfIdle()
             task.defer(function() pcall(Dojo.FetchSnapshot, true) end)
@@ -1537,7 +1624,7 @@ local function stepDragonstormLoop(snap)
     if snap.hasDS then
         State.Blocker = nil
         State.LastAction = "Dragonstorm: ALREADY OWNED!"
-        Config.AutoFarmDragonstorm = false
+        setAutomationOption("AutoFarmDragonstorm", false)
         syncForgeIntent()
         releaseSideAutomationsIfIdle()
         notify("Dragonstorm", "You already own Dragonstorm!", 5)
@@ -1574,11 +1661,12 @@ end
 
 function Dojo.StopAll()
     getgenv()._PolarForgeWantDojo = false
-    Config.AutoDojoBelts = false
-    Config.AutoBlazeEmbers = false
-    Config.AutoDragonScale = false
-    Config.AutoUnlockDraco = false
-    Config.AutoFarmDragonstorm = false
+    State.BeltRecheckRequested = false
+    setAutomationOption("AutoDojoBelts", false)
+    setAutomationOption("AutoBlazeEmbers", false)
+    setAutomationOption("AutoDragonScale", false)
+    setAutomationOption("AutoUnlockDraco", false)
+    setAutomationOption("AutoFarmDragonstorm", false)
     State.DracoV2Begun = false
     State.DracoV2FlowersReadySeen = false
     State.DracoV2CompletePending = false
@@ -1607,22 +1695,34 @@ local function setupListeners()
             task.spawn(function()
                 -- Brief wait for EffectContainer.Ember to clone the moving model into workspace
                 task.wait(0.15)
+                if not isAlive() or enforceBlazeEmberCapacity()
+                    or not (Config.AutoBlazeEmbers or Config.AutoFarmDragonstorm) then
+                    return
+                end
                 local chased = false
                 for _ = 1, 5 do
-                    if not isAlive() then break end
+                    if not isAlive() or enforceBlazeEmberCapacity()
+                        or not (Config.AutoBlazeEmbers or Config.AutoFarmDragonstorm) then
+                        break
+                    end
                     if chaseLiveBlazeEmberOnce() then
                         chased = true
                     else
                         break
                     end
                 end
-                if not chased then
+                if not chased and (Config.AutoBlazeEmbers or Config.AutoFarmDragonstorm) then
                     for _, cf in ipairs(args.Embers) do
-                        if not isAlive() then break end
+                        if not isAlive() or enforceBlazeEmberCapacity()
+                            or not (Config.AutoBlazeEmbers or Config.AutoFarmDragonstorm) then
+                            break
+                        end
                         if typeof(cf) == "CFrame" then
                             safeMoveTo(cf + Vector3.new(0, 1.5, 0))
                             task.wait(0.25)
-                            pcall(function() de:FireServer() end)
+                            if Config.AutoBlazeEmbers or Config.AutoFarmDragonstorm then
+                                pcall(function() de:FireServer() end)
+                            end
                         end
                     end
                 end
@@ -1784,6 +1884,15 @@ if Polar.Forge and type(Polar.Forge.Register) == "function" then
         id = "dragon_dojo",
         name = "Dojo & Draco",
         category = "Sea",
+        contract = {
+            id = "dragon_dojo",
+            kind = "DojoAutomation",
+            module = "polar_dragon_dojo",
+            providers = { combat = { "ExecuteAttack", "MaintainHover" } },
+            forge = { maxStepSeconds = 180, maxResourceWaitSeconds = 900 },
+            ui = { mode = "sync" },
+            lifecycle = { disableOnBlock = false },
+        },
         seas = { 3 },
         priority = 73,
         needs = dojoNeeds,
@@ -1833,11 +1942,16 @@ local function BuildUI()
         Text = Dojo.FormatCraftCard(),
     })
 
-    Sec:AddToggle({
+    _ui.TgAutoDojoBelts = Sec:AddToggle({
         Name = "Auto Dojo Belts",
         Default = Config.AutoDojoBelts,
         Callback = function(v)
             Config.AutoDojoBelts = (v == true)
+            if v and State.BeltTimeout then
+                State.BeltRecheckRequested = true
+                syncForgeIntent()
+                return
+            end
             syncForgeIntent()
             if v then
                 Dojo.DojoTrainer(false, false)
@@ -1852,6 +1966,7 @@ local function BuildUI()
         Default = Config.AutoBlazeEmbers,
         Callback = function(v)
             Config.AutoBlazeEmbers = (v == true)
+            if v and enforceBlazeEmberCapacity() then return end
             syncForgeIntent()
             if v then
                 State.HunterStartEmbers = getLiveEmberCount()
@@ -1867,7 +1982,7 @@ local function BuildUI()
             end
         end,
     })
-    Sec:AddToggle({
+    _ui.TgAutoDragonScale = Sec:AddToggle({
         Name = "Auto Dragon Scale",
         Default = Config.AutoDragonScale,
         Callback = function(v)
@@ -1882,6 +1997,7 @@ local function BuildUI()
         Callback = function(v)
             Config.AutoUnlockDraco = (v == true)
             if v then
+                if State.BeltTimeout then State.BeltRecheckRequested = true end
                 State.DracoTrackedGoal = nil
                 State.WizardStatus = nil
                 State.LastWizardSpeakAt = 0
@@ -1918,6 +2034,7 @@ local function BuildUI()
         Default = Config.AutoFarmDragonstorm,
         Callback = function(v)
             Config.AutoFarmDragonstorm = (v == true)
+            if v and State.BeltTimeout then State.BeltRecheckRequested = true end
             syncForgeIntent()
             if not v then releaseSideAutomationsIfIdle() end
         end,
@@ -1950,11 +2067,37 @@ local function BuildUI()
 
     local forge = Polar.LiveGraph or Polar.Forge or getgenv().PolarForge
     if forge and type(forge.BindUI) == "function" then
-        forge:BindUI(_ui.DdDracoGoal, { visibleWhen = function() return Config.AutoUnlockDraco == true end })
+        forge:BindUI(_ui.TgAutoBlaze, {
+            functionId = "dragon_dojo",
+            controlId = "dojo.auto_blaze",
+            mode = "sync",
+            enabledWhen = function()
+                return not enforceBlazeEmberCapacity()
+            end,
+            safetyWhen = function()
+                local count = getLiveEmberCount()
+                return count ~= nil and count < 99
+            end,
+        })
+        forge:BindUI(_ui.DdDracoGoal, { functionId = "dragon_dojo", controlId = "dojo.draco_goal", mode = "sync", visibleWhen = function() return Config.AutoUnlockDraco == true end })
         forge:BindUI(_ui.TgAutoTransformDraco, {
+            functionId = "dragon_dojo",
+            controlId = "dojo.auto_transform_draco",
+            mode = "sync",
             visibleWhen = function() return Config.AutoUnlockDraco == true and Config.DracoGoal == "V1 (Draco Race)" end,
         })
-        forge:BindUI(_ui.TgAutoCraftWhenReady, { visibleWhen = function() return Config.AutoFarmDragonstorm == true end })
+        forge:BindUI(_ui.TgAutoCraftWhenReady, { functionId = "dragon_dojo", controlId = "dojo.auto_craft_when_ready", mode = "sync", visibleWhen = function() return Config.AutoFarmDragonstorm == true end })
+        if Polar.Contracts and type(Polar.Contracts.AddInventoryRule) == "function" then
+            Polar.Contracts:AddInventoryRule("dragon_dojo", {
+                item = "Blaze Ember",
+                maximum = 99,
+                enabled = { target = Config, key = "AutoBlazeEmbers" },
+                control = _ui.TgAutoBlaze,
+                title = "Auto Blaze Embers",
+                scope = "feature",
+                onMax = function() enforceBlazeEmberCapacity() end,
+            })
+        end
     end
 
     local npcAction = "Refresh Tracker"

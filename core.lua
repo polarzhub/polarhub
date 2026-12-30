@@ -158,10 +158,15 @@ local function LoadPolarModuleSafe(fileName)
 			if fn then loaded = fn() end
 		end
 	end)
+	local currentPolar = getgenv().Polar
+	if loaded and currentPolar and currentPolar.Contracts and type(currentPolar.Contracts.RefreshProviders) == "function" then
+		pcall(currentPolar.Contracts.RefreshProviders, currentPolar.Contracts, currentPolar)
+	end
 	return loaded
 end
 
 LoadPolarModuleSafe("polar_db.lua")
+LoadPolarModuleSafe("polar_contracts.lua")
 LoadPolarModuleSafe("polar_forge.lua")
 
 local Window = PolarUI:MakeWindow({
