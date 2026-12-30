@@ -557,7 +557,9 @@ end
 --   - Propiedad: CollectionService:HasTag(char, "Buso")
 --   - Activo:    char:FindFirstChild("HasBuso") ~= nil o char:GetAttribute("BusoEnabled") == true
 --   - Remote:    ReplicatedStorage.Remotes.CommF_:InvokeServer("Buso")
-function PolarCombat:EnsureBuso(char)
+function PolarCombat:EnsureBuso(char, opts)
+    opts = type(opts) == "table" and opts or {}
+    if not combatContextCurrent(opts) then return false end
     if self.AutoBuso == false then return false end
     local env = (type(getgenv) == "function" and getgenv()) or _G
     if env and env.PolarAutoBusoEnabled == false then return false end
@@ -597,7 +599,8 @@ function PolarCombat:EnsureBuso(char)
     self._lastBusoTryAt = now
     task.spawn(function()
         pcall(function()
-            if char.Parent and char:FindFirstChild("HasBuso") == nil and char:GetAttribute("BusoEnabled") ~= true then
+            if combatContextCurrent(opts) and char.Parent
+                and char:FindFirstChild("HasBuso") == nil and char:GetAttribute("BusoEnabled") ~= true then
                 commF:InvokeServer("Buso")
             end
         end)
@@ -618,7 +621,7 @@ function PolarCombat:ExecuteAttack(targetMob, targetHitPart, opts)
 
     -- Activar Buso Haki automaticamente al atacar si el jugador lo tiene y esta apagado
     if not opts.skipAutoBuso then
-        self:EnsureBuso(char)
+        self:EnsureBuso(char, opts)
     end
 
     local tool = char:FindFirstChildOfClass("Tool")
@@ -772,7 +775,8 @@ Polar.Combat = PolarCombat
 getgenv().PolarCombat = PolarCombat
 if Polar.Forge and type(Polar.Forge.RegisterModule) == "function" then
     pcall(Polar.Forge.RegisterModule, Polar.Forge, "combat", PolarCombat, {
-        "MaintainHover", "ReleaseHover", "ExecuteAttack", "CastKey",
+        "GetValidHitPart", "SetAimTarget", "ResetDebounces", "AcquireHover",
+        "MaintainHover", "ReleaseHover", "EnsureBuso", "ExecuteAttack", "CastKey",
     })
 end
 

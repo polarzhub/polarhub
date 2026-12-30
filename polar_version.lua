@@ -36,6 +36,7 @@ local Version = {
                 "Forge: solicitudes temporales de cambio con aprobación de 45 segundos y cesión cooperativa de recursos",
                 "Contracts: features subordinadas dentro del contrato padre, sin tareas Forge duplicadas",
                 "Dojo: Auto Unlock Draco y Auto Dragon Scale solicitan cambio antes de reemplazarse y respetan cooldown",
+                "Polar Combat: publica las nueve capacidades y propaga contexto/cancelación a Buso y selección de objetivo",
             },
         },
         {

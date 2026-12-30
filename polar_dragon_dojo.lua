@@ -345,15 +345,6 @@ local function ensureNearNPC(npcName, maxDist)
     return true
 end
 
-local function ensureBuso()
-    local inv = Polar.Inventory or getgenv().PolarInventory
-    if inv and type(inv.EnsureBuso) == "function" then
-        pcall(inv.EnsureBuso)
-    elseif Polar.Combat and type(Polar.Combat.EnsureBuso) == "function" then
-        pcall(Polar.Combat.EnsureBuso)
-    end
-end
-
 local function releaseCombatHover()
     State.InCombatNow = false
     local cb = Polar.Combat or getgenv().PolarCombat
@@ -374,7 +365,6 @@ end
 
 local function attackMob(mob, hrpTarget)
     if not automationCurrent() then return false end
-    ensureBuso()
     local tool = nil
     if Polar and type(Polar.EquipTool) == "function" then
         local ok, t = pcall(Polar.EquipTool, "Melee", { fallbacks = { "Sword", "Blox Fruit" }, returnCurrentIfMissing = true, waitSec = 0 })
@@ -382,8 +372,12 @@ local function attackMob(mob, hrpTarget)
     end
     local cb = Polar.Combat or getgenv().PolarCombat
     if cb and type(cb.ExecuteAttack) == "function" then
-        local hitPart = (type(cb.GetValidHitPart) == "function" and cb.GetValidHitPart(mob)) or hrpTarget
-        local okA, did = combatCall("ExecuteAttack", mob, hitPart, { minCooldown = 0.03, skipAutoBuso = true, owner = "dragon_dojo" })
+        local hitPart = hrpTarget
+        if type(cb.GetValidHitPart) == "function" then
+            local okPart, validPart = combatCall("GetValidHitPart", mob, {})
+            if okPart and validPart then hitPart = validPart end
+        end
+        local okA, did = combatCall("ExecuteAttack", mob, hitPart, { minCooldown = 0.03, owner = "dragon_dojo" })
         if okA and did then return true end
     end
     local now = os.clock()
@@ -2017,7 +2011,7 @@ if Polar.Forge and type(Polar.Forge.Register) == "function" then
             id = "dragon_dojo",
             kind = "DojoAutomation",
             module = "polar_dragon_dojo",
-            providers = { combat = { "ExecuteAttack", "MaintainHover" } },
+            providers = { combat = { "ExecuteAttack", "GetValidHitPart", "MaintainHover" } },
             forge = { maxStepSeconds = 180, maxResourceWaitSeconds = 900 },
             ui = { mode = "sync" },
             lifecycle = { disableOnBlock = false },
