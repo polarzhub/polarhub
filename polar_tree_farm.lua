@@ -1325,7 +1325,10 @@ function TreeFarm.Start(presetOrOpts)
 
     Config.Enabled = true
     State.Status = "Iniciando..."
-    notify("Tree Farm", "Iniciado: " .. tostring(preset.Label or Config.Preset), 3)
+    local isSilent = (type(presetOrOpts) == "table" and presetOrOpts.Silent == true)
+    if not isSilent then
+        notify("Tree Farm", "Iniciado: " .. tostring(preset.Label or Config.Preset), 3)
+    end
     return true
 end
 

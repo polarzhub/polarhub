@@ -117,6 +117,8 @@ local Config = {
     HoverHeight = 20,
 }
 
+local DRAGON_DOJO_CENTER = Vector3.new(5280.21, 1007.665, 391.7) -- Verified from EffectContainer.Ember
+
 local State = {
     Snap = nil,
     LastFetchAt = 0,
@@ -125,6 +127,11 @@ local State = {
     BeltCompleted = false,
     HunterQuestType = nil,   -- "trees" | "venom" | "enforcer" | "unknown"
     HunterQuestText = "None",
+    HunterStartEmbers = nil,
+    HunterEmbersThisQuest = 0,
+    HunterQuestStartedAt = 0,
+    HunterDoneSignal = false,
+    StartedTreeFarm = false,
     WizardStatus = nil,
     LastQuestCheckAt = 0,
     LastAttackAt = 0,
@@ -667,11 +674,91 @@ local function stepHydraMobFarm(substrings, fallbackCF, label)
     return true
 end
 
+local function getLiveEmberCount()
+    local inv = Polar.Inventory or getgenv().PolarInventory
+    if inv and type(inv.GetCount) == "function" then
+        local ok, v = pcall(inv.GetCount, "Blaze Ember")
+        if ok and tonumber(v) then return math.max(0, math.floor(tonumber(v))) end
+    end
+    return 0
+end
+
+local function stopOwnedTreeFarm(reason)
+    if not State.StartedTreeFarm then return end
+    State.StartedTreeFarm = false
+    local tf = Polar.TreeFarm or getgenv().PolarTreeFarm
+    if tf and type(tf.Stop) == "function" then
+        pcall(tf.Stop, reason or "Dojo Hunter done")
+    end
+end
+
+local function findLiveBlazeEmbers()
+    local list = {}
+    local _, hrp = getChar()
+    local myPos = hrp and hrp.Position or DRAGON_DOJO_CENTER
+    for _, ch in ipairs(workspace:GetChildren()) do
+        if ch:IsA("Model") and ch.Name ~= "Map" and ch.Name ~= "Enemies" and ch.Name ~= "Characters" and ch.Name ~= "_WorldOrigin" then
+            local pp = ch.PrimaryPart or ch:FindFirstChildWhichIsA("BasePart", true)
+            if pp and pp:GetAttribute("ParticleScale") ~= nil and pp:GetAttribute("IsPlayerEmber") ~= true then
+                if (pp.Position - DRAGON_DOJO_CENTER).Magnitude <= 950 then
+                    table.insert(list, { model = ch, part = pp, dist = (pp.Position - myPos).Magnitude })
+                end
+            end
+        end
+    end
+    table.sort(list, function(a, b) return a.dist < b.dist end)
+    return list
+end
+
+local function chaseLiveBlazeEmberOnce()
+    local embers = findLiveBlazeEmbers()
+    if #embers == 0 then return false end
+    local target = embers[1]
+    local _, hrp = getChar()
+    if not hrp or not target.part or not target.part.Parent then return false end
+    stopOwnedTreeFarm("Chasing Blaze Ember")
+    State.LastAction = string.format("Blaze Ember (%.0fm)", target.dist / 3.57)
+    local de = getRemote("RE/DragonDojoEmber")
+    local t0 = os.clock()
+    while isAlive() and target.model.Parent and target.part.Parent and (os.clock() - t0) < 2.2 do
+        local _, hNow = getChar()
+        if not hNow then break end
+        safeMoveTo(CFrame.new(target.part.Position + Vector3.new(0, 1.0, 0)))
+        if (hNow.Position - target.part.Position).Magnitude <= 14 then
+            if type(firetouchinterest) == "function" then
+                pcall(firetouchinterest, hNow, target.part, 0)
+                pcall(firetouchinterest, hNow, target.part, 1)
+            end
+            if de and de:IsA("RemoteEvent") then
+                pcall(function() de:FireServer() end)
+            end
+            task.wait(0.1)
+            break
+        end
+        task.wait(0.08)
+    end
+    return true
+end
+
 local function stepDestroyTreesHydra()
     local tf = Polar.TreeFarm or getgenv().PolarTreeFarm
     if tf and type(tf.Start) == "function" then
-        -- Verified real preset in polar_tree_farm.lua ("BlazeEmber" does NOT exist!)
-        pcall(tf.Start, "TreesAndCacti")
+        -- CRITICAL: Do NOT call tf.Start() repeatedly (causes notification spam)!
+        local running = (type(tf.IsRunning) == "function") and tf.IsRunning() == true or false
+        local status = (type(tf.GetStatus) == "function") and tf.GetStatus() or nil
+        if running and status and status.preset == "TreesAndCacti" then
+            State.StartedTreeFarm = true
+            State.LastAction = "Hunter: Trees (" .. tostring(State.HunterEmbersThisQuest) .. "/3 BE)"
+            return true
+        end
+        local _, hrp = getChar()
+        if hrp and (hrp.Position - DRAGON_DOJO_CENTER).Magnitude > 950 then
+            safeMoveTo(CFrame.new(DRAGON_DOJO_CENTER + Vector3.new(0, 20, 0)))
+            return true
+        end
+        State.StartedTreeFarm = true
+        -- Verified real preset in polar_tree_farm.lua + Silent = true (zero toast spam!)
+        pcall(tf.Start, { Preset = "TreesAndCacti", SearchRadius = 900, TargetCount = 999, StopAtTarget = false, Silent = true })
         State.LastAction = "Hunter: Destroying Trees"
         return true
     end
@@ -717,20 +804,69 @@ end
 
 local function stepDragonHunterLoop(snap)
     if snap and not snap.belts.Yellow then
+        stopOwnedTreeFarm("Hunter locked")
         State.LastAction = "Hunter: Locked (need Yellow Belt)"
         return false
     end
-    if not State.HunterQuestType or State.HunterQuestText == "None" then
-        Dojo.DragonHunter("RequestQuest", true)
+
+    -- 1. Always chase any live spawned Blaze Ember first (EffectContainer.Ember runs away!)
+    if chaseLiveBlazeEmberOnce() then
         return true
     end
+
+    -- 2. Detect completion immediately (Head back to Dojo toast OR +3 Blaze Embers!)
+    local curEmbers = getLiveEmberCount()
+    if State.HunterQuestType and (
+        State.HunterDoneSignal == true
+        or State.HunterEmbersThisQuest >= 3
+        or (State.HunterStartEmbers ~= nil and curEmbers >= State.HunterStartEmbers + 3)
+    ) then
+        stopOwnedTreeFarm("Dragon Hunter quest completed")
+        State.HunterQuestType = nil
+        State.HunterQuestText = "Completed (+3)"
+        State.HunterDoneSignal = false
+        State.HunterEmbersThisQuest = 0
+        State.HunterStartEmbers = curEmbers
+        State.LastQuestCheckAt = os.clock()
+        State.LastAction = "Hunter: Quest done! Returning..."
+        task.defer(function() pcall(Dojo.FetchSnapshot, true) end)
+        task.wait(0.6)
+        return true
+    end
+
+    -- 3. Request a new quest if none active
+    if not State.HunterQuestType or State.HunterQuestText == "None" or State.HunterQuestText == "Completed (+3)" then
+        stopOwnedTreeFarm("Requesting new quest")
+        State.HunterStartEmbers = curEmbers
+        State.HunterEmbersThisQuest = 0
+        State.HunterDoneSignal = false
+        State.HunterQuestStartedAt = os.clock()
+        local ok = Dojo.DragonHunter("RequestQuest", true)
+        if not ok then
+            State.LastAction = "Hunter: Moving to Dragon Hunter"
+        end
+        return true
+    end
+
+    -- 4. Run the active quest task
     if State.HunterQuestType == "trees" then
+        -- Safety re-check if trees ran >55s with 0 progress
+        if (os.clock() - (State.HunterQuestStartedAt or 0)) >= 55 and State.HunterEmbersThisQuest == 0 and (os.clock() - (State.LastQuestCheckAt or 0)) >= 30 then
+            stopOwnedTreeFarm("Rechecking Hunter quest")
+            State.LastQuestCheckAt = os.clock()
+            State.HunterQuestStartedAt = os.clock()
+            Dojo.DragonHunter("Check", true)
+            return true
+        end
         return stepDestroyTreesHydra()
     elseif State.HunterQuestType == "venom" then
+        stopOwnedTreeFarm("Switching to Venom")
         return stepHydraMobFarm({ "venomous assailant" }, HYDRA_SPOTS.VenomCrew, "Hunter")
     elseif State.HunterQuestType == "enforcer" then
+        stopOwnedTreeFarm("Switching to Enforcer")
         return stepHydraMobFarm({ "hydra enforcer" }, HYDRA_SPOTS.VenomCrew, "Hunter")
     end
+
     if (os.clock() - State.LastQuestCheckAt) >= 12 then
         State.LastQuestCheckAt = os.clock()
         Dojo.DragonHunter("RequestQuest", true)
@@ -925,12 +1061,13 @@ function Dojo.StopAll()
     Config.AutoDragonScale = false
     Config.AutoUnlockDraco = false
     Config.AutoFarmDragonstorm = false
+    stopOwnedTreeFarm("Dojo stopped")
     cancelMove()
     State.LastAction = "Stopped"
 end
 
 -- ==============================================================================
--- PASSIVE BLAZE EMBER LISTENER (DojoTrainerClient)
+-- PASSIVE BLAZE EMBER & COMPLETION LISTENERS (DojoTrainerClient + Notifications)
 -- ==============================================================================
 local function setupListeners()
     local de = getRemote("RE/DragonDojoEmber")
@@ -940,17 +1077,53 @@ local function setupListeners()
             if not (Config.AutoBlazeEmbers or Config.AutoFarmDragonstorm) then return end
             if type(args) ~= "table" or args.Context ~= "SpawnEmber" or type(args.Embers) ~= "table" then return end
             task.spawn(function()
-                for _, cf in ipairs(args.Embers) do
+                -- Brief wait for EffectContainer.Ember to clone the moving model into workspace
+                task.wait(0.15)
+                local chased = false
+                for _ = 1, 5 do
                     if not isAlive() then break end
-                    if typeof(cf) == "CFrame" then
-                        safeMoveTo(cf + Vector3.new(0, 2, 0))
-                        task.wait(0.28)
-                        pcall(function() de:FireServer() end)
+                    if chaseLiveBlazeEmberOnce() then
+                        chased = true
+                    else
+                        break
+                    end
+                end
+                if not chased then
+                    for _, cf in ipairs(args.Embers) do
+                        if not isAlive() then break end
+                        if typeof(cf) == "CFrame" then
+                            safeMoveTo(cf + Vector3.new(0, 1.5, 0))
+                            task.wait(0.25)
+                            pcall(function() de:FireServer() end)
+                        end
                     end
                 end
                 local inv = Polar.Inventory or getgenv().PolarInventory
                 if inv and type(inv.Refresh) == "function" then pcall(inv.Refresh, true) end
                 task.defer(function() pcall(Dojo.FetchSnapshot, true) end)
+            end)
+        end))
+    end
+
+    -- Exact official Dragon Hunter completion / ember pickup detector (read-only!)
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    local nStack = pg and pg:FindFirstChild("Notifications") and pg.Notifications:FindFirstChild("NotificationStack")
+    if nStack then
+        table.insert(_conns, nStack.DescendantAdded:Connect(function(inst)
+            if not isAlive() then return end
+            if not (Config.AutoBlazeEmbers or Config.AutoFarmDragonstorm) then return end
+            if not inst:IsA("TextLabel") then return end
+            task.defer(function()
+                if not inst.Parent then return end
+                local txt = string.lower(tostring(inst.Text or ""))
+                if string.find(txt, "head back to the dojo", 1, true) then
+                    State.HunterDoneSignal = true
+                    stopOwnedTreeFarm("Head back to Dojo")
+                elseif string.find(txt, "obtained", 1, true) and string.find(txt, "blaze ember", 1, true) then
+                    State.HunterEmbersThisQuest += 1
+                    local inv = Polar.Inventory or getgenv().PolarInventory
+                    if inv and type(inv.Refresh) == "function" then pcall(inv.Refresh, true) end
+                end
             end)
         end))
     end
@@ -1131,7 +1304,17 @@ local function BuildUI()
         Callback = function(v)
             Config.AutoBlazeEmbers = (v == true)
             syncForgeIntent()
-            if v then Dojo.DragonHunter("RequestQuest", false) else cancelMove() end
+            if v then
+                State.HunterStartEmbers = getLiveEmberCount()
+                State.HunterEmbersThisQuest = 0
+                State.HunterDoneSignal = false
+                State.HunterQuestType = nil
+                State.HunterQuestText = "None"
+                State.HunterQuestStartedAt = os.clock()
+            else
+                stopOwnedTreeFarm("Auto Blaze Embers OFF")
+                cancelMove()
+            end
         end,
     })
     Sec:AddToggle({

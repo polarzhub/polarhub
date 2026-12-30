@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 27,
-    Current = "1.5.27",
-    Tag = "v1.5.27",
+    Patch = 28,
+    Current = "1.5.28",
+    Tag = "v1.5.28",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 177,
+    BuildNumber = 178,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.28",
+            date = "2026-12-30",
+            highlights = {
+                "Fix Blaze Embers: fin de spam de Tree Farm (Silent + IsRunning)",
+                "Deteccion exacta de fin de mision (+3 embers / aviso Dojo)",
+                "Persecucion viva de BlazeEmber (EffectContainer.Ember)",
+            },
+        },
         {
             version = "1.5.27",
             date = "2026-12-30",
