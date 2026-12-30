@@ -3618,6 +3618,28 @@ pcall(function()
 	end
 end)
 
+-- Cargar motor global de Codigos categorizados y auto-escaner 1x/servidor (TabMisc -> CODES)
+pcall(function()
+	local codesLoaded = nil
+	if type(getgenv().PolarLoadScript) == "function" then
+		local ok, res = getgenv().PolarLoadScript("polar_codes.lua")
+		if ok then codesLoaded = res end
+	end
+	if not codesLoaded and isfile and readfile then
+		for _, p in ipairs({ "polar_codes.lua", "polarhub_repo/polar_codes.lua" }) do
+			if isfile(p) then
+				codesLoaded = loadstring(readfile(p), "@polar_codes.lua")()
+				if codesLoaded then break end
+			end
+		end
+	end
+	if not codesLoaded then
+		local base = getgenv().PolarBaseURL or "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/"
+		local buster = getgenv().PolarCacheBuster or ("?t=" .. tostring(os.time()))
+		codesLoaded = loadstring(game:HttpGet(base .. "polar_codes.lua" .. buster), "@polar_codes.lua")()
+	end
+end)
+
 -- Cargar motor global de Alertas & Discord Webhook conectado a Polar.Timers (TabMisc)
 pcall(function()
 	local alertsLoaded = nil

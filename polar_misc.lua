@@ -825,32 +825,6 @@ local function BuildUI()
             end
         end,
     })
-    _ui.ParaCodes = SecAcc:AddParagraph({ Title = "Code Redeemer", Text = "Ready (19 XP/Beli codes)" })
-    SecAcc:AddToggle({
-        Name = "Include Reset Codes",
-        Default = Misc.IncludeResetCodes,
-        Callback = function(v) Misc.IncludeResetCodes = (v == true) end,
-    })
-    SecAcc:AddButton({
-        Name = "Redeem All Codes",
-        Callback = function() task.spawn(Misc.RedeemAllCodes) end,
-    })
-    SecAcc:AddTextBox({
-        Name = "Custom Code",
-        Placeholder = "Enter code...",
-        Default = "",
-        Callback = function(v) Misc.CustomCode = tostring(v or "") end,
-    })
-    SecAcc:AddButton({
-        Name = "Redeem Code",
-        Callback = function()
-            task.spawn(function()
-                local _, msg = Misc.RedeemCode(Misc.CustomCode)
-                setPara(_ui.ParaCodes, "Last: " .. tostring(msg))
-                notify("Codes", tostring(msg), 3)
-            end)
-        end,
-    })
 end
 
 pcall(BuildUI)

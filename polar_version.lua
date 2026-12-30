@@ -17,18 +17,26 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 10,
-    Current = "1.5.10",
-    Tag = "v1.5.10",
+    Patch = 11,
+    Current = "1.5.11",
+    Tag = "v1.5.11",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 160,
+    BuildNumber = 161,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.11",
+            date = "2026-12-30",
+            highlights = {
+                "Nuevo modulo global polar_codes.lua (25 codigos activos Update 31: 18 EXP, 3 Beli, 3 Reset, 1 Title, listo para Fragmentos)",
+                "Botones especificos por categoria (2x EXP / Beli / Fragments / Title / Reset / All Safe) + selector individual + auto-escaner multi-fuente (Beebom + PocketTactics) de 1 sola ejecucion tras 5 min por servidor",
+            },
+        },
         {
             version = "1.5.10",
             date = "2026-12-30",

@@ -347,6 +347,7 @@ function Info.CollectModulesStatus()
         { name = "World Timers", ok = ((Polar.Timers or env.PolarTimers) ~= nil and (Polar.Timers or env.PolarTimers)._Loaded == true) },
         { name = "Server Hop", ok = ((Polar.ServerHop or env.PolarServerHop) ~= nil and (Polar.ServerHop or env.PolarServerHop)._Loaded == true) },
         { name = "Misc QoL", ok = ((Polar.Misc or env.PolarMisc) ~= nil and (Polar.Misc or env.PolarMisc)._Loaded == true) },
+        { name = "Codes", ok = ((Polar.Codes or env.PolarCodes) ~= nil and (Polar.Codes or env.PolarCodes)._Loaded == true) },
         { name = "Alerts/Webhook", ok = ((Polar.Alerts or env.PolarAlerts) ~= nil and (Polar.Alerts or env.PolarAlerts)._Loaded == true) },
         { name = "Info", ok = true, extra = "v" .. tostring(myInfoSession) },
         { name = "Integrity V2", ok = (Polar.Diagnostics ~= nil and Polar.Diagnostics._IntegrityV2 == true) },
