@@ -244,6 +244,300 @@ local function combatContextCurrent(opts)
     return true
 end
 
+-- Owner-scoped NPC clustering. Combat owns selection, temporary physics changes,
+-- stabilization, and restoration so consumers only describe their target policy.
+PolarCombat._mobClusterOwners = PolarCombat._mobClusterOwners or {}
+PolarCombat._mobClusterStates = PolarCombat._mobClusterStates or setmetatable({}, { __mode = "k" })
+
+local function isClusterMobOwned(hrp)
+    if not hrp or not hrp.Parent then return false end
+    if type(isnetworkowner) == "function" then
+        local ok, owned = pcall(isnetworkowner, hrp)
+        if ok then return owned == true end
+    end
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    return root ~= nil and (hrp.Position - root.Position).Magnitude <= 35
+end
+
+local function clusterNameMatches(mobName, targetName, matcher)
+    if type(matcher) == "function" then
+        local ok, matches = pcall(matcher, mobName, targetName)
+        return ok and matches == true
+    end
+    local lowerMob = string.lower(tostring(mobName or ""))
+    if type(targetName) == "table" then
+        for _, needle in ipairs(targetName) do
+            needle = string.lower(tostring(needle or ""))
+            if needle ~= "" and string.find(lowerMob, needle, 1, true) then return true end
+        end
+        return false
+    end
+    local lowerTarget = string.lower(tostring(targetName or ""))
+    return lowerTarget ~= "" and string.find(lowerMob, lowerTarget, 1, true) ~= nil
+end
+
+local function saveClusterMobState(mob, hum)
+    local record = PolarCombat._mobClusterStates[mob]
+    if record then return record end
+    record = { hum = hum, owners = {}, parts = {} }
+    if hum then
+        record.walkSpeed = hum.WalkSpeed
+        record.jumpPower = hum.JumpPower
+        record.jumpHeight = hum.JumpHeight
+        record.useJumpPower = hum.UseJumpPower
+    end
+    for _, part in ipairs(mob:GetDescendants()) do
+        if part:IsA("BasePart") then
+            record.parts[part] = {
+                canCollide = part.CanCollide,
+                canTouch = part.CanTouch,
+                canQuery = part.CanQuery,
+            }
+        end
+    end
+    PolarCombat._mobClusterStates[mob] = record
+    return record
+end
+
+local function restoreClusterMobState(mob)
+    local record = PolarCombat._mobClusterStates[mob]
+    PolarCombat._mobClusterStates[mob] = nil
+    if not record or not mob or not mob.Parent then return end
+    local hum = record.hum
+    if hum and hum.Parent then
+        pcall(function()
+            if record.walkSpeed ~= nil then hum.WalkSpeed = record.walkSpeed end
+            if record.useJumpPower ~= nil then hum.UseJumpPower = record.useJumpPower end
+            if record.jumpPower ~= nil then hum.JumpPower = record.jumpPower end
+            if record.jumpHeight ~= nil then hum.JumpHeight = record.jumpHeight end
+        end)
+    end
+    for part, state in pairs(record.parts or {}) do
+        if part and part.Parent then
+            pcall(function()
+                part.CanCollide = state.canCollide
+                part.CanTouch = state.canTouch
+                part.CanQuery = state.canQuery
+            end)
+        end
+    end
+end
+
+local function releaseClusterMobOwner(owner, mob)
+    local ownerState = PolarCombat._mobClusterOwners[owner]
+    if not ownerState then return false end
+    local record = PolarCombat._mobClusterStates[mob]
+    ownerState.mobs[mob] = nil
+    if record then
+        record.owners[owner] = nil
+        if next(record.owners) == nil then restoreClusterMobState(mob) end
+    end
+    if next(ownerState.mobs) == nil then PolarCombat._mobClusterOwners[owner] = nil end
+    return true
+end
+
+local function lockClusterMob(owner, mob, hum)
+    local record = saveClusterMobState(mob, hum)
+    record.owners[owner] = true
+    for _, part in ipairs(mob:GetDescendants()) do
+        if part:IsA("BasePart") then
+            if record.parts[part] == nil then
+                record.parts[part] = {
+                    canCollide = part.CanCollide,
+                    canTouch = part.CanTouch,
+                    canQuery = part.CanQuery,
+                }
+            end
+            part.CanCollide = false
+            part.CanTouch = true
+            part.CanQuery = true
+        end
+    end
+    if hum then
+        hum.WalkSpeed = 0
+        hum.JumpPower = 0
+    end
+end
+
+local function clusterOwnerStillActive(owner)
+    local forge = getgenv().Polar and getgenv().Polar.Forge or getgenv().PolarForge
+    local taskObj = forge and forge.Tasks and forge.Tasks[owner]
+    if not taskObj then return true end
+    return type(forge.Owns) == "function" and forge:Owns(owner, "combat") == true
+end
+
+function PolarCombat:ReleaseMobCluster(owner, mob)
+    if type(owner) ~= "string" or owner == "" then return false end
+    if mob then return releaseClusterMobOwner(owner, mob) end
+    local ownerState = self._mobClusterOwners[owner]
+    if not ownerState then return false end
+    local mobs = {}
+    for trackedMob in pairs(ownerState.mobs) do mobs[#mobs + 1] = trackedMob end
+    for _, trackedMob in ipairs(mobs) do releaseClusterMobOwner(owner, trackedMob) end
+    self._mobClusterOwners[owner] = nil
+    return true
+end
+
+function PolarCombat:ReleaseAllMobClusters()
+    local owners = {}
+    for owner in pairs(self._mobClusterOwners) do owners[#owners + 1] = owner end
+    for _, owner in ipairs(owners) do self:ReleaseMobCluster(owner) end
+    return #owners
+end
+
+function PolarCombat:ClusterMobs(pivotPos, targetMobName, opts)
+    opts = type(opts) == "table" and opts or {}
+    local owner = tostring(opts.owner or "combat")
+    if not pivotPos or targetMobName == nil or not combatContextCurrent(opts) then
+        self:ReleaseMobCluster(owner)
+        return {}
+    end
+    if type(opts.isActive) == "function" then
+        local ok, active = pcall(opts.isActive)
+        if not ok or active ~= true then
+            self:ReleaseMobCluster(owner)
+            return {}
+        end
+    end
+
+    if opts.expandSimulationRadius == true then
+        pcall(function()
+            local setSimulationRadius = getgenv().setsimulationradius
+            if type(setSimulationRadius) == "function" then setSimulationRadius(math.huge, math.huge) end
+            if type(sethiddenproperty) == "function" and LocalPlayer then
+                sethiddenproperty(LocalPlayer, "SimulationRadius", 2000)
+                sethiddenproperty(LocalPlayer, "MaxSimulationRadius", 3000)
+            end
+        end)
+    end
+
+    local cluster = {}
+    local seen = {}
+    local maxTotal = math.clamp(math.floor(tonumber(opts.maxTotal) or 4), 1, 8)
+    local radius = math.max(0, tonumber(opts.radius) or 250)
+    local yTolerance = math.max(0, tonumber(opts.yTolerance) or 45)
+    local now = os.clock()
+    local function tryAdd(mob, requireName)
+        if #cluster >= maxTotal or not mob or seen[mob] or not mob.Parent or not mob:IsA("Model") then return end
+        if requireName and not clusterNameMatches(mob.Name, targetMobName, opts.matches) then return end
+        if type(opts.excludeUntil) == "table" and (tonumber(opts.excludeUntil[mob]) or 0) > now then return end
+        local hum = mob:FindFirstChildOfClass("Humanoid")
+        local root = mob:FindFirstChild("HumanoidRootPart")
+        if not hum or hum.Health <= 0 or not root or not isClusterMobOwned(root) then return end
+        local offset = root.Position - pivotPos
+        if math.abs(offset.Y) > yTolerance or offset.Magnitude > radius then return end
+        seen[mob] = true
+        cluster[#cluster + 1] = mob
+    end
+
+    if opts.primaryTarget then tryAdd(opts.primaryTarget, false) end
+    if opts.bring ~= false and #cluster < maxTotal then
+        local enemies = workspace:FindFirstChild("Enemies")
+        if enemies then
+            for _, mob in ipairs(enemies:GetChildren()) do
+                tryAdd(mob, true)
+                if #cluster >= maxTotal then break end
+            end
+        end
+    end
+
+    if #cluster == 0 then
+        self:ReleaseMobCluster(owner)
+        return cluster
+    end
+
+    local ownerState = self._mobClusterOwners[owner]
+    if not ownerState then ownerState = { mobs = {} }; self._mobClusterOwners[owner] = ownerState end
+    ownerState.center = pivotPos
+    ownerState.mobs = ownerState.mobs or {}
+    ownerState.lastUpdate = now
+    local nextSet = {}
+    for _, mob in ipairs(cluster) do nextSet[mob] = true end
+    local stale = {}
+    for trackedMob in pairs(ownerState.mobs) do
+        if not nextSet[trackedMob] then stale[#stale + 1] = trackedMob end
+    end
+    for _, trackedMob in ipairs(stale) do releaseClusterMobOwner(owner, trackedMob) end
+    ownerState = self._mobClusterOwners[owner] or { mobs = {} }
+    ownerState.center = pivotPos
+    ownerState.options = {
+        radius = radius,
+        yTolerance = yTolerance,
+        maxTotal = maxTotal,
+        offsetRadius = math.clamp(tonumber(opts.offsetRadius) or 0.75, 0, 4),
+        idleTimeout = math.clamp(tonumber(opts.idleTimeout) or 1, 0.25, 5),
+        isActive = opts.isActive,
+    }
+    ownerState.mobs = ownerState.mobs or {}
+    self._mobClusterOwners[owner] = ownerState
+    for _, mob in ipairs(cluster) do
+        ownerState.mobs[mob] = true
+        local hum = mob:FindFirstChildOfClass("Humanoid")
+        lockClusterMob(owner, mob, hum)
+    end
+    return cluster
+end
+
+local function stabilizeOwnedMobClusters()
+    local releaseOwners = {}
+    for owner, ownerState in pairs(PolarCombat._mobClusterOwners) do
+        local options = ownerState.options or {}
+        local active = clusterOwnerStillActive(owner)
+            and (os.clock() - (ownerState.lastUpdate or 0)) <= (options.idleTimeout or 1)
+        if active and type(options.isActive) == "function" then
+            local ok, result = pcall(options.isActive)
+            active = ok and result == true
+        end
+        if not active then
+            releaseOwners[#releaseOwners + 1] = owner
+        else
+            local live = {}
+            for mob in pairs(ownerState.mobs) do
+                local hum = mob and mob.Parent and mob:FindFirstChildOfClass("Humanoid")
+                local root = mob and mob.Parent and mob:FindFirstChild("HumanoidRootPart")
+                if hum and hum.Health > 0 and root and isClusterMobOwned(root) then
+                    live[#live + 1] = mob
+                else
+                    releaseClusterMobOwner(owner, mob)
+                end
+            end
+            local center = ownerState.center
+            local count = #live
+            if center and count > 0 then
+                for i, mob in ipairs(live) do
+                    local hum = mob:FindFirstChildOfClass("Humanoid")
+                    local root = mob:FindFirstChild("HumanoidRootPart")
+                    if hum and root then
+                        for _, child in ipairs(root:GetChildren()) do
+                            if child:IsA("BodyVelocity") or child:IsA("BodyPosition") or child:IsA("BodyGyro")
+                                or child:IsA("BodyThrust") or child:IsA("LinearVelocity") or child:IsA("VectorForce")
+                                or child:IsA("AlignPosition") or child:IsA("AlignOrientation") then
+                                pcall(function() child:Destroy() end)
+                            end
+                        end
+                        root.AssemblyLinearVelocity = Vector3.zero
+                        root.AssemblyAngularVelocity = Vector3.zero
+                        local angle = (i - 1) * (2 * math.pi / count)
+                        local spread = (count > 1) and (options.offsetRadius or 0.75) or 0
+                        local offset = Vector3.new(math.cos(angle) * spread, 0, math.sin(angle) * spread)
+                        root.CFrame = CFrame.new(center + offset)
+                        lockClusterMob(owner, mob, hum)
+                        pcall(function()
+                            local state = hum:GetState()
+                            if state == Enum.HumanoidStateType.FallingDown or state == Enum.HumanoidStateType.Ragdoll
+                                or state == Enum.HumanoidStateType.Freefall then
+                                hum:ChangeState(Enum.HumanoidStateType.RunningNoPhysics)
+                            end
+                        end)
+                    end
+                end
+            end
+        end
+    end
+    for _, owner in ipairs(releaseOwners) do PolarCombat:ReleaseMobCluster(owner) end
+end
+
 -- AcquireHover(root, opts): unica BodyVelocity del jugador compartida entre modulos
 --   opts.owner (string): etiqueta del modulo dueno ("core_farm", "mastery", "tree_farm", "sea3", "combat")
 --   opts.maxForce (Vector3): por defecto 1e9
@@ -768,15 +1062,28 @@ getgenv()._PolarCombatSteppedConn = RunService.Stepped:Connect(function()
     end
 end)
 
+if getgenv()._PolarCombatMobClusterConn then
+    pcall(function() getgenv()._PolarCombatMobClusterConn:Disconnect() end)
+    getgenv()._PolarCombatMobClusterConn = nil
+end
+getgenv()._PolarCombatMobClusterConn = RunService.Heartbeat:Connect(function()
+    pcall(stabilizeOwnedMobClusters)
+end)
+
 -- Expose globally under Polar namespace
 local Polar = getgenv().Polar or {}
 getgenv().Polar = Polar
+local previousCombat = Polar.Combat or getgenv().PolarCombat
+if previousCombat and previousCombat ~= PolarCombat and type(previousCombat.ReleaseAllMobClusters) == "function" then
+    pcall(previousCombat.ReleaseAllMobClusters, previousCombat)
+end
 Polar.Combat = PolarCombat
 getgenv().PolarCombat = PolarCombat
 if Polar.Forge and type(Polar.Forge.RegisterModule) == "function" then
     pcall(Polar.Forge.RegisterModule, Polar.Forge, "combat", PolarCombat, {
         "GetValidHitPart", "SetAimTarget", "ResetDebounces", "AcquireHover",
         "MaintainHover", "ReleaseHover", "EnsureBuso", "ExecuteAttack", "CastKey",
+        "ClusterMobs", "ReleaseMobCluster", "ReleaseAllMobClusters",
     })
 end
 

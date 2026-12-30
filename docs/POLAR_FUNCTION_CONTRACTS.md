@@ -71,6 +71,31 @@ Forge:RegisterFunction({
 
 `run(ctx)` debe avanzar el trabajo de forma acotada y volver al supervisor. Después de cada espera, tween o llamada que pueda tardar, comprueba `ctx:IsCurrent()` antes de iniciar la siguiente acción. `ctx:Use` devuelve primero `ok`; el resto son los valores que devolvió el proveedor. Por eso hay que distinguir una llamada fallida (`ok == false`) de una llamada correcta cuyo resultado sea `nil`.
 
+### Agrupado de NPCs por Polar Combat
+
+Polar Combat es el dueño de la selección, agrupado, estabilización y restauración temporal de NPCs. Un consumidor declara `ClusterMobs` y entrega el objetivo, un predicado de nombres opcional y un dueño estable. La llamada devuelve la lista que se puede pasar a `ExecuteAttack` mediante `extraMobs`:
+
+```lua
+local okCluster, cluster = ctx:Use("combat", "ClusterMobs", root.Position, { "venomous assailant" }, {
+    primaryTarget = target,
+    bring = true,
+    maxTotal = 4,
+    radius = 250,
+    yTolerance = 45,
+})
+if not okCluster or not ctx:IsCurrent() then return end
+
+ctx:Use("combat", "ExecuteAttack", target, hitPart, {
+    owner = ctx.id,
+    extraMobs = cluster,
+    maxAoE = 6,
+})
+```
+
+`ClusterMobs(pivot, names, opts)` acepta `primaryTarget`, `bring`, `maxTotal`, `radius`, `yTolerance`, `offsetRadius`, `idleTimeout`, `matches`, `excludeUntil` e `isActive`. Mantiene el tope predeterminado de cuatro NPCs y solo agrupa NPCs vivos con network ownership local dentro del radio y la altura indicados. `idleTimeout` libera automáticamente un cluster si el consumidor deja de renovarlo. Las opciones que se pasan como último argumento a `ctx:Use` reciben el contexto actual automáticamente. La estabilización queda vinculada al dueño Forge y al lease de `combat`, así que no depende de guardar un contexto de un solo paso.
+
+Al cambiar de objetivo, terminar o suspender, llama `combat:ReleaseMobCluster(ctx.id)` desde el ciclo de limpieza. Polar Combat restaura los valores que guardó de velocidad, salto y colisiones cuando el último dueño libera ese NPC. `PolarMastery:ClusterMobs` queda como fachada compatible y delega en la misma API; no mantengas una segunda implementación de agrupado dentro de un consumidor.
+
 ### Campos del contrato
 
 | Campo | Uso |

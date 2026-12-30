@@ -344,89 +344,47 @@ local function isMobOwned(hrp)
     return (pRoot and (hrp.Position - pRoot.Position).Magnitude <= 35) or false
 end
 
+local function getCombatClusterProvider()
+    local Polar = getgenv().Polar
+    local combat = (Polar and Polar.Combat) or getgenv().PolarCombat
+    if combat and type(combat.ClusterMobs) == "function" then return combat end
+    return nil
+end
+
 local function recordAndLockMobState(mob, hum)
-    local entry = savedMobStates[mob]
-    if not entry then
-        entry = {
-            hum = hum,
-            ws = (hum.WalkSpeed and hum.WalkSpeed > 0) and hum.WalkSpeed or 30,
-            jp = (hum.JumpPower and hum.JumpPower > 0) and hum.JumpPower or 50,
-            parts = {}
-        }
-        for _, part in ipairs(mob:GetChildren()) do
-            if part:IsA("BasePart") then
-                entry.parts[part] = part.CanCollide
-            end
-        end
-        savedMobStates[mob] = entry
+    if not mob or not hum or not mob.Parent then return false end
+    local root = mob:FindFirstChild("HumanoidRootPart")
+    local combat = getCombatClusterProvider()
+    if not root or not combat then return false end
+    local ok, cluster = pcall(combat.ClusterMobs, combat, root.Position, mob.Name, {
+        owner = "mastery",
+        primaryTarget = mob,
+        bring = false,
+        maxTotal = 1,
+        radius = 0,
+        yTolerance = 0,
+    })
+    if ok and type(cluster) == "table" and #cluster > 0 then
+        savedMobStates[mob] = true
+        return true
     end
-
-    for _, part in ipairs(mob:GetChildren()) do
-        if part:IsA("BasePart") then
-            if entry.parts[part] == nil then
-                entry.parts[part] = part.CanCollide
-            end
-            part.CanCollide = false
-            part.CanTouch = true
-            part.CanQuery = true
-        end
-    end
-
-    hum.WalkSpeed = 0
-    hum.JumpPower = 0
+    return false
 end
 
 local function releaseMob(mob)
-    local entry = savedMobStates[mob]
     savedMobStates[mob] = nil
-    if not mob or not mob.Parent then return end
-
-    local hum = (entry and entry.hum) or mob:FindFirstChildOfClass("Humanoid")
-    if hum and hum.Parent then
-        local targetWS = (entry and entry.ws and entry.ws > 0) and entry.ws or 30
-        local targetJP = (entry and entry.jp and entry.jp > 0) and entry.jp or 50
-        pcall(function()
-            hum.WalkSpeed = targetWS
-            hum.JumpPower = targetJP
-        end)
-    end
-
-    if entry and entry.parts then
-        for part, origCollide in pairs(entry.parts) do
-            if part and part.Parent then
-                pcall(function()
-                    part.CanCollide = (origCollide ~= nil) and origCollide or true
-                    part.CanTouch = true
-                    part.CanQuery = true
-                end)
-            end
-        end
-    else
-        for _, part in ipairs(mob:GetChildren()) do
-            if part:IsA("BasePart") then
-                pcall(function()
-                    part.CanCollide = true
-                    part.CanTouch = true
-                    part.CanQuery = true
-                end)
-            end
-        end
+    local combat = getCombatClusterProvider()
+    if combat and type(combat.ReleaseMobCluster) == "function" then
+        pcall(combat.ReleaseMobCluster, combat, "mastery", mob)
     end
 end
 
 local function releaseAllTrackedMobs()
-    local toRelease = {}
-    for mob in pairs(savedMobStates) do
-        table.insert(toRelease, mob)
+    local combat = getCombatClusterProvider()
+    if combat and type(combat.ReleaseMobCluster) == "function" then
+        pcall(combat.ReleaseMobCluster, combat, "mastery")
     end
-    for _, mob in ipairs(toRelease) do
-        releaseMob(mob)
-    end
-    if PolarMastery.ActiveClusterMobs then
-        for _, mob in ipairs(PolarMastery.ActiveClusterMobs) do
-            releaseMob(mob)
-        end
-    end
+    table.clear(savedMobStates)
     PolarMastery.ActiveClusterMobs = {}
     table.clear(targetDamageWatch)
 end
@@ -523,75 +481,6 @@ function PolarMastery:StopAll()
     end
 end
 
--- Inmovilizador continuo de NPCs (solo cuando el cliente tiene network ownership real)
-local function stabilizeClusterMobs()
-    local isActive = PolarMastery.AutoBones or PolarMastery.AutoFarm or PolarMastery.AutoFarmBoss or PolarMastery.AutoKillAllBosses
-    if not isActive or not PolarMastery.ActiveClusterMobs then return end
-
-    -- Si CurrentTarget no tiene network ownership, seguir su posicion real en el servidor
-    local curTarget = PolarMastery.CurrentTarget
-    if curTarget and curTarget.Parent then
-        local cHum = curTarget:FindFirstChildOfClass("Humanoid")
-        local cRoot = curTarget:FindFirstChild("HumanoidRootPart")
-        if cHum and cHum.Health > 0 and cRoot and not isMobOwned(cRoot) then
-            PolarMastery.ClusterCenterPos = cRoot.Position
-            if PolarMastery.TargetHoverCFrame and not PolarMastery.IsTraveling then
-                PolarMastery.TargetHoverCFrame = CFrame.new(cRoot.Position + Vector3.new(0, PolarMastery.HoverHeight or 16.5, 0))
-            end
-        end
-    end
-
-    local cluster = PolarMastery.ActiveClusterMobs
-    local center = PolarMastery.ClusterCenterPos
-    if not center or #cluster == 0 then return end
-
-    -- Filtrar primero los mobs que realmente poseen network ownership
-    local ownedMobs = {}
-    for _, mob in ipairs(cluster) do
-        if mob and mob.Parent and mob:IsA("Model") then
-            local hum = mob:FindFirstChildOfClass("Humanoid")
-            local hrp = mob:FindFirstChild("HumanoidRootPart")
-            if hum and hrp and hum.Health > 0 and isMobOwned(hrp) then
-                table.insert(ownedMobs, mob)
-            elseif savedMobStates[mob] then
-                releaseMob(mob)
-            end
-        elseif savedMobStates[mob] then
-            releaseMob(mob)
-        end
-    end
-
-    local ownedCount = #ownedMobs
-    for i, mob in ipairs(ownedMobs) do
-        local hum = mob:FindFirstChildOfClass("Humanoid")
-        local hrp = mob:FindFirstChild("HumanoidRootPart")
-        if hum and hrp and hum.Health > 0 then
-            for _, ch in ipairs(hrp:GetChildren()) do
-                if ch:IsA("BodyVelocity") or ch:IsA("BodyPosition") or ch:IsA("BodyGyro") or ch:IsA("BodyThrust")
-                   or ch:IsA("LinearVelocity") or ch:IsA("VectorForce") or ch:IsA("AlignPosition") or ch:IsA("AlignOrientation") then
-                    pcall(function() ch:Destroy() end)
-                end
-            end
-
-            hrp.AssemblyLinearVelocity = Vector3.zero
-            hrp.AssemblyAngularVelocity = Vector3.zero
-
-            local angle = (i - 1) * (2 * math.pi / math.max(1, ownedCount))
-            local offset = (ownedCount > 1) and Vector3.new(math.cos(angle) * 0.75, 0, math.sin(angle) * 0.75) or Vector3.zero
-            hrp.CFrame = CFrame.new(center + offset)
-
-            recordAndLockMobState(mob, hum)
-
-            pcall(function()
-                local st = hum:GetState()
-                if st == Enum.HumanoidStateType.FallingDown or st == Enum.HumanoidStateType.Ragdoll or st == Enum.HumanoidStateType.Freefall then
-                    hum:ChangeState(Enum.HumanoidStateType.RunningNoPhysics)
-                end
-            end)
-        end
-    end
-end
-
 local function updateHoverEngine()
     local isActive = PolarMastery.AutoBones or PolarMastery.AutoFarm or PolarMastery.AutoFarmBoss or PolarMastery.AutoKillAllBosses
     local char = LocalPlayer.Character
@@ -657,7 +546,6 @@ table.insert(PolarMastery._Connections, RunService.Stepped:Connect(function()
                 end
             end
         end
-        pcall(stabilizeClusterMobs)
     else
         restoreHoverCharCollisions()
     end
@@ -686,7 +574,6 @@ end
 
 table.insert(PolarMastery._Connections, RunService.Heartbeat:Connect(function()
     pcall(updateHoverEngine)
-    pcall(stabilizeClusterMobs)
     pcall(pulseHeartbeatM1)
 end))
 
@@ -1059,75 +946,34 @@ local function SafeMasteryTeleport(cf, root)
 end
 
 function PolarMastery:ClusterMobs(pivotPos, targetMobName)
-    if not targetMobName or not pivotPos then return end
+    if not targetMobName or not pivotPos then
+        releaseAllTrackedMobs()
+        return {}
+    end
     local now = os.clock()
-    if (now - (self.LastClusterTime or 0)) < 0.25 then return end
+    if (now - (self.LastClusterTime or 0)) < 0.25 then return self.ActiveClusterMobs or {} end
     self.LastClusterTime = now
-
-    local enemies = workspace:FindFirstChild("Enemies")
-    if not enemies then return end
-
-    pcall(function()
-        if setsimulationradius then
-            setsimulationradius(math.huge, math.huge)
-        end
-        if sethiddenproperty and LocalPlayer then
-            sethiddenproperty(LocalPlayer, "SimulationRadius", 2000)
-            sethiddenproperty(LocalPlayer, "MaxSimulationRadius", 3000)
-        end
-    end)
-
-    local cluster = {}
-    if self.CurrentTarget and self.CurrentTarget.Parent then
-        local cHum = self.CurrentTarget:FindFirstChildOfClass("Humanoid")
-        local cHrp = self.CurrentTarget:FindFirstChild("HumanoidRootPart")
-        if cHum and cHum.Health > 0 and cHrp and isMobOwned(cHrp) then
-            table.insert(cluster, self.CurrentTarget)
-        elseif savedMobStates[self.CurrentTarget] then
-            releaseMob(self.CurrentTarget)
-        end
+    local combat = getCombatClusterProvider()
+    if not combat then
+        self.ActiveClusterMobs = {}
+        table.clear(savedMobStates)
+        return {}
     end
-
-    local maxTotal = 4 -- Estrictamente 3 a 4 mobs en total con ownership real
-
-    if self.BringMonster then
-        local nowCluster = os.clock()
-        for _, mob in ipairs(enemies:GetChildren()) do
-            if #cluster >= maxTotal then break end
-            if mob ~= self.CurrentTarget and mob:IsA("Model") and (unhittableUntil[mob] or 0) <= nowCluster then
-                if MatchesEnemyName(mob.Name, targetMobName) then
-                    local hum = mob:FindFirstChildOfClass("Humanoid")
-                    local hrp = mob:FindFirstChild("HumanoidRootPart")
-                    if hum and hum.Health > 0 and hrp then
-                        local yDiff = math.abs(hrp.Position.Y - pivotPos.Y)
-                        local dist = (hrp.Position - pivotPos).Magnitude
-                        if yDiff < 45 and dist <= (self.BringRadius or 250) and isMobOwned(hrp) then
-                            table.insert(cluster, mob)
-                        elseif savedMobStates[mob] then
-                            releaseMob(mob)
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    -- Liberar mobs que ya salieron del cluster activo para evitar NPCs congelados/desincronizados
-    local inCluster = {}
-    for _, mob in ipairs(cluster) do
-        inCluster[mob] = true
-    end
-    local stale = {}
-    for mob in pairs(savedMobStates) do
-        if not inCluster[mob] then
-            table.insert(stale, mob)
-        end
-    end
-    for _, mob in ipairs(stale) do
-        releaseMob(mob)
-    end
-
-    self.ActiveClusterMobs = cluster
+    local ok, cluster = pcall(combat.ClusterMobs, combat, pivotPos, targetMobName, {
+        owner = "mastery",
+        primaryTarget = self.CurrentTarget,
+        bring = self.BringMonster == true,
+        maxTotal = 4,
+        radius = self.BringRadius or 250,
+        yTolerance = 45,
+        matches = MatchesEnemyName,
+        excludeUntil = unhittableUntil,
+        expandSimulationRadius = true,
+    })
+    self.ActiveClusterMobs = (ok and type(cluster) == "table") and cluster or {}
+    table.clear(savedMobStates)
+    for _, mob in ipairs(self.ActiveClusterMobs) do savedMobStates[mob] = true end
+    return self.ActiveClusterMobs
 end
 
 -- ==============================================================================
@@ -1357,9 +1203,7 @@ local function engageCombatTarget(targetMob, root, clusterName, useClustering)
             end
             PolarMastery.ActiveClusterMobs = { targetMob }
         else
-            if savedMobStates[targetMob] then
-                releaseMob(targetMob)
-            end
+            releaseAllTrackedMobs()
             PolarMastery.ClusterCenterPos = targetPos
             PolarMastery.ActiveClusterMobs = {}
         end

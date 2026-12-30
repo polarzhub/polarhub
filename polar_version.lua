@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 8,
-    Patch = 0,
-    Current = "1.8.0",
-    Tag = "v1.8.0",
+    Patch = 1,
+    Current = "1.8.1",
+    Tag = "v1.8.1",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 180,
+    BuildNumber = 181,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.8.1",
+            date = "2026-12-30",
+            highlights = {
+                "Polar Combat centraliza ClusterMobs con restauracion por propietario",
+                "Auto Blaze agrupa Venomous Assailants y Hydra Enforcers antes del ataque",
+                "Mastery conserva ClusterMobs como fachada compatible",
+            },
+        },
         {
             version = "1.8.0",
             date = "2026-12-30",

@@ -830,6 +830,7 @@ local BUILTIN_PROVIDERS = {
     { id = "combat", key = "Combat", aliases = { "PolarCombat" }, resource = "combat", methods = {
         MaintainHover = "colon", ReleaseHover = "colon", ExecuteAttack = "colon", CastKey = "colon",
         GetValidHitPart = "colon", SetAimTarget = "colon", EnsureBuso = "colon",
+        ClusterMobs = "colon", ReleaseMobCluster = "colon", ReleaseAllMobClusters = "colon",
     } },
     { id = "inventory", key = "Inventory", aliases = { "PolarInventory" }, methods = {
         IsReady = "dot", Refresh = "dot", GetCount = "dot", HasItem = "dot", GetItemInfo = "dot",

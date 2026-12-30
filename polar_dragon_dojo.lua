@@ -351,6 +351,9 @@ local function releaseCombatHover()
     if cb and type(cb.ReleaseHover) == "function" then
         pcall(cb.ReleaseHover, cb, "dragon_dojo")
     end
+    if cb and type(cb.ReleaseMobCluster) == "function" then
+        pcall(cb.ReleaseMobCluster, cb, "dragon_dojo")
+    end
 end
 
 local function combatCall(methodName, ...)
@@ -363,7 +366,7 @@ local function combatCall(methodName, ...)
     return pcall(cb[methodName], cb, ...)
 end
 
-local function attackMob(mob, hrpTarget)
+local function attackMob(mob, hrpTarget, extraMobs)
     if not automationCurrent() then return false end
     local tool = nil
     if Polar and type(Polar.EquipTool) == "function" then
@@ -377,7 +380,12 @@ local function attackMob(mob, hrpTarget)
             local okPart, validPart = combatCall("GetValidHitPart", mob, {})
             if okPart and validPart then hitPart = validPart end
         end
-        local okA, did = combatCall("ExecuteAttack", mob, hitPart, { minCooldown = 0.03, owner = "dragon_dojo" })
+        local okA, did = combatCall("ExecuteAttack", mob, hitPart, {
+            minCooldown = 0.03,
+            owner = "dragon_dojo",
+            extraMobs = extraMobs,
+            maxAoE = 6,
+        })
         if okA and did then return true end
     end
     local now = os.clock()
@@ -1003,7 +1011,24 @@ local function stepHydraMobFarm(substrings, fallbackCF, label)
     end
     State.LastAction = label .. ": " .. mob.Name
     if not automationCurrent() then return false end
-    attackMob(mob, hrpM)
+    local clustered = nil
+    local okCluster, clusterResult = combatCall("ClusterMobs", hrpM.Position, substrings, {
+        owner = "dragon_dojo",
+        primaryTarget = mob,
+        bring = true,
+        maxTotal = 4,
+        radius = 250,
+        yTolerance = 45,
+        offsetRadius = 0.75,
+    })
+    if okCluster and type(clusterResult) == "table" then
+        clustered = clusterResult
+    end
+    if not automationCurrent() then
+        releaseCombatHover()
+        return false
+    end
+    attackMob(mob, hrpM, clustered)
     return true
 end
 
@@ -2011,7 +2036,7 @@ if Polar.Forge and type(Polar.Forge.Register) == "function" then
             id = "dragon_dojo",
             kind = "DojoAutomation",
             module = "polar_dragon_dojo",
-            providers = { combat = { "ExecuteAttack", "GetValidHitPart", "MaintainHover" } },
+            providers = { combat = { "ExecuteAttack", "GetValidHitPart", "MaintainHover", "ClusterMobs" } },
             forge = { maxStepSeconds = 180, maxResourceWaitSeconds = 900 },
             ui = { mode = "sync" },
             lifecycle = { disableOnBlock = false },
