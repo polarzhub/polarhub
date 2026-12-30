@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 32,
-    Current = "1.5.32",
-    Tag = "v1.5.32",
+    Patch = 33,
+    Current = "1.5.33",
+    Tag = "v1.5.33",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 182,
+    BuildNumber = 183,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.33",
+            date = "2026-12-30",
+            highlights = {
+                "Elite Hunter: respeta la espera del servidor y evita viajar a isla incorrecta",
+                "Purple Belt: reclama al confirmar 3 Elites aunque falte la mision cacheada",
+                "Elite: limita reintentos de viaje y vuelve a escanear al llegar",
+            },
+        },
         {
             version = "1.5.32",
             date = "2026-12-30",

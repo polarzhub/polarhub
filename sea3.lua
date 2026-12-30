@@ -310,6 +310,8 @@ end)
 -- ==================== 1. ELITE HUNTER & YAMA AUTOMATION ====================
 local EliteNames = {"Urban", "Deandre", "Diablo"}
 local AutoEliteRunning = false
+local LastEliteTravelAt = 0
+local LastEliteTravelIsland = nil
 
 Polar.LastEliteRawResponse = nil
 Polar.LastEliteInfo = nil
@@ -487,21 +489,30 @@ local EliteIslandFallbacks = {
 
 local function ExtractActiveEliteInfo(text)
     if type(text) ~= "string" then return nil, nil end
+    local lowerText = string.lower(text)
     local foundName, foundIsland = nil, nil
     for _, name in ipairs(EliteNames) do
-        if string.find(text, name, 1, true) then
+        if string.find(lowerText, string.lower(name), 1, true) then
             foundName = name
             break
         end
     end
     local islands = {"Floating Turtle", "Hydra Island", "Port Town", "Great Tree", "Haunted Castle", "Castle on the Sea", "Castle on Sea"}
     for _, isl in ipairs(islands) do
-        if string.find(text, isl, 1, true) then
+        if string.find(lowerText, string.lower(isl), 1, true) then
             foundIsland = isl
             break
         end
     end
     return foundName, foundIsland
+end
+
+local function IsEliteUnavailableResponse(text)
+    if type(text) ~= "string" then return false end
+    local lowerText = string.lower(text)
+    return string.find(lowerText, "don't have anything for you", 1, true) ~= nil
+        or string.find(lowerText, "come back later", 1, true) ~= nil
+        or string.find(lowerText, "nothing for you right now", 1, true) ~= nil
 end
 
 task.spawn(function()
@@ -516,6 +527,7 @@ task.spawn(function()
 
                         -- 1. Ensure Elite quest is accepted (or read from active GuideData/TrackedQuest)
                         local activeEliteName, activeIsland = nil, nil
+                        local eliteUnavailable = false
                         if Polar.HasEliteQuest and Polar.HasEliteQuest() then
                             activeEliteName, activeIsland = ExtractActiveEliteInfo(Polar.LastEliteRawResponse)
                             if not activeEliteName and Polar.QuestEngine and Polar.QuestEngine.GetActiveQuestTitle then
@@ -527,6 +539,7 @@ task.spawn(function()
                             local ok, res = Polar.SafeQueryEliteHunter(true)
                             if ok and type(res) == "string" then
                                 activeEliteName, activeIsland = ExtractActiveEliteInfo(res)
+                                eliteUnavailable = IsEliteUnavailableResponse(res)
                             end
                         end
 
@@ -538,6 +551,12 @@ task.spawn(function()
                         end
 
                         if not activeEliteName then
+                            if eliteUnavailable then
+                                getgenv().PolarFastAttackEnabled = false
+                                Polar.LastEliteInfo = { Available = false, Reason = "No Elite quest available yet" }
+                                task.wait(8)
+                                return
+                            end
                             task.wait(4)
                             return
                         end
@@ -564,6 +583,8 @@ task.spawn(function()
                         end
 
                         if targetElite and targetElite:FindFirstChild("HumanoidRootPart") then
+                            LastEliteTravelAt = 0
+                            LastEliteTravelIsland = nil
                             local char = LocalPlayer.Character
                             local myHrp = char and char:FindFirstChild("HumanoidRootPart")
                             local eHrp = targetElite.HumanoidRootPart
@@ -578,14 +599,25 @@ task.spawn(function()
                             VirtualUser:CaptureController()
                             VirtualUser:ClickButton1(Vector2.new(0, 0))
                         else
-                            if activeIsland and Polar.Teleport and Polar.Teleport.ToIsland then
-                                Polar.Teleport:ToIsland(activeIsland)
-                                task.wait(1.2)
-                            else
-                                local targetCF = (activeIsland and EliteIslandFallbacks[activeIsland]) or CFrame.new(-5417.6, 313.1, -2822.9)
-                                if Polar.Teleport then
-                                    Polar.Teleport:To(targetCF)
-                                    task.wait(1.2)
+                            getgenv().PolarFastAttackEnabled = false
+                            local islandKey = activeIsland or "Castle on the Sea"
+                            local targetCF = EliteIslandFallbacks[islandKey] or CFrame.new(-5417.6, 313.1, -2822.9)
+                            local char = LocalPlayer.Character
+                            local myHrp = char and char:FindFirstChild("HumanoidRootPart")
+                            local needsTravel = not myHrp or (myHrp.Position - targetCF.Position).Magnitude > 1400
+                            local now = os.clock()
+                            local teleport = Polar.Teleport
+                            local teleportBusy = teleport and teleport.IsTeleporting == true
+                            local islandChanged = LastEliteTravelIsland ~= islandKey
+                            local retryReady = (now - LastEliteTravelAt) >= 18
+                            local routeStalled = teleportBusy and (now - LastEliteTravelAt) >= 30
+                            if needsTravel and (not teleportBusy or routeStalled) and (islandChanged or retryReady) then
+                                LastEliteTravelAt = now
+                                LastEliteTravelIsland = islandKey
+                                if activeIsland and teleport and teleport.ToIsland then
+                                    teleport:ToIsland(activeIsland)
+                                elseif teleport then
+                                    teleport:To(targetCF)
                                 end
                             end
                         end

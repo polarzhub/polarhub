@@ -124,6 +124,7 @@ local State = {
     Snap = nil,
     LastFetchAt = 0,
     ActiveBeltQuest = nil,   -- { BeltName, QuestName, Progress, Goal, Description }
+    LastBeltClaimAttemptAt = 0,
     BeltTimeout = false,
     BeltCompleted = false,
     HunterQuestType = nil,   -- "trees" | "venom" | "enforcer" | "unknown"
@@ -1170,18 +1171,26 @@ local function stepDojoBeltLoop(snap)
             rawProgress = rawProgress.Progress or rawProgress.Current or rawProgress.Value
         end
         local progress = tonumber(rawProgress) or tonumber(q and q.Progress)
+        local goal = tonumber(q and q.Goal) or 3
         if q and progress then q.Progress = progress end
-        if not q or not progress or not tonumber(q.Goal) or progress < tonumber(q.Goal) then
-            State.LastAction = "Purple Belt: Elite Hunter " .. tostring(progress or (q and q.Progress) or 0) .. "/" .. tostring(q and q.Goal or "?")
+        if not progress or progress < goal then
+            State.LastAction = "Purple Belt: Elite Hunter " .. tostring(progress or (q and q.Progress) or 0) .. "/" .. tostring(goal)
             return true
         end
         restoreEliteAutomation()
         State.DelegatedAutomation = nil
+        q = q or { BeltName = "Purple", QuestName = "Defeat 3 Elite Pirates", Progress = progress, Goal = goal }
+        q.Progress = progress
+        q.Goal = goal
+        State.ActiveBeltQuest = q
     end
     if q and tonumber(q.Progress) and tonumber(q.Goal) and tonumber(q.Progress) >= tonumber(q.Goal) then
         State.Blocker = nil
         State.LastAction = "Belts: Claiming " .. tostring(belt)
-        Dojo.DojoTrainer(true, false)
+        if (os.clock() - (State.LastBeltClaimAttemptAt or 0)) >= 5 then
+            State.LastBeltClaimAttemptAt = os.clock()
+            Dojo.DojoTrainer(true, false)
+        end
         return true
     end
 
