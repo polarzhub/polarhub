@@ -60,6 +60,7 @@ local function isSea3()
 end
 
 local Config = {
+    FullyKitsune = false,
     AlertOnSpawn = true,
     ESPEnabled = false,
     AutoHuntIsland = false,
@@ -67,7 +68,7 @@ local Config = {
     AutoEmbers = false,
     TargetEmbers = 25,
     AutoPray = false,
-    MinPrayEmbers = 25,
+    MinPrayEmbers = 15,
     CollectHoverY = 2.0,
     AutoHopIfNoIsland = false,
     HopTimeoutSec = 180,
@@ -157,19 +158,49 @@ end
 function Kitsune.GetShrinePart(isl)
     isl = isl or Kitsune.FindIsland()
     if not isl then return nil end
-    -- Verified in BlueMoonClient:211: KitsuneIsland:FindFirstChild("optimizedcylinder")
+    -- Verified live on KitsuneIsland: ShrineDialogPart / ShrineDialogPart2 carry the real ProximityPrompt
+    -- (there are ~70 optimizedcylinder parts on the island!)
+    for _, nm in ipairs({ "ShrineDialogPart", "ShrineDialogPart2", "NeonShrinePart" }) do
+        local p = isl:FindFirstChild(nm)
+        if p and p:IsA("BasePart") then return p end
+    end
+    local sa = isl:FindFirstChild("ShrineActive")
+    if sa and sa:IsA("Model") then
+        local sp = sa.PrimaryPart or sa:FindFirstChildWhichIsA("BasePart", true)
+        if sp then return sp end
+    end
     local cyl = isl:FindFirstChild("optimizedcylinder")
     if cyl and cyl:IsA("BasePart") then return cyl end
-    for _, nm in ipairs({ "Shrine", "KitsuneStatue", "Statue", "Pedestal" }) do
-        local p = isl:FindFirstChild(nm, true)
-        if p then
-            if p:IsA("BasePart") then return p end
-            if p:IsA("Model") then return p.PrimaryPart or p:FindFirstChildWhichIsA("BasePart", true) end
-        end
-    end
     if isl:IsA("BasePart") then return isl end
     if isl:IsA("Model") then return isl.PrimaryPart or isl:FindFirstChildWhichIsA("BasePart", true) end
     return nil
+end
+
+local function getShrinePrompts(isl)
+    isl = isl or Kitsune.FindIsland()
+    local list = {}
+    if not isl then return list end
+    for _, nm in ipairs({ "ShrineDialogPart", "ShrineDialogPart2" }) do
+        local p = isl:FindFirstChild(nm)
+        local pp = p and p:FindFirstChildOfClass("ProximityPrompt")
+        if pp and pp.Enabled then
+            table.insert(list, { part = p, prompt = pp })
+        end
+    end
+    return list
+end
+
+function Kitsune.IsShrineLit(isl)
+    isl = isl or Kitsune.FindIsland()
+    if not isl then return false end
+    local sa = isl:FindFirstChild("ShrineActive")
+    if not sa then return false end
+    for _, d in ipairs(sa:GetDescendants()) do
+        if d:IsA("BasePart") and d.Transparency < 0.9 then
+            return true
+        end
+    end
+    return false
 end
 
 function Kitsune.GetIslandCFrame()
@@ -322,24 +353,40 @@ function Kitsune.WakeShrine(silent)
         return false
     end
     local _, hrp = getChar()
-    if hrp and (hrp.Position - sh.Position).Magnitude > 25 then
-        safeMoveTo(CFrame.new(sh.Position + Vector3.new(0, 4, 0)))
-        task.wait(0.25)
+    if hrp and (hrp.Position - sh.Position).Magnitude > 14 then
+        safeMoveTo(CFrame.new(sh.Position + Vector3.new(0, 3.5, 0)))
+        local w0 = os.clock()
+        while isAlive() and (os.clock() - w0) < 2.0 do
+            local _, hNow = getChar()
+            if hNow and (hNow.Position - sh.Position).Magnitude <= 14 then break end
+            task.wait(0.1)
+        end
     end
+
+    local firedAny = false
     local ev = getRemote("RE/TouchKitsuneStatue")
-    if not ev then
-        if not silent then notify("Kitsune Shrine", "RE/TouchKitsuneStatue missing.", 3) end
-        return false
+    if ev then
+        local ok, err = pcall(function() ev:FireServer() end)
+        if ok then firedAny = true else logError("Kitsune.WakeShrine", err) end
     end
-    local ok, err = pcall(function() ev:FireServer() end)
+
+    -- Also trigger official ShrineDialogPart ProximityPrompt (HoldDuration = 1s)
+    if type(fireproximityprompt) == "function" then
+        for _, entry in ipairs(getShrinePrompts(isl)) do
+            pcall(fireproximityprompt, entry.prompt, 1.2)
+            firedAny = true
+            break
+        end
+    end
+
     State.LastWakeAttemptAt = os.clock()
-    State.LastAction = ok and "Touched Statue" or "Wake Failed"
-    if not ok then
-        logError("Kitsune.WakeShrine", err)
-    elseif not silent then
-        notify("Kitsune Shrine", "Statue touched! Waiting for Blue Moon...", 3.5)
+    State.LastAction = firedAny and "Waking Shrine..." or "Wake Failed"
+    if firedAny and not silent then
+        notify("Kitsune Shrine", "Statue touched + prompt triggered!", 3.5)
+    elseif not firedAny and not silent then
+        notify("Kitsune Shrine", "No wake remote/prompt found.", 3)
     end
-    return ok
+    return firedAny
 end
 
 function Kitsune.PrayShrine(silent)
@@ -347,9 +394,14 @@ function Kitsune.PrayShrine(silent)
     local sh = Kitsune.GetShrinePart(isl)
     if sh then
         local _, hrp = getChar()
-        if hrp and (hrp.Position - sh.Position).Magnitude > 30 then
-            safeMoveTo(CFrame.new(sh.Position + Vector3.new(0, 4, 0)))
-            task.wait(0.25)
+        if hrp and (hrp.Position - sh.Position).Magnitude > 14 then
+            safeMoveTo(CFrame.new(sh.Position + Vector3.new(0, 3.5, 0)))
+            local w0 = os.clock()
+            while isAlive() and (os.clock() - w0) < 2.0 do
+                local _, hNow = getChar()
+                if hNow and (hNow.Position - sh.Position).Magnitude <= 14 then break end
+                task.wait(0.1)
+            end
         end
     end
     local rf = getRemote("RF/KitsuneStatuePray")
@@ -358,6 +410,13 @@ function Kitsune.PrayShrine(silent)
         return false, "missing_remote"
     end
     local ok, res = pcall(function() return rf:InvokeServer() end)
+    -- If server returned nil/empty and prompt is live, trigger prompt once as fallback
+    if (not ok or res == nil or res == false) and type(fireproximityprompt) == "function" then
+        for _, entry in ipairs(getShrinePrompts(isl)) do
+            pcall(fireproximityprompt, entry.prompt, 1.2)
+            break
+        end
+    end
     State.LastPrayAttemptAt = os.clock()
     if ok then
         State.PrayCountSession += 1
@@ -428,6 +487,7 @@ end
 
 function Kitsune.StopAll()
     getgenv()._PolarForgeWantKitsune = false
+    Config.FullyKitsune = false
     Config.AutoHuntIsland = false
     Config.AutoWakeShrine = false
     Config.AutoEmbers = false
@@ -620,6 +680,85 @@ local function stepAutomation()
     end
     State.LastBlueMoon = ms.isBlueMoon
 
+    -- ==================== FULLY KITSUNE (ALL-IN-ONE AUTOPILOT) ====================
+    if Config.FullyKitsune then
+        local rew = Kitsune.GetOwnedRewards()
+        local target = tonumber(Config.TargetEmbers) or 25
+        local minPray = tonumber(Config.MinPrayEmbers) or 15
+        local liveEmbers = #Kitsune.GetLiveEmbers()
+
+        -- Phase 1: Find Kitsune Island if missing
+        if not isl then
+            State.NoIslandSince = State.NoIslandSince or os.clock()
+            local se = Polar.SeaEvents or getgenv().PolarSeaEvents
+            if se and se.Config and not se.Config.AutoSail then
+                se.Config.AutoSail = true
+                se.Config.TargetDanger = 6
+            end
+            State.LastAction = "FULLY: Hunting Island"
+            if Config.AutoHopIfNoIsland and (os.clock() - State.NoIslandSince) >= (tonumber(Config.HopTimeoutSec) or 180) then
+                local hop = Polar.ServerHop or getgenv().PolarServerHop
+                if hop and type(hop.HopLowPop) == "function" then
+                    State.NoIslandSince = os.clock()
+                    notify("Fully Kitsune", "No island, hopping...", 3)
+                    pcall(hop.HopLowPop)
+                end
+            end
+            return
+        end
+
+        State.NoIslandSince = nil
+        local se = Polar.SeaEvents or getgenv().PolarSeaEvents
+        if se and se.Config and se.Config.AutoSail then
+            se.Config.AutoSail = false
+        end
+
+        -- Phase 2: Collect live Azure Embers during Blue Moon (until target reached)
+        if (ms.isBlueMoon or liveEmbers > 0) and rew.azureEmber < target then
+            State.LastAction = string.format("FULLY: Embers %d/%d", rew.azureEmber, target)
+            if Kitsune.CollectEmberOnce() then return end
+            State.LastAction = string.format("FULLY: Waiting Embers (%d/%d)", rew.azureEmber, target)
+            return
+        end
+
+        -- Phase 3: Trade / Pray embers at Shrine once ready (target met, OR Blue Moon ended with >= minPray!)
+        local readyToTrade = (rew.azureEmber >= target)
+            or ((not ms.isBlueMoon or ms.blueEnded) and rew.azureEmber >= minPray)
+        if readyToTrade and (os.clock() - State.LastPrayAttemptAt) >= 4.5 then
+            State.LastAction = string.format("FULLY: Trading %d Embers", rew.azureEmber)
+            Kitsune.PrayShrine(false)
+            return
+        end
+
+        -- Phase 4: Wake the Shrine if Full Moon + night + not BlueMoon yet
+        if ms.canWakeShrine and not Kitsune.IsParticipantNow() then
+            local sh = Kitsune.GetShrinePart(isl)
+            local _, hrp = getChar()
+            if sh and hrp and (hrp.Position - sh.Position).Magnitude > 14 then
+                State.LastAction = "FULLY: Going to Shrine"
+                safeMoveTo(CFrame.new(sh.Position + Vector3.new(0, 3.5, 0)))
+                return
+            end
+            if (os.clock() - State.LastWakeAttemptAt) >= 3.5 then
+                State.LastAction = "FULLY: Waking Shrine"
+                Kitsune.WakeShrine(false)
+            end
+            return
+        end
+
+        -- Phase 5: Idle wait (daytime or waiting for moon/cooldown)
+        if ms.isBlueMoon then
+            State.LastAction = string.format("FULLY: Done collecting (%d)", rew.azureEmber)
+        elseif not ms.isFull then
+            State.LastAction = "FULLY: Waiting Full Moon"
+        elseif not ms.isNight then
+            State.LastAction = "FULLY: Waiting Night (18:00)"
+        else
+            State.LastAction = "FULLY: Ready / Waiting"
+        end
+        return
+    end
+
     -- 1. Optional Auto Hunt Island (reuses Polar.SeaEvents AutoSail cleanly)
     if Config.AutoHuntIsland then
         if isl then
@@ -687,7 +826,7 @@ end
 -- POLAR FORGE INTEGRATION (Priority 76: above Dough/Cake 75 & Boss 60!)
 -- ==============================================================================
 local function syncForgeIntent()
-    getgenv()._PolarForgeWantKitsune = (Config.AutoHuntIsland or Config.AutoWakeShrine or Config.AutoEmbers or Config.AutoPray) == true
+    getgenv()._PolarForgeWantKitsune = (Config.FullyKitsune or Config.AutoHuntIsland or Config.AutoWakeShrine or Config.AutoEmbers or Config.AutoPray) == true
 end
 
 if Polar.Forge and type(Polar.Forge.Register) == "function" then
@@ -706,16 +845,18 @@ if Polar.Forge and type(Polar.Forge.Register) == "function" then
             return isAlive() and isSea3() and getgenv()._PolarForgeWantKitsune == true
         end,
         when = function()
-            if Config.AutoHuntIsland then return true end
+            if Config.FullyKitsune or Config.AutoHuntIsland then return true end
             return (Kitsune.FindIsland() ~= nil) or (Lighting:GetAttribute("IsBlueMoon") == true)
         end,
         onYield = function()
             _savedYield = {
+                FullyKitsune = Config.FullyKitsune,
                 AutoHuntIsland = Config.AutoHuntIsland,
                 AutoWakeShrine = Config.AutoWakeShrine,
                 AutoEmbers = Config.AutoEmbers,
                 AutoPray = Config.AutoPray,
             }
+            Config.FullyKitsune = false
             Config.AutoHuntIsland = false
             Config.AutoWakeShrine = false
             Config.AutoEmbers = false
@@ -747,6 +888,20 @@ local function BuildUI()
     _ui.ParaStatus = Sec:AddParagraph({
         Title = "Kitsune Radar",
         Text = Kitsune.FormatStatusCard(),
+    })
+    Sec:AddToggle({
+        Name = "Fully Kitsune",
+        Default = Config.FullyKitsune,
+        Callback = function(v)
+            Config.FullyKitsune = (v == true)
+            syncForgeIntent()
+            if v then
+                notify("Fully Kitsune", "Autopilot ON: Hunt -> Wake -> Embers -> Trade!", 4)
+            else
+                cancelMove()
+                State.LastAction = "Idle"
+            end
+        end,
     })
     Sec:AddToggle({
         Name = "Alert Spawn / Moon",

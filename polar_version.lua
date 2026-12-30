@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 19,
-    Current = "1.5.19",
-    Tag = "v1.5.19",
+    Patch = 20,
+    Current = "1.5.20",
+    Tag = "v1.5.20",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 169,
+    BuildNumber = 170,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.20",
+            date = "2026-12-30",
+            highlights = {
+                "Fully Kitsune todo en uno: Hunt -> Wake -> Embers -> Trade",
+                "Usa ShrineDialogPart + ProximityPrompt real de la isla",
+                "Fix Zone Debug: muestra Kitsune Island y filtra Trials",
+            },
+        },
         {
             version = "1.5.19",
             date = "2026-12-30",

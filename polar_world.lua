@@ -864,6 +864,19 @@ function World:GetNearestIslandName(pos, opts)
     if typeof(pos) == "CFrame" then pos = pos.Position end
     if typeof(pos) ~= "Vector3" then return "Sea" end
 
+    -- Prioritize live KitsuneIsland (not listed in _WorldOrigin.Locations!)
+    local mapFolder = workspace:FindFirstChild("Map")
+    local kIsl = mapFolder and mapFolder:FindFirstChild("KitsuneIsland")
+    if kIsl then
+        local okK, kPiv = pcall(kIsl.GetPivot, kIsl)
+        if okK and typeof(kPiv) == "CFrame" then
+            local dk = (kPiv.Position - pos).Magnitude
+            if dk <= 1500 then
+                return "Kitsune Island"
+            end
+        end
+    end
+
     local now = os.clock()
     if not _islandRefCache or (now - _islandRefAt) >= ISLAND_REF_TTL then
         _islandRefAt = now
@@ -878,6 +891,7 @@ function World:GetNearestIslandName(pos, opts)
                     local isOverlay = (v:GetAttribute("Group") == "IslandEvent")
                         or (v:GetAttribute("NoPlace") == true)
                         or (string.find(lower, "festive snow", 1, true) ~= nil)
+                        or (string.sub(lower, 1, 9) == "trial of ")
                         or (v.Name:match("[0-9a-f][0-9a-f][0-9a-f][0-9a-f]%-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]%-") ~= nil)
                     if lower ~= "sea" and not isOverlay and not seen[v.Name] then
                         if v.Position.Y > -900 or v.Name == "Submerged Island" or v.Name == "Hydra Island" then
