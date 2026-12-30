@@ -3178,8 +3178,28 @@ local function BuildUI()
     Polar.TabEvents = Tab
     getgenv().PolarTabEvents = Tab
 
+    -- Remove previous CHRISTMAS 2026 sub-category on hot-reload to avoid duplicates
+    if Tab._Sections then
+        for i = #Tab._Sections, 1, -1 do
+            local oldSub = Tab._Sections[i]
+            if oldSub and oldSub.IsSubCategory and oldSub.Name == "CHRISTMAS 2026" then
+                if oldSub.Sentinel and oldSub.Sentinel.Parent then
+                    pcall(function() oldSub.Sentinel:Destroy() end)
+                end
+                table.remove(Tab._Sections, i)
+            end
+        end
+    end
+
+    local XmasTab = (type(Tab.AddSubCategory) == "function")
+        and Tab:AddSubCategory({
+            Title = "CHRISTMAS 2026",
+            Desc = "Gifts, chimneys, Santa & Krampus",
+        })
+        or Tab
+
     -- COLUMNA 1: RADAR NAVIDAD 2026
-    local SecRadar = Tab:AddSection("Navidad 2026 - Radar")
+    local SecRadar = XmasTab:AddSection("Navidad 2026 - Radar")
     UI.ParaStatus = SecRadar:AddParagraph({ Title = "Estado y Timers", Text = "Escaneando evento..." })
     UI.ParaProgress = SecRadar:AddParagraph({ Title = "Progreso e Inventario", Text = "Consultando servidor..." })
 
@@ -3201,7 +3221,7 @@ local function BuildUI()
     })
 
     -- COLUMNA 2: TELEPORT OFICIAL (TRINEO) & NPCs
-    local SecTP = Tab:AddSection("Teleports Oficiales (Navidad)")
+    local SecTP = XmasTab:AddSection("Teleports Oficiales (Navidad)")
     SecTP:AddButton({
         Name = "Santa Sleigh TP",
         Callback = function()
@@ -3251,7 +3271,7 @@ local function BuildUI()
     })
 
     -- COLUMNA 1: AUTO FARM NAVIDAD 2026
-    local SecFarm = Tab:AddSection("Auto Farm Navidad 2026")
+    local SecFarm = XmasTab:AddSection("Auto Farm Navidad 2026")
     SecFarm:AddToggle({
         Name = "Auto Gift Boxes",
         Default = Config.AutoGiftBoxes,
@@ -3298,7 +3318,7 @@ local function BuildUI()
     })
 
     -- COLUMNA 2: REGALO GIGANTE & KRAMPUS BOSS
-    local SecBoss = Tab:AddSection("Regalo Gigante & Krampus Boss")
+    local SecBoss = XmasTab:AddSection("Regalo Gigante & Krampus Boss")
     SecBoss:AddToggle({
         Name = "Auto Regalo Gigante",
         Default = Config.AutoGiantPresent,
@@ -3367,7 +3387,7 @@ local function BuildUI()
     })
 
     -- COLUMNA 1: TIENDA DE CANDIES
-    local SecShop = Tab:AddSection("Tienda Candy (Navidad)")
+    local SecShop = XmasTab:AddSection("Tienda Candy (Navidad)")
     UI.ParaShop = SecShop:AddParagraph({ Title = "Balance Candy", Text = "Cargando catalogo..." })
     SecShop:AddButton({
         Name = "Actualizar Tienda Candy",
@@ -3392,7 +3412,7 @@ local function BuildUI()
     })
 
     -- COLUMNA 2: FESTIVE GACHA (WINTER 2026)
-    local SecGacha = Tab:AddSection("Festive Gacha (Winter 2026)")
+    local SecGacha = XmasTab:AddSection("Festive Gacha (Winter 2026)")
     UI.ParaGacha = SecGacha:AddParagraph({ Title = "Estado Festive Gacha", Text = "Presiona Consultar para ver estado/pity." })
     SecGacha:AddToggle({
         Name = "Auto TP a Gacha",
@@ -3419,7 +3439,7 @@ local function BuildUI()
     })
 
     -- COLUMNA 1: ESP MAPA COMPLETO (NAVIDAD 2026)
-    local SecESP = Tab:AddSection("ESP Mapa Completo (Navidad)")
+    local SecESP = XmasTab:AddSection("ESP Mapa Completo (Navidad)")
     UI.ParaESP = SecESP:AddParagraph({ Title = "Resumen ESP Mapa", Text = "Escaneando todo el mapa..." })
     SecESP:AddToggle({
         Name = "ESP Cajas Regalo",

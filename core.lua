@@ -239,6 +239,7 @@ local LocalPlayer = Players.LocalPlayer
 
 -- ==================== ANTI-AFK ====================
 LocalPlayer.Idled:Connect(function()
+ if getgenv()._PolarMiscReplaced or getgenv().PolarAntiAfkEnabled == false then return end
  VirtualUser:CaptureController()
  VirtualUser:ClickButton2(Vector2.new())
 end)
@@ -2597,6 +2598,7 @@ end
 
 local sAct, sVal, iJ, ncl, walkWaterEnabled = false, 16, false, false, false
 RunService.Heartbeat:Connect(function()
+ if getgenv()._PolarMiscReplaced then return end
  if sAct then
  local char = LocalPlayer.Character
  local hum = char and char:FindFirstChild("Humanoid")
@@ -2604,6 +2606,7 @@ RunService.Heartbeat:Connect(function()
  end
 end)
 UserInputService.JumpRequest:Connect(function()
+ if getgenv()._PolarMiscReplaced then return end
  if iJ then
  local char = LocalPlayer.Character
  local hum = char and char:FindFirstChild("Humanoid")
@@ -2611,6 +2614,7 @@ UserInputService.JumpRequest:Connect(function()
  end
 end)
 RunService.Stepped:Connect(function()
+ if getgenv()._PolarMiscReplaced then return end
  if ncl then
  local char = LocalPlayer.Character
  if char then for _, v in ipairs(char:GetChildren()) do if v:IsA("BasePart") then v.CanCollide = false end end end
@@ -2618,6 +2622,10 @@ RunService.Stepped:Connect(function()
 end)
 local waterPart = nil
 RunService.RenderStepped:Connect(function()
+ if getgenv()._PolarMiscReplaced then
+  if waterPart then waterPart:Destroy() waterPart = nil end
+  return
+ end
  if walkWaterEnabled then
  local char = LocalPlayer.Character
  local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -3314,44 +3322,7 @@ TabCombat:AddParagraph({
 	Text = "Soon"
 })
 
--- ===== TAB MISC =====
-TabMisc:AddSection("Movement")
-
-TabMisc:AddSlider({
-	Name = "Walk Speed",
-	Default = { Min = 16, Max = 500, Default = 16 },
-	Callback = function(Value)
-		sVal = Value
-	end
-})
-
-TabMisc:AddToggle({
-	Name = "Speed Boost",
-	Callback = function(Value)
-		sAct = Value
-	end
-})
-
-TabMisc:AddToggle({
-	Name = "Infinite Jump",
-	Callback = function(Value)
-		iJ = Value
-	end
-})
-
-TabMisc:AddToggle({
-	Name = "NoClip",
-	Callback = function(Value)
-		ncl = Value
-	end
-})
-
-TabMisc:AddToggle({
-	Name = "Walk on Water",
-	Callback = function(Value)
-		walkWaterEnabled = Value
-	end
-})
+-- TabMisc populated dynamically by polar_misc.lua & polar_alerts.lua
 
 -- TabServers populated dynamically by polar_server_hop.lua
 
@@ -3420,7 +3391,7 @@ pcall(function()
  local promptOverlay = rbxPrompt and rbxPrompt:FindFirstChild("promptOverlay")
  if promptOverlay then
  promptOverlay.ChildAdded:Connect(function(child)
- if child.Name == "ErrorPrompt" and AutoRejoinEnabled then
+ if child.Name == "ErrorPrompt" and (AutoRejoinEnabled or getgenv().PolarAutoRejoinEnabled == true) then
  task.wait(2)
  TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
  end
@@ -3622,6 +3593,50 @@ pcall(function()
 		local base = getgenv().PolarBaseURL or "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/"
 		local buster = getgenv().PolarCacheBuster or ("?t=" .. tostring(os.time()))
 		hopLoaded = loadstring(game:HttpGet(base .. "polar_server_hop.lua" .. buster), "@polar_server_hop.lua")()
+	end
+end)
+
+-- Cargar motor global de Misc QoL, Movement V2, Visuals & Redeem Codes (TabMisc)
+pcall(function()
+	local miscLoaded = nil
+	if type(getgenv().PolarLoadScript) == "function" then
+		local ok, res = getgenv().PolarLoadScript("polar_misc.lua")
+		if ok then miscLoaded = res end
+	end
+	if not miscLoaded and isfile and readfile then
+		for _, p in ipairs({ "polar_misc.lua", "polarhub_repo/polar_misc.lua" }) do
+			if isfile(p) then
+				miscLoaded = loadstring(readfile(p), "@polar_misc.lua")()
+				if miscLoaded then break end
+			end
+		end
+	end
+	if not miscLoaded then
+		local base = getgenv().PolarBaseURL or "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/"
+		local buster = getgenv().PolarCacheBuster or ("?t=" .. tostring(os.time()))
+		miscLoaded = loadstring(game:HttpGet(base .. "polar_misc.lua" .. buster), "@polar_misc.lua")()
+	end
+end)
+
+-- Cargar motor global de Alertas & Discord Webhook conectado a Polar.Timers (TabMisc)
+pcall(function()
+	local alertsLoaded = nil
+	if type(getgenv().PolarLoadScript) == "function" then
+		local ok, res = getgenv().PolarLoadScript("polar_alerts.lua")
+		if ok then alertsLoaded = res end
+	end
+	if not alertsLoaded and isfile and readfile then
+		for _, p in ipairs({ "polar_alerts.lua", "polarhub_repo/polar_alerts.lua" }) do
+			if isfile(p) then
+				alertsLoaded = loadstring(readfile(p), "@polar_alerts.lua")()
+				if alertsLoaded then break end
+			end
+		end
+	end
+	if not alertsLoaded then
+		local base = getgenv().PolarBaseURL or "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/"
+		local buster = getgenv().PolarCacheBuster or ("?t=" .. tostring(os.time()))
+		alertsLoaded = loadstring(game:HttpGet(base .. "polar_alerts.lua" .. buster), "@polar_alerts.lua")()
 	end
 end)
 

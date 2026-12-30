@@ -373,6 +373,11 @@ local SectionMeta = {
     ["Hub Config"]                       = { Title = "HUB CONFIG",     Desc = "Auto-save & restore settings",    Icon = Tokens.Assets.IconConfig, Sync = true },
     ["Server Hop"]                       = { Title = "SERVER HOP",     Desc = "Low pop, region, JobId & rejoin", Icon = Tokens.Assets.IconSea2 },
     ["Sea Travel"]                       = { Title = "SEA TRAVEL",     Desc = "Switch between Sea 1, 2 and 3",   Icon = Tokens.Assets.IconSea1 },
+    ["Movement"]                         = { Title = "MOVEMENT",       Desc = "Speed, jump, NoClip & water",     Icon = Tokens.Assets.IconRace,     Sync = true },
+    ["FPS & Visuals"]                    = { Title = "FPS & VISUALS",  Desc = "Potato boost, fog & AFK screen",  Icon = Tokens.Assets.IconSetting,  Sync = true },
+    ["Account & Codes"]                  = { Title = "ACCOUNT & CODES",Desc = "Team switch, Anti-AFK & codes",   Icon = Tokens.Assets.IconPlayers },
+    ["Alerts & Webhook"]                 = { Title = "ALERTS & HOOK",  Desc = "Timers, stock & Discord alerts",  Icon = Tokens.Assets.IconEvent,    Sync = true },
+    ["CHRISTMAS 2026"]                   = { Title = "CHRISTMAS 2026", Desc = "Gifts, chimneys, Santa & Krampus",Icon = Tokens.Assets.IconEvent },
     ["Boss Status"]                      = { Title = "BOSS STATUS",    Desc = "Live world boss respawn radar",   Icon = Tokens.Assets.IconSea3 },
     ["Event Radar"]                      = { Title = "EVENT RADAR",    Desc = "Mirage, Moon & special spawns",   Icon = Tokens.Assets.IconEvent },
     ["Misiones Sea 3"]                   = { Title = "SEA 3 QUESTS",   Desc = "Horned Man & Citizen quests",     Icon = Tokens.Assets.IconRace,     Sync = true },
@@ -1678,10 +1683,14 @@ function PolarUI:MakeWindow(config)
     end)
     buildReturnButton(miniHost, function()
         deepSearch.Visible = false
-        miniHost.Visible = false
-        configHost.Visible = false
-        mainPagesView.Visible = true
         miniSearchTb.Text = ""
+        if activeMiniTab and activeMiniTab.ParentTab then
+            WindowObj:_OpenTab(activeMiniTab.ParentTab)
+        else
+            miniHost.Visible = false
+            configHost.Visible = false
+            mainPagesView.Visible = true
+        end
     end)
 
     -- LEVEL 3: CONFIG_PAGES header (SearchBox + Return -> MINI_PAGES or MAIN_PAGES)
@@ -1710,9 +1719,8 @@ function PolarUI:MakeWindow(config)
         deepSearch.Visible = false
         configHost.Visible = false
         cfgSearchTb.Text = ""
-        if activeConfigSec and activeConfigSec.ParentTab and activeConfigSec.ParentTab:_ActiveSectionCount() > 1 then
-            miniHost.Visible = true
-            mainPagesView.Visible = false
+        if activeConfigSec and activeConfigSec.ParentTab and (activeConfigSec.ParentTab:_ActiveSectionCount() > 1 or activeConfigSec.ParentTab.ParentTab ~= nil) then
+            WindowObj:_OpenTab(activeConfigSec.ParentTab)
         else
             miniHost.Visible = false
             mainPagesView.Visible = true
@@ -2956,16 +2964,16 @@ function PolarUI:MakeWindow(config)
     function WindowObj:_OpenTab(tabData)
         if not tabData then return end
         local secs = tabData:_GetActiveSections()
-        if #secs == 1 then
+        if #secs == 1 and not secs[1].IsSubCategory and not tabData.ParentTab then
             self:_OpenSectionConfig(secs[1])
             return
         end
         activeMiniTab = tabData
         deepSearch.Visible = false
         miniSearchTb.Text = ""
-        for _, td in pairs(self.TabFrames) do
-            if td and td.MiniBox then
-                td.MiniBox.Visible = (td == tabData)
+        for _, ch in ipairs(miniHost:GetChildren()) do
+            if ch:IsA("Frame") and ch.Name:sub(1, 5) == "MINI_" then
+                ch.Visible = (ch == tabData.MiniBox)
             end
         end
         mainUI.Visible = true
@@ -3277,8 +3285,184 @@ function PolarUI:SelectTab(tabTitle)
 end
 
 -- ==============================================================================
--- 8. SECTION BUILDER (Level 2 MINI CARD + Level 3 2-Column CONFIG_PAGE)
+-- 8. NESTED SUB-CATEGORY & SECTION BUILDERS (Supports EVENTS -> CHRISTMAS 2026 -> 7 Cards -> Config)
 -- ==============================================================================
+function PolarUI:AddSubCategory(subConfig)
+    ensurePrivileges()
+    local rawTitle = type(subConfig) == "table" and (subConfig.Title or subConfig.Name or subConfig[1]) or tostring(subConfig)
+    local meta = SectionMeta[rawTitle] or {}
+    local shortTitle = (type(subConfig) == "table" and subConfig.DisplayTitle) or meta.Title or string.upper(compactText(rawTitle, 20))
+    local shortDesc = (type(subConfig) == "table" and subConfig.Desc) or meta.Desc or ("Open " .. compactText(rawTitle, 22))
+    local iconAsset = (type(subConfig) == "table" and subConfig.Icon) or meta.Icon or self.IconAsset or Tokens.Assets.IconEvent
+    local win = self.Window or _activeWindow
+
+    self.SectionCount = (self.SectionCount or 0) + 1
+    local subOrder = self.SectionCount
+
+    -- Remove any previous sub-category card with the same name on hot-reload
+    for i = #self._Sections, 1, -1 do
+        local old = self._Sections[i]
+        if old and old.IsSubCategory and old.Name == rawTitle then
+            old.Alive = false
+            if old.MiniCard and old.MiniCard.Parent then old.MiniCard:Destroy() end
+            if old.MiniBox and old.MiniBox.Parent then old.MiniBox:Destroy() end
+            if old.Sentinel and old.Sentinel.Parent then old.Sentinel:Destroy() end
+            table.remove(self._Sections, i)
+        end
+    end
+
+    -- Sub-grid container inside win._MiniHost
+    local subMiniBox, subMiniScroll = win._MakeSectionBox(win._MiniHost, false)
+    subMiniBox.Name = "MINI_SUB_" .. tostring(self.Title) .. "_" .. tostring(shortTitle)
+    subMiniBox.Visible = false
+    make("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 14), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }, subMiniScroll)
+    make("UIGridLayout", {
+        CellPadding = UDim2.new(0.0325, 0, 0, 12),
+        CellSize = UDim2.new(0.475, 0, 0, 88),
+        FillDirection = Enum.FillDirection.Horizontal,
+        SortOrder = Enum.SortOrder.LayoutOrder,
+    }, subMiniScroll)
+
+    -- Card shown inside parent's MiniScroll (e.g., EVENTS -> CHRISTMAS 2026)
+    local card = make("TextButton", {
+        Name = "Sub_" .. shortTitle,
+        BackgroundColor3 = Tokens.Palette.BgCard,
+        BackgroundTransparency = 0.5,
+        AutoButtonColor = false,
+        Text = "",
+        LayoutOrder = subOrder,
+        ZIndex = 2,
+    }, self.MiniScroll)
+    make("UICorner", { CornerRadius = UDim.new(0.1, 0) }, card)
+    local cGrad = addGradientFrame(card, UDim.new(0.1, 0), Tokens.Gradients.TileFill, Tokens.Gradients.TileStroke, 2, -57, -57, 1)
+    attachCardHover(card, cGrad, 0.52)
+
+    local mTitle = make("TextLabel", {
+        Name = "Title",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.36, 0, 0.34, 0),
+        Size = UDim2.new(0.56, 0, 0.44, 0),
+        BackgroundTransparency = 1,
+        Text = shortTitle,
+        FontFace = Tokens.Fonts.Bold,
+        TextColor3 = Tokens.Palette.TextWhite,
+        TextScaled = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        ZIndex = 2,
+    }, card)
+    addTextLimit(mTitle, 10, 24)
+
+    local bgPill = make("Frame", {
+        Name = "Background",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.335, 0, 0.78, 0),
+        Size = UDim2.new(0.60, 0, 0.30, 0),
+        BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+        BackgroundTransparency = 0.6,
+        ZIndex = 1,
+    }, card)
+    make("UICorner", { CornerRadius = UDim.new(0, 20) }, bgPill)
+
+    local mDesc = make("TextLabel", {
+        Name = "Desc",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.34, 0, 0.78, 0),
+        Size = UDim2.new(0.54, 0, 0.26, 0),
+        BackgroundTransparency = 1,
+        Text = shortDesc,
+        FontFace = Tokens.Fonts.SemiBold,
+        TextColor3 = Tokens.Palette.TextWhite,
+        TextScaled = true,
+        TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        ZIndex = 2,
+    }, card)
+    addTextLimit(mDesc, 8, 13)
+
+    local mIcon = make("ImageLabel", {
+        Name = "Logo",
+        Position = UDim2.new(0.65, 0, 0.15, 0),
+        Size = UDim2.new(0.30, 0, 0.70, 0),
+        BackgroundTransparency = 1,
+        Image = iconAsset,
+        ScaleType = Enum.ScaleType.Fit,
+        ZIndex = 3,
+    }, card)
+    make("UIGradient", { Color = Tokens.Gradients.IconRed, Rotation = -144 }, mIcon)
+
+    local sentinelRoot = make("Folder", { Name = "Sentinels_Sub_" .. shortTitle }, subMiniBox)
+    local col1Sentinel = make("Folder", { Name = "Col1" }, sentinelRoot)
+    local col2Sentinel = make("Folder", { Name = "Col2" }, sentinelRoot)
+
+    local parentSentinel = make("Frame", {
+        Name = "SubCategory_" .. rawTitle,
+        Visible = false,
+        Size = UDim2.new(0, 0, 0, 0),
+        BackgroundTransparency = 1,
+    }, (subOrder % 2 == 1) and self.Col1 or self.Col2)
+
+    local subTab = setmetatable({
+        Alive = true,
+        IsSubCategory = true,
+        Title = tostring(self.Title) .. " > " .. rawTitle,
+        Name = rawTitle,
+        DisplayTitle = shortTitle,
+        DescText = shortDesc,
+        IconAsset = iconAsset,
+        ParentTab = self,
+        View = subMiniBox,
+        MiniCard = card,
+        MiniBox = subMiniBox,
+        MiniScroll = subMiniScroll,
+        ConfigBox = subMiniBox, -- compatibility guard
+        Col1 = col1Sentinel,
+        Col2 = col2Sentinel,
+        Window = win,
+        Sentinel = parentSentinel,
+        SectionCount = 0,
+        CurrentSection = nil,
+        _Sections = {},
+    }, PolarUI)
+
+    function subTab:_GetActiveSections()
+        local list = {}
+        for _, s in ipairs(self._Sections) do
+            if s and s.Alive and ((s.ConfigBox and s.ConfigBox.Parent) or (s.MiniBox and s.MiniBox.Parent)) then
+                table.insert(list, s)
+            end
+        end
+        return list
+    end
+
+    function subTab:_ActiveSectionCount()
+        return #self:_GetActiveSections()
+    end
+
+    parentSentinel.Destroying:Connect(function()
+        subTab.Alive = false
+        for _, chSec in ipairs(subTab._Sections) do
+            if chSec and chSec.Sentinel and chSec.Sentinel.Parent then
+                pcall(function() chSec.Sentinel:Destroy() end)
+            end
+            if chSec and chSec.MiniCard and chSec.MiniCard.Parent then
+                pcall(function() chSec.MiniCard:Destroy() end)
+            end
+            if chSec and chSec.ConfigBox and chSec.ConfigBox.Parent then
+                pcall(function() chSec.ConfigBox:Destroy() end)
+            end
+        end
+        if card and card.Parent then card:Destroy() end
+        if subMiniBox and subMiniBox.Parent then subMiniBox:Destroy() end
+    end)
+
+    card.MouseButton1Click:Connect(function()
+        win:_OpenTab(subTab)
+    end)
+
+    table.insert(self._Sections, subTab)
+    return subTab
+end
+
 function PolarUI:AddSection(sectionConfig)
     ensurePrivileges()
     local rawTitle = type(sectionConfig) == "table" and (sectionConfig.Title or sectionConfig.Name or sectionConfig[1]) or tostring(sectionConfig)

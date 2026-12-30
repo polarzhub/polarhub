@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 8,
-    Current = "1.5.8",
-    Tag = "v1.5.8",
+    Patch = 9,
+    Current = "1.5.9",
+    Tag = "v1.5.9",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 158,
+    BuildNumber = 159,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.9",
+            date = "2026-12-30",
+            highlights = {
+                "Events ahora usa sub-categoria anidada: Pages -> EVENTS -> CHRISTMAS 2026 -> 7 menus de Navidad (listo para futuros eventos)",
+                "Nuevo polar_misc.lua: Movement V2 con atributos reales U31 (WaterWalking, DashLength, DashSpeed, SkyjumpBoost, NoClip reversible), FPS Boost/NoFog reversibles, Black AFK Screen, 3D Render toggle, FPS Cap, Team Switch, Anti-AFK, Auto Rejoin y Code Redeemer seguro",
+                "Nuevo polar_alerts.lua conectado a Polar.Timers y stock real (Normal/Mirage GetFruits): alertas deduplicadas y Discord Webhook configurable",
+            },
+        },
         {
             version = "1.5.8",
             date = "2026-12-30",
