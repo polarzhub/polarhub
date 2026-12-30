@@ -319,7 +319,6 @@ function Timers.GetServerUptime()
         formatted = fmtHMS(dgt),
         bootUnix = bootUnix,
         bootUTC = os.date("!%H:%M:%S UTC", bootUnix),
-        isPrivate = (game.PrivateServerOwnerId ~= 0),
         text = "Server Uptime: " .. fmtHMS(dgt),
     }
 end
@@ -750,9 +749,7 @@ table.insert(_conns, workspace.ChildAdded:Connect(function(ch)
     task.defer(function()
         if ch and ch.Parent == workspace and isFruitInstance(ch) then
             SharedState.LastFruitSpawnUptime = tonumber(workspace.DistributedGameTime) or 0
-            if game.PrivateServerOwnerId ~= 0 then
-                SharedState.VipFruitSpawnsSeen = (SharedState.VipFruitSpawnsSeen or 0) + 1
-            end
+            SharedState.FruitSpawnsSeen = (SharedState.FruitSpawnsSeen or 0) + 1
         end
     end)
 end))
@@ -772,13 +769,7 @@ function Timers.GetNextFruitSpawn()
         rem = interval - (uptime % interval)
     end
 
-    local suffix = ""
-    if game.PrivateServerOwnerId ~= 0 and (SharedState.VipFruitSpawnsSeen or 0) >= 2 then
-        suffix = " (VIP Cap)"
-    elseif isWeekend then
-        suffix = " (45m)"
-    end
-
+    local suffix = isWeekend and " (45m)" or ""
     local shortStr = fmtHMS(rem) .. suffix
     return {
         remainingSeconds = rem,
