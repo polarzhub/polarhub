@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 22,
-    Current = "1.5.22",
-    Tag = "v1.5.22",
+    Patch = 23,
+    Current = "1.5.23",
+    Tag = "v1.5.23",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 172,
+    BuildNumber = 173,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.23",
+            date = "2026-12-30",
+            highlights = {
+                "Nuevo polar_prehistoric.lua en SEA ISLANDS -> Prehistoric",
+                "Fully Prehistoric: Hunt, Event, Egg/Bones (99/99)",
+                "Roles de aliados Auto/Manual (Volcano vs Defend NPCs)",
+            },
+        },
         {
             version = "1.5.22",
             date = "2026-12-30",

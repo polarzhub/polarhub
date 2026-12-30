@@ -7632,6 +7632,10 @@ function Islands.StepAzureEmbers()
 end
 
 function Islands.StepPrehistoric()
+    local preMod = Polar.Prehistoric or getgenv().PolarPrehistoric
+    if preMod and type(preMod.IsOwned) == "function" and preMod.IsOwned() then
+        return false
+    end
     local acted = false
     local map = workspace:FindFirstChild("Map")
     local pre = map and map:FindFirstChild("PrehistoricIsland")
@@ -13177,6 +13181,36 @@ if ((Polar.GetSea and Polar.GetSea()) or 3) == 3 then
         end
         if loadedKit then
             SeaEvents.Kitsune = loadedKit
+        end
+    end)
+
+    -- Dedicated Prehistoric Island & Volcano module (Sea 3 only; mounts inside SEA ISLANDS -> Prehistoric Island)
+    pcall(function()
+        local loadedPre = nil
+        if type(getgenv().PolarLoadScript) == "function" then
+            local ok, res = getgenv().PolarLoadScript("polar_prehistoric.lua")
+            if ok and type(res) == "table" then loadedPre = res end
+        end
+        if not loadedPre and type(readfile) == "function" then
+            for _, p in ipairs({ "polar_prehistoric.lua", "polarhub_repo/polar_prehistoric.lua" }) do
+                local okR, src = pcall(readfile, p)
+                if okR and type(src) == "string" and #src > 100 then
+                    local fn = loadstring(src, "@polar_prehistoric.lua")
+                    if fn then
+                        local okE, res = pcall(fn)
+                        if okE and type(res) == "table" then loadedPre = res; break end
+                    end
+                end
+            end
+        end
+        if not loadedPre then
+            local base = getgenv().PolarBaseURL or "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/"
+            local buster = getgenv().PolarCacheBuster or ("?t=" .. tostring(os.time()))
+            local fn = loadstring(game:HttpGet(base .. "polar_prehistoric.lua" .. buster), "@polar_prehistoric.lua")
+            if fn then loadedPre = fn() end
+        end
+        if loadedPre then
+            SeaEvents.Prehistoric = loadedPre
         end
     end)
 end

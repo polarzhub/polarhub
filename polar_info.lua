@@ -251,6 +251,14 @@ function Info.CollectActiveFeatures()
         if c.StableBoatCamera then add("Sea Events", "Camara Estable") end
         if c.AutoAzureEmbers then add("Sea Events", "Auto Azure Embers") end
         if c.AutoPrehistoricDefend or c.AutoPrehistoricEggs then add("Sea Events", "Auto Prehistoric") end
+        local preMod = Polar.Prehistoric or env.PolarPrehistoric
+        if preMod and preMod.Config then
+            if preMod.Config.FullyPrehistoric then
+                add("Sea Events", "Fully Prehistoric")
+            elseif type(preMod.IsOwned) == "function" and preMod.IsOwned() then
+                add("Sea Events", "Prehistoric (" .. tostring(preMod.State and preMod.State.LastPolarRole or "ON") .. ")")
+            end
+        end
         if c.AutoDigTreasure then add("Sea Events", "Auto Tesoros") end
         if c.AutoChefDrops then add("Sea Events", "Auto Chef Drops") end
         if c.BoatTargetMode == "Seleccionado" and c.SelectedBoatRefKey then
@@ -367,6 +375,8 @@ function Info.CollectModulesStatus()
     if (Polar.GetSea and Polar.GetSea()) == 3 then
         local kit = Polar.Kitsune or env.PolarKitsune
         table.insert(entries, { name = "Kitsune Island", ok = (kit ~= nil and kit._Loaded == true) })
+        local pre = Polar.Prehistoric or env.PolarPrehistoric
+        table.insert(entries, { name = "Prehistoric Island", ok = (pre ~= nil and pre._Loaded == true) })
     end
 
     local loaded = 0
@@ -795,7 +805,7 @@ local function BuildUI()
     local defaultsForSea = (curSeaForTasks == 2)
         and { "sea_events", "sea2_factory", "events_xmas", "boss_hunter", "sea2_bartilo", "sea2_alchemist", "tree_farm", "level_farm" }
         or ((curSeaForTasks == 3)
-            and { "sea_events", "s3_tyrant", "kitsune_island", "s3_dough_cake", "events_xmas", "s3_elite", "boss_hunter", "s3_horned_man", "s3_citizen", "s3_bones", "tree_farm", "level_farm" }
+            and { "sea_events", "prehistoric_island", "s3_tyrant", "kitsune_island", "s3_dough_cake", "events_xmas", "s3_elite", "boss_hunter", "s3_horned_man", "s3_citizen", "s3_bones", "tree_farm", "level_farm" }
             or { "events_xmas", "boss_hunter", "tree_farm", "level_farm" })
     for _, did in ipairs(defaultsForSea) do
         local exists = false
