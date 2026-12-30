@@ -170,10 +170,13 @@ local State = {
     LastDracoV3StatusCheckAt = 0,
     LastAscensionBeginAt = 0,
     LastAscensionCompleteAt = 0,
+    DojoModeSwitchReady = false,
 }
 
 local DOJO_BELT_COOLDOWN_SECONDS = 12 * 60 * 60
 local DRACO_UNLOCK_CONTRACT_ID = "dragon_dojo.draco_unlock"
+local DOJO_FEATURE_UNLOCK_ID = "dragon_dojo.route.draco_unlock"
+local DOJO_FEATURE_SCALE_ID = "dragon_dojo.route.dragon_scale"
 
 local function beltCooldownUntilAt()
     if State.BeltTimeout ~= true then return 0 end
@@ -1961,15 +1964,30 @@ local function stepAutomation()
     if not automationCurrent() or not isSea3() or not isDojoOwned() then return end
     local snap = Dojo.FetchSnapshot(false)
     if not automationCurrent() then return end
-    if Config.AutoFarmDragonstorm then
+    local modeKey
+    local forge = Polar.Forge or getgenv().PolarForge
+    local request = forge and type(forge.GetConflictRequest) == "function" and forge:GetConflictRequest() or nil
+    local featureHold = request and request.kind == "feature"
+        and request.metadata and request.metadata.parentId == "dragon_dojo"
+        and request.metadata.incumbentKey or nil
+    if featureHold and Config[featureHold] == true then modeKey = featureHold end
+    if not modeKey then
+        for _, key in ipairs({ "AutoFarmDragonstorm", "AutoUnlockDraco", "AutoDojoBelts", "AutoBlazeEmbers", "AutoDragonScale" }) do
+            if Config[key] == true then
+                modeKey = key
+                break
+            end
+        end
+    end
+    if modeKey == "AutoFarmDragonstorm" then
         stepDragonstormLoop(snap)
-    elseif Config.AutoUnlockDraco then
+    elseif modeKey == "AutoUnlockDraco" then
         stepDracoLoop(snap)
-    elseif Config.AutoDojoBelts then
+    elseif modeKey == "AutoDojoBelts" then
         stepDojoBeltLoop(snap)
-    elseif Config.AutoBlazeEmbers then
+    elseif modeKey == "AutoBlazeEmbers" then
         stepDragonHunterLoop(snap)
-    elseif Config.AutoDragonScale then
+    elseif modeKey == "AutoDragonScale" then
         stepHydraMobFarm({ "dragon crew" }, HYDRA_SPOTS.DragonCrew, "Dragon Scale")
     end
 end
@@ -2044,6 +2062,25 @@ local function BuildUI()
     if not parentTab then return end
 
     local Sec = parentTab:AddSection("Dojo, Draco & NPCs")
+    if Polar.Contracts and type(Polar.Contracts.RegisterFeature) == "function" then
+        Polar.Contracts:RegisterFeature("dragon_dojo", {
+            id = DOJO_FEATURE_UNLOCK_ID,
+            name = "Auto Unlock Draco",
+            group = "dojo_route",
+            contractId = DRACO_UNLOCK_CONTRACT_ID,
+            config = { enabled = { target = Config, key = "AutoUnlockDraco" } },
+            ui = { mode = "sync" },
+            onDisable = function() setAutomationOption("AutoUnlockDraco", false) end,
+        })
+        Polar.Contracts:RegisterFeature("dragon_dojo", {
+            id = DOJO_FEATURE_SCALE_ID,
+            name = "Auto Dragon Scale",
+            group = "dojo_route",
+            config = { enabled = { target = Config, key = "AutoDragonScale" } },
+            ui = { mode = "sync" },
+            onDisable = function() setAutomationOption("AutoDragonScale", false) end,
+        })
+    end
     _ui.ParaProg = Sec:AddParagraph({
         Title = "Dojo & Unlock Tracker",
         Text = Dojo.FormatProgressCard(),
@@ -2099,6 +2136,17 @@ local function BuildUI()
         Callback = function(v)
             Config.AutoDragonScale = (v == true)
             syncForgeIntent()
+            if State.DojoModeSwitchReady and v and Config.AutoUnlockDraco then
+                if dracoUnlockNeedsBelt(State.Snap) and beltCooldownIsActive() then
+                    notify("Auto Unlock Draco", "Dojo Trainer cooldown is active. Dragon Scale can continue; Auto Unlock Draco was turned off.", 5)
+                    task.defer(function() setAutomationOption("AutoUnlockDraco", false) end)
+                else
+                    local forge = Polar.Forge or getgenv().PolarForge
+                    if forge and type(forge.RequestFeatureSwitch) == "function" then
+                        forge:RequestFeatureSwitch("dragon_dojo", DOJO_FEATURE_SCALE_ID, DOJO_FEATURE_UNLOCK_ID)
+                    end
+                end
+            end
             if not v then releaseSideAutomationsIfIdle() end
         end,
     })
@@ -2125,6 +2173,17 @@ local function BuildUI()
                 State.LastWizardSpeakAt = 0
             end
             syncForgeIntent()
+            if State.DojoModeSwitchReady and v and Config.AutoDragonScale then
+                if dracoUnlockNeedsBelt(State.Snap) and beltCooldownIsActive() then
+                    notify("Auto Unlock Draco", "Dojo Trainer cooldown is active. Dragon Scale can continue; Auto Unlock Draco was turned off.", 5)
+                    task.defer(function() setAutomationOption("AutoUnlockDraco", false) end)
+                else
+                    local forge = Polar.Forge or getgenv().PolarForge
+                    if forge and type(forge.RequestFeatureSwitch) == "function" then
+                        forge:RequestFeatureSwitch("dragon_dojo", DOJO_FEATURE_UNLOCK_ID, DOJO_FEATURE_SCALE_ID)
+                    end
+                end
+            end
             if not v then releaseSideAutomationsIfIdle() end
         end,
     })
@@ -2179,6 +2238,12 @@ local function BuildUI()
     })
 
     local forge = Polar.LiveGraph or Polar.Forge or getgenv().PolarForge
+    if Polar.Contracts and type(Polar.Contracts.GetFeature) == "function" then
+        local unlockFeature = Polar.Contracts:GetFeature(DOJO_FEATURE_UNLOCK_ID)
+        local scaleFeature = Polar.Contracts:GetFeature(DOJO_FEATURE_SCALE_ID)
+        if unlockFeature then unlockFeature.control = _ui.TgAutoUnlockDraco end
+        if scaleFeature then scaleFeature.control = _ui.TgAutoDragonScale end
+    end
     if forge and type(forge.BindUI) == "function" then
         forge:BindUI(_ui.TgAutoUnlockDraco, {
             functionId = DRACO_UNLOCK_CONTRACT_ID,
@@ -2293,6 +2358,10 @@ end
 -- ==============================================================================
 setupListeners()
 pcall(BuildUI)
+task.defer(function()
+    task.wait()
+    State.DojoModeSwitchReady = true
+end)
 
 task.spawn(function()
     local lastUI = 0

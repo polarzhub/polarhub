@@ -285,6 +285,30 @@ Polar.Contracts:SetSyncUIEnabled(false)
 
 Cuando SyncUI se apaga, los controles vuelven a su estado visual inicial. Ocultar controles no borra los valores guardados. Para una UI manejada por la propia función, usa `mode = "manual"`.
 
+### 4.1 Modos que viven dentro de una función
+
+Si varias opciones son rutas excluyentes de una misma automatización, decláralas como features del contrato padre. No registres otro `Forge:Register` para cada ruta: el padre conserva el único ciclo de vida y el único lease.
+
+```lua
+Polar.Contracts:RegisterFeature("dragon_dojo", {
+    id = "dragon_dojo.route.dragon_scale",
+    name = "Auto Dragon Scale",
+    group = "dojo_route",
+    config = { enabled = { target = Config, key = "AutoDragonScale" } },
+    ui = { mode = "sync" },
+    control = _ui.TgAutoDragonScale,
+    onDisable = function()
+        setAutomationOption("AutoDragonScale", false)
+    end,
+})
+```
+
+`RegisterFeature(parentId, spec)` exige un `config.enabled` que apunte al valor real de `Config`. `group` identifica modos que se excluyen; `contractId` puede vincular una feature con un contrato de política ya existente, como un cooldown. La feature queda listada en `Contracts.Features` y en `parent.features`, pero no se convierte en una tarea Forge ni reclama recursos por separado.
+
+Cuando el usuario enciende una ruta que compite con otra activa, la función puede solicitar un cambio con `Forge:RequestFeatureSwitch(parentId, requestedFeatureId, incumbentFeatureId)`. El modo actual sigue siendo el que ejecuta el loop. Forge muestra una solicitud en Info durante 45 segundos. Aceptarla apaga el modo actual y deja que el padre ejecute la nueva ruta; cancelarla o dejarla vencer apaga solo la solicitante. Si el modo actual deja de estar habilitado mientras la solicitud espera, Forge descarta la solicitud sin apagar la ruta nueva.
+
+Para tareas Forge separadas, el árbitro abre la misma solicitud cuando una tarea recién activada pide un lease que ya usa una tarea en ejecución. Aceptar aplica una preferencia de prioridad temporal, cooperativa y no guardada en Polar DB; cancelar o vencer mantiene al dueño actual y apaga la solicitante. El permiso temporal dura mientras la solicitante siga habilitada y reclame ese recurso. No uses esta ruta para detener remotos o proveedores que no cooperan con el contexto.
+
 ## 5. Contexto, callbacks y limpieza
 
 Usa el contexto en todo trabajo que pueda sobrevivir al paso actual:

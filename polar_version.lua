@@ -16,19 +16,28 @@ getgenv().Polar = Polar
 
 local Version = {
     Major = 1,
-    Minor = 7,
-    Patch = 2,
-    Current = "1.7.2",
-    Tag = "v1.7.2",
+    Minor = 8,
+    Patch = 0,
+    Current = "1.8.0",
+    Tag = "v1.8.0",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 172,
+    BuildNumber = 180,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.8.0",
+            date = "2026-12-30",
+            highlights = {
+                "Forge: solicitudes temporales de cambio con aprobación de 45 segundos y cesión cooperativa de recursos",
+                "Contracts: features subordinadas dentro del contrato padre, sin tareas Forge duplicadas",
+                "Dojo: Auto Unlock Draco y Auto Dragon Scale solicitan cambio antes de reemplazarse y respetan cooldown",
+            },
+        },
         {
             version = "1.7.2",
             date = "2026-12-30",

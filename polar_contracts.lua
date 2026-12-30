@@ -16,6 +16,7 @@ local Contracts = {
     Version = 1,
     Providers = {},
     Functions = {},
+    Features = {},
     Linkages = {},
     Controls = {},
     UIBindings = {},
@@ -320,6 +321,56 @@ function Contracts:RegisterFunction(spec)
     self.Functions[contract.id] = contract
     self.ContractRevision += 1
     return contract
+end
+
+-- A feature is a contract-backed mode inside a parent function. It does not
+-- create another Forge task or compete for leases by itself.
+function Contracts:RegisterFeature(parentId, spec)
+    if type(parentId) ~= "string" or type(spec) ~= "table" then
+        return nil, "invalid_feature_spec"
+    end
+    local parent = self.Functions[parentId]
+    if not parent then return nil, "feature_parent_missing:" .. parentId end
+    local id = spec.id
+    if type(id) ~= "string" or id == "" then return nil, "feature_id_missing" end
+    if self.Features[id] and self.Features[id].parentId ~= parentId then
+        return nil, "feature_id_already_owned:" .. id
+    end
+    local config = type(spec.config) == "table" and spec.config or {}
+    local enabled = type(config.enabled) == "table" and config.enabled or nil
+    if not enabled or type(enabled.target) ~= "table" or type(enabled.key) ~= "string" then
+        return nil, "feature_enabled_binding_missing:" .. id
+    end
+    local feature = {
+        id = id,
+        name = spec.name or id,
+        parentId = parentId,
+        group = spec.group or "default",
+        mode = spec.mode or "exclusive",
+        config = { enabled = enabled },
+        ui = type(spec.ui) == "table" and spec.ui or {},
+        control = spec.control,
+        contractId = spec.contractId,
+        onDisable = spec.onDisable,
+        onEnable = spec.onEnable,
+        registeredAt = os.clock(),
+    }
+    self.Features[id] = feature
+    parent.features = parent.features or {}
+    local found = false
+    for _, oldId in ipairs(parent.features) do
+        if oldId == id then
+            found = true
+            break
+        end
+    end
+    if not found then table.insert(parent.features, id) end
+    self.ContractRevision += 1
+    return feature
+end
+
+function Contracts:GetFeature(id)
+    return self.Features[id]
 end
 
 function Contracts:RegisterTypeRule(kind, evaluator)

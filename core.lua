@@ -209,6 +209,13 @@ Polar.TabCombat = TabCombat
 Polar.TabServers = TabServers
 Polar.TabMisc = TabMisc
 
+pcall(function()
+	local forge = Polar.Forge or getgenv().PolarForge
+	if forge and type(forge.AttachConflictUI) == "function" then
+		forge:AttachConflictUI(TabInfo)
+	end
+end)
+
 getgenv().PolarWindow = Window
 getgenv().PolarTabFarm = TabFarm
 getgenv().PolarTabInfo = TabInfo

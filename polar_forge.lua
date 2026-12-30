@@ -102,6 +102,11 @@ local Forge = {
     DriftReport = nil,
     LastProbeAt = 0,
     _priorityOverrides = {},
+    _conflictRequest = nil,
+    _conflictQueue = {},
+    _conflictSequence = 0,
+    _conflictUI = nil,
+    _oneShotPreemptions = {},
     _decompileCache = {}, -- scriptFullName -> snippet string
     _decompileInFlight = {},
     _lastHakiAttempt = 0,
@@ -128,6 +133,217 @@ local function notifyForge(title, msg, dur)
             getgenv().PolarUI:Notify({ Title = title, Content = msg, Duration = dur or 3.5 })
         end)
     end
+end
+
+local function conflictRequestIsValid(request)
+    if type(request) ~= "table" then return false end
+    if type(request.isValid) ~= "function" then return true end
+    local ok, valid = pcall(request.isValid)
+    return ok and valid == true
+end
+
+local function refreshConflictUI()
+    local ui = Forge._conflictUI
+    if not ui then return end
+    local request = Forge._conflictRequest
+    local visible = request ~= nil
+    pcall(ui.section.Visible, ui.section, visible)
+    pcall(ui.paragraph.Visible, ui.paragraph, visible)
+    pcall(ui.accept.Visible, ui.accept, visible)
+    pcall(ui.cancel.Visible, ui.cancel, visible)
+    if not request then return end
+    local left = math.max(0, math.ceil((request.expiresAt or os.clock()) - os.clock()))
+    if request._lastDisplayedSeconds ~= left then
+        request._lastDisplayedSeconds = left
+        local resourceText = (#(request.resources or {}) > 0) and table.concat(request.resources, ", ") or "función Dojo"
+        local body = string.format("Actual: %s\nSolicita: %s\nRecurso/modo: %s\nTiempo para decidir: %ds", request.incumbentName, request.requesterName, resourceText, left)
+        pcall(ui.paragraph.Set, ui.paragraph, "Forge: cambio temporal", body)
+        pcall(ui.accept.Set, ui.accept, request.acceptLabel or "Aceptar cambio una vez")
+        pcall(ui.cancel.Set, ui.cancel, request.cancelLabel or "Mantener actual y cancelar")
+    end
+end
+
+local function openNextConflictRequest()
+    if Forge._conflictRequest then
+        refreshConflictUI()
+        return
+    end
+    while #Forge._conflictQueue > 0 do
+        local request = table.remove(Forge._conflictQueue, 1)
+        if conflictRequestIsValid(request) then
+            request.expiresAt = os.clock() + 45
+            Forge._conflictRequest = request
+            notifyForge("Forge: decisión de cambio", string.format("%s pide los recursos/modo de %s. Abre Info y decide en 45 segundos.", request.requesterName, request.incumbentName), 45)
+            break
+        elseif type(request.onCancel) == "function" then
+            pcall(request.onCancel, "stale")
+        end
+    end
+    refreshConflictUI()
+end
+
+function Forge:AttachConflictUI(tab)
+    if type(tab) ~= "table" or type(tab.AddSection) ~= "function"
+        or type(tab.AddParagraph) ~= "function" or type(tab.AddButton) ~= "function" then
+        return false, "info_tab_api_missing"
+    end
+    if self._conflictUI then return true end
+    local ok, ui = pcall(function()
+        local section = tab:AddSection("Cambio de tarea Forge")
+        local paragraph = tab:AddParagraph({ Title = "Forge: cambio temporal", Text = "No hay solicitudes." })
+        local accept = tab:AddButton({ Name = "Aceptar cambio una vez", Callback = function()
+            self:ResolveConflictRequest(nil, true, "accepted")
+        end })
+        local cancel = tab:AddButton({ Name = "Mantener actual y cancelar", Callback = function()
+            self:ResolveConflictRequest(nil, false, "user_cancel")
+        end })
+        return { section = section, paragraph = paragraph, accept = accept, cancel = cancel }
+    end)
+    if not ok or type(ui) ~= "table" then return false, "info_conflict_ui_failed" end
+    self._conflictUI = ui
+    refreshConflictUI()
+    return true
+end
+
+function Forge:GetConflictRequest()
+    return self._conflictRequest
+end
+
+function Forge:RequestConflict(spec)
+    if type(spec) ~= "table" or type(spec.requesterId) ~= "string" or type(spec.incumbentId) ~= "string" then
+        return false, "invalid_conflict_request"
+    end
+    local function sameRequest(request)
+        return request and request.kind == spec.kind
+            and request.requesterId == spec.requesterId
+            and request.incumbentId == spec.incumbentId
+            and request.requesterFeatureId == spec.requesterFeatureId
+            and request.incumbentFeatureId == spec.incumbentFeatureId
+    end
+    if sameRequest(self._conflictRequest) then return true, self._conflictRequest end
+    for _, queued in ipairs(self._conflictQueue) do
+        if sameRequest(queued) then return true, queued end
+    end
+    self._conflictSequence += 1
+    local request = {
+        id = self._conflictSequence,
+        kind = spec.kind or "task",
+        requesterId = spec.requesterId,
+        incumbentId = spec.incumbentId,
+        requesterName = spec.requesterName or spec.requesterId,
+        incumbentName = spec.incumbentName or spec.incumbentId,
+        requesterFeatureId = spec.requesterFeatureId,
+        incumbentFeatureId = spec.incumbentFeatureId,
+        resources = type(spec.resources) == "table" and table.clone(spec.resources) or {},
+        metadata = type(spec.metadata) == "table" and table.clone(spec.metadata) or {},
+        acceptLabel = spec.acceptLabel,
+        cancelLabel = spec.cancelLabel,
+        isValid = spec.isValid,
+        onAccept = spec.onAccept,
+        onCancel = spec.onCancel,
+        createdAt = os.clock(),
+    }
+    table.insert(self._conflictQueue, request)
+    openNextConflictRequest()
+    return true, request
+end
+
+function Forge:ResolveConflictRequest(requestId, accepted, reason)
+    local request = self._conflictRequest
+    if not request then return false, "no_conflict_request" end
+    if requestId ~= nil and tonumber(requestId) ~= request.id then return false, "stale_conflict_request" end
+    if not conflictRequestIsValid(request) then
+        accepted = false
+        reason = "stale"
+    elseif os.clock() >= (request.expiresAt or math.huge) then
+        accepted = false
+        reason = "timeout"
+    end
+    self._conflictRequest = nil
+    if accepted then
+        if type(request.onAccept) == "function" then
+            local ok, err = pcall(request.onAccept, request)
+            if not ok then
+                notifyForge("Forge switch failed", tostring(err), 5)
+                if type(request.onCancel) == "function" then pcall(request.onCancel, "accept_failed") end
+            end
+        end
+    elseif type(request.onCancel) == "function" then
+        pcall(request.onCancel, reason or "user_cancel")
+    end
+    if reason == "timeout" then
+        notifyForge("Forge request expired", string.format("%s keeps its resources; %s was canceled.", request.incumbentName, request.requesterName), 5)
+    elseif reason == "user_cancel" then
+        notifyForge("Forge request canceled", string.format("%s keeps its resources; %s was canceled.", request.incumbentName, request.requesterName), 4)
+    end
+    openNextConflictRequest()
+    return true
+end
+
+local function setFeatureEnabled(feature, enabled)
+    if not feature then return false end
+    if not enabled and type(feature.onDisable) == "function" then
+        local ok = pcall(feature.onDisable, feature)
+        if ok then return true end
+    elseif enabled and type(feature.onEnable) == "function" then
+        local ok = pcall(feature.onEnable, feature)
+        if ok then return true end
+    end
+    local binding = feature.config and feature.config.enabled
+    if type(binding) == "table" and type(binding.target) == "table" and type(binding.key) == "string" then
+        binding.target[binding.key] = enabled == true
+    end
+    local control = feature.control or (feature.ui and feature.ui.control)
+    if control and type(control.Set) == "function" then pcall(control.Set, control, enabled == true, true) end
+    return true
+end
+
+function Forge:RequestFeatureSwitch(parentId, requesterFeatureId, incumbentFeatureId, options)
+    options = type(options) == "table" and options or {}
+    local features = Contracts and Contracts.Features
+    local requester = features and features[requesterFeatureId]
+    local incumbent = features and features[incumbentFeatureId]
+    if not requester or not incumbent or requester.parentId ~= parentId or incumbent.parentId ~= parentId
+        or requester.group ~= incumbent.group then
+        return false, "feature_switch_contract_mismatch"
+    end
+    local requesterEnabled = requester.config.enabled.target[requester.config.enabled.key] == true
+    local incumbentEnabled = incumbent.config.enabled.target[incumbent.config.enabled.key] == true
+    if not requesterEnabled or not incumbentEnabled then return false, "feature_switch_not_needed" end
+    local parentTask = self.Tasks[parentId]
+    if not parentTask then return false, "feature_parent_task_missing" end
+    local req = requester.config.enabled
+    local old = incumbent.config.enabled
+    return self:RequestConflict({
+        kind = "feature",
+        requesterId = parentId,
+        incumbentId = parentId,
+        requesterFeatureId = requesterFeatureId,
+        incumbentFeatureId = incumbentFeatureId,
+        requesterName = requester.name,
+        incumbentName = incumbent.name,
+        resources = options.resources or { "Dojo route" },
+        acceptLabel = options.acceptLabel or "Cambiar a la nueva función",
+        cancelLabel = options.cancelLabel or "Mantener la actual",
+        metadata = {
+            parentId = parentId,
+            requesterFeatureId = requesterFeatureId,
+            incumbentFeatureId = incumbentFeatureId,
+            requesterKey = req.key,
+            incumbentKey = old.key,
+        },
+        isValid = function()
+            return req.target[req.key] == true and old.target[old.key] == true
+        end,
+        onAccept = function()
+            setFeatureEnabled(incumbent, false)
+        end,
+        onCancel = function(why)
+            if why == "timeout" or why == "user_cancel" or why == "accept_failed" then
+                setFeatureEnabled(requester, false)
+            end
+        end,
+    })
 end
 
 -- Load persisted error groups & priority overrides from Polar.DB
@@ -1170,8 +1386,116 @@ function Forge:RetryAllQuarantined()
 end
 
 -- Arbitrator step (lightweight 0.25s scheduler; never sits inside combat/render loops!)
+local function taskCurrentlyEnabled(taskObj)
+    if not taskObj then return false end
+    if type(taskObj.isEnabled) ~= "function" then return true end
+    local ok, value = pcall(taskObj.isEnabled)
+    return ok and value == true
+end
+
+local function updateTaskEnabledEdge(taskObj, enabled)
+    enabled = enabled == true
+    taskObj._newlyEnabled = enabled and taskObj._lastEnabled == false
+    taskObj._lastEnabled = enabled
+end
+
+local function disableTaskAfterConflict(taskObj)
+    if not taskObj then return end
+    taskObj._switchDeclined = true
+    local contract = taskObj.contract
+    local config = contract and contract.config and contract.config.enabled
+    if type(config) == "table" and type(config.target) == "table" and type(config.key) == "string" then
+        config.target[config.key] = false
+    end
+    local control = contract and contract.ui and contract.ui.control
+    if control and type(control.Set) == "function" then
+        task.spawn(function()
+            pcall(control.Set, control, false, true)
+        end)
+    end
+end
+
+local function requestTaskSwitch(requester, incumbent, resources)
+    local resourceNames = {}
+    for resource in pairs(resources) do table.insert(resourceNames, resource) end
+    table.sort(resourceNames)
+    local requestRef
+    local ok, request = Forge:RequestConflict({
+        kind = "task",
+        requesterId = requester.id,
+        incumbentId = incumbent.id,
+        requesterName = requester.name,
+        incumbentName = incumbent.name,
+        resources = resourceNames,
+        isValid = function()
+            local currentRequester = Forge.Tasks[requester.id]
+            if currentRequester ~= requester or not taskCurrentlyEnabled(currentRequester) then return false end
+            for _, resource in ipairs(resourceNames) do
+                local ownerId = Forge.Leases[resource]
+                local currentIncumbent = ownerId and Forge.Tasks[ownerId] or nil
+                if currentIncumbent and currentIncumbent ~= requester and currentIncumbent.state == "RUNNING" then
+                    if requestRef then
+                        requestRef.incumbentId = currentIncumbent.id
+                        requestRef.incumbentName = currentIncumbent.name
+                    end
+                    return true
+                end
+            end
+            return false
+        end,
+        onAccept = function()
+            local currentIncumbentId = requestRef and requestRef.incumbentId or incumbent.id
+            Forge._oneShotPreemptions[requester.id] = {
+                incumbentId = currentIncumbentId,
+                resources = table.clone(resources),
+                acceptedAt = os.clock(),
+            }
+        end,
+        onCancel = function(reason)
+            if reason == "timeout" or reason == "user_cancel" or reason == "accept_failed" then
+                disableTaskAfterConflict(requester)
+            end
+        end,
+    })
+    requestRef = request
+    return ok, request
+end
+
+local function expireOrRefreshConflictRequests(now)
+    local request = Forge._conflictRequest
+    if request then
+        if not conflictRequestIsValid(request) then
+            Forge:ResolveConflictRequest(request.id, false, "stale")
+        elseif now >= (request.expiresAt or math.huge) then
+            Forge:ResolveConflictRequest(request.id, false, "timeout")
+        else
+            refreshConflictUI()
+        end
+    elseif #Forge._conflictQueue > 0 then
+        openNextConflictRequest()
+    end
+    for requesterId, grant in pairs(Forge._oneShotPreemptions) do
+        local requester = Forge.Tasks[requesterId]
+        if not requester or requester._lastEnabled == false then
+            Forge._oneShotPreemptions[requesterId] = nil
+        elseif type(grant) ~= "table" or type(grant.resources) ~= "table" then
+            Forge._oneShotPreemptions[requesterId] = nil
+        elseif type(requester._requestedNeeds) == "table" then
+            local stillNeedsResource = false
+            for resource in pairs(grant.resources) do
+                if requester._requestedNeeds[resource] == true then
+                    stillNeedsResource = true
+                    break
+                end
+            end
+            if not stillNeedsResource then Forge._oneShotPreemptions[requesterId] = nil end
+        end
+    end
+end
+
 local function arbiterTick()
     local now = os.clock()
+    expireOrRefreshConflictRequests(now)
     pcall(Forge.RefreshUIBindings, Forge)
     local candidates = {}
 
@@ -1180,7 +1504,12 @@ local function arbiterTick()
         if Contracts and t.contract and t.state ~= "STUCK" and t.state ~= "WAIT_TIMEOUT" then
             policyAllowed, policyReason, policyTerminal = Contracts:EvaluateFunction(t.id)
         end
-        if not policyAllowed then
+        if t._switchDeclined then
+            local enabled = taskCurrentlyEnabled(t)
+            updateTaskEnabledEdge(t, enabled)
+            if not enabled then t._switchDeclined = false end
+            releaseTask(t, "switch_declined", true, enabled and "WAITING_APPROVAL" or "IDLE")
+        elseif not policyAllowed then
             t._waitingReason = policyReason
             if Contracts then pcall(Contracts.HandleBlock, Contracts, t.id, policyReason) end
             local stillEnabled = true
@@ -1196,8 +1525,10 @@ local function arbiterTick()
                 enabled = okEnabled and valueEnabled == true
             end
             if not enabled and not t._stepRunning then
+                updateTaskEnabledEdge(t, false)
                 t.state = "IDLE"
             else
+                updateTaskEnabledEdge(t, enabled)
                 releaseLeasesFor(t.id)
             end
         elseif t.state == "WAIT_TIMEOUT" then
@@ -1207,6 +1538,7 @@ local function arbiterTick()
                 enabled = okEnabled and valueEnabled == true
             end
             if not enabled then
+                updateTaskEnabledEdge(t, false)
                 t.state = "IDLE"
                 t._resourceWaitStartedAt = nil
                 t._dependencyWaitStartedAt = nil
@@ -1230,6 +1562,9 @@ local function arbiterTick()
             if type(t.isEnabled) == "function" then
                 local okE, resE = pcall(t.isEnabled)
                 enabled = okE and (resE == true)
+                updateTaskEnabledEdge(t, enabled)
+            else
+                updateTaskEnabledEdge(t, false)
             end
             if not enabled then
                 releaseTask(t, "disabled", true, "IDLE")
@@ -1296,8 +1631,50 @@ local function arbiterTick()
         end
     end
 
+    -- A newly enabled task asks before preempting a task that already owns a
+    -- live lease. The incumbent keeps its normal scheduler lane until approval.
+    for _, entry in ipairs(candidates) do
+        local requester = entry.task
+        if requester._newlyEnabled then
+            local incumbent, contested = nil, {}
+            for resource, wanted in pairs(entry.needs) do
+                local ownerId = wanted == true and Forge.Leases[resource] or nil
+                local owner = ownerId and Forge.Tasks[ownerId] or nil
+                if owner and owner ~= requester and owner.state == "RUNNING" then
+                    incumbent = owner
+                    contested[resource] = true
+                    break
+                end
+            end
+            if incumbent then requestTaskSwitch(requester, incumbent, contested) end
+            requester._newlyEnabled = false
+        end
+    end
+
     table.sort(candidates, function(a, b)
-        if a.task.priority ~= b.task.priority then return a.task.priority > b.task.priority end
+        local function effectivePriority(taskObj)
+            local priority = tonumber(taskObj.priority) or 20
+            local grant = Forge._oneShotPreemptions[taskObj.id]
+            if grant then
+                local incumbent = Forge.Tasks[grant.incumbentId]
+                if incumbent then priority = math.max(priority, (tonumber(incumbent.priority) or 20) + 0.1) end
+            end
+            local function applyRequest(request)
+                if request and request.kind == "task" then
+                    if taskObj.id == request.requesterId then
+                        local incumbent = Forge.Tasks[request.incumbentId]
+                        if incumbent then priority = math.min(priority, (tonumber(incumbent.priority) or 20) - 0.1) end
+                    elseif request == Forge._conflictRequest and taskObj.id == request.incumbentId then
+                        priority = 101
+                    end
+                end
+            end
+            applyRequest(Forge._conflictRequest)
+            for _, queued in ipairs(Forge._conflictQueue) do applyRequest(queued) end
+            return priority
+        end
+        local aPriority, bPriority = effectivePriority(a.task), effectivePriority(b.task)
+        if aPriority ~= bPriority then return aPriority > bPriority end
         return a.task.id < b.task.id
     end)
 
@@ -1354,6 +1731,8 @@ local function arbiterTick()
             t._effectiveNeeds = entry.needs
             t._blockedBy = nil
             t._resourceWaitStartedAt = nil
+            local oneShot = Forge._oneShotPreemptions[t.id]
+            if oneShot then oneShot.granted = true end
             if entry.needs.haki then pcall(ensureHakiActive) end
             if entry.needs.weapon then pcall(ensureWeaponEquipped, entry.needs.weapon) end
             startTaskStep(t, now)
