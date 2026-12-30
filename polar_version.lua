@@ -17,18 +17,28 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 31,
-    Current = "1.5.31",
-    Tag = "v1.5.31",
+    Patch = 32,
+    Current = "1.5.32",
+    Tag = "v1.5.32",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 181,
+    BuildNumber = 182,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.32",
+            date = "2026-12-30",
+            highlights = {
+                "Draco V2/V3: estados reales, requisitos de Beli y confirmacion de ascension",
+                "Forge: cesion de Elite/Horned Man sin apagar Auto Draco",
+                "Dojo: restauracion de modos secundarios y resultados de compra validados",
+                "Carga local: polarhub_repo tiene prioridad sobre copias antiguas",
+            },
+        },
         {
             version = "1.5.31",
             date = "2026-12-30",

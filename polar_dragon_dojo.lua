@@ -137,6 +137,9 @@ local State = {
     InCombatNow = false,
     StartedTreeFarm = false,
     WizardStatus = nil,
+    LastWizardSpeakAt = 0,
+    LastHornedManCheckAt = 0,
+    DracoTrackedGoal = nil,
     LastQuestCheckAt = 0,
     LastHunterCallAt = 0,
     LastAttackAt = 0,
@@ -144,6 +147,23 @@ local State = {
     Blocker = nil,
     LastManualNotifyAt = 0,
     _savedYield = nil,
+    SavedSeaConfig = nil,
+    StartedElite = false,
+    StartedHornedMan = false,
+    EliteBaseline = nil,
+    HornedManBaseline = nil,
+    StartedPrehistoric = false,
+    PrehistoricBaseline = nil,
+    DelegatedAutomation = nil,
+    DracoV2Begun = false,
+    DracoV2FlowersReadySeen = false,
+    DracoV2CompletePending = false,
+    DracoV3TerrorSeen = false,
+    DracoV3Begun = false,
+    DracoV3CompletePending = false,
+    LastDracoV3StatusCheckAt = 0,
+    LastAscensionBeginAt = 0,
+    LastAscensionCompleteAt = 0,
 }
 
 local _conns = {}
@@ -154,6 +174,14 @@ local Dojo = {
     Config = Config,
     State = State,
 }
+
+local function isDojoOwned()
+    return (Config.AutoDojoBelts or Config.AutoBlazeEmbers or Config.AutoDragonScale or Config.AutoUnlockDraco or Config.AutoFarmDragonstorm) == true
+end
+
+local function syncForgeIntent()
+    getgenv()._PolarForgeWantDojo = isDojoOwned()
+end
 
 -- ==============================================================================
 -- HELPERS
@@ -208,15 +236,15 @@ local function safeMoveTo(cf)
         if tr and type(tr.PlanRoute) == "function" and type(tr.ExecutePlan) == "function" then
             local okP, plan = pcall(tr.PlanRoute, hrp.Position, cf.Position)
             if okP and plan and type(plan) == "table" and plan.steps and #plan.steps > 1 then
-                local okE = pcall(tr.ExecutePlan, plan)
-                if okE then return true end
+                local okE, moved = pcall(tr.ExecutePlan, plan)
+                if okE and moved ~= false then return true end
             end
         end
     end
     local tp = Polar.Teleport or getgenv().PolarTeleport
     if tp and type(tp.To) == "function" then
-        local ok = pcall(tp.To, tp, cf, { Speed = 340, NoClip = true })
-        if ok then return true end
+        local ok, moved = pcall(tp.To, tp, cf, { Speed = 340, NoClip = true })
+        if ok and moved ~= false then return true end
     end
     if hrp then hrp.CFrame = cf; return true end
     return false
@@ -239,7 +267,8 @@ local function getLiveNPCPos(npcName)
     if npcName == "Fossil Expert" then
         local pre = Polar.Prehistoric or getgenv().PolarPrehistoric
         if pre and type(pre.FindFossilExpert) == "function" then
-            local fe = pre.FindFossilExpert()
+            local okFind, fe = pcall(pre.FindFossilExpert)
+            if not okFind then fe = nil end
             if fe then
                 local ok, piv = pcall(fe.GetPivot, fe)
                 if ok and typeof(piv) == "CFrame" and piv.Position.Y > -2000 then
@@ -262,9 +291,11 @@ local function ensureNearNPC(npcName, maxDist)
         local t0 = os.clock()
         while isAlive() and (os.clock() - t0) < 3.0 do
             local _, hNow = getChar()
-            if hNow and (hNow.Position - pos).Magnitude <= (maxDist or 24) then break end
+            if hNow and (hNow.Position - pos).Magnitude <= (maxDist or 24) then return true end
             task.wait(0.1)
         end
+        local _, hNow = getChar()
+        return hNow ~= nil and (hNow.Position - pos).Magnitude <= (maxDist or 24)
     end
     return true
 end
@@ -379,7 +410,8 @@ function Dojo.FetchSnapshot(force)
     local function gc(nm)
         if inv and type(inv.GetCount) == "function" then
             local ok, v = pcall(inv.GetCount, nm)
-            if ok and tonumber(v) then return math.max(0, math.floor(tonumber(v))) end
+            local amount = tonumber(v)
+            if ok and amount then return math.max(0, math.floor(amount)) end
         end
         return 0
     end
@@ -403,6 +435,7 @@ function Dojo.FetchSnapshot(force)
         talonMas = talonMas,
         bones = gc("Dinosaur Bones"),
         eggs = gc("Dragon Egg"),
+        fireFlowers = gc("Fire Flower"),
         scales = gc("Dragon Scale"),
         embers = gc("Blaze Ember"),
         tusk = gc("Mini Tusk"),
@@ -430,6 +463,7 @@ function Dojo.FetchSnapshot(force)
             if type(d.EtcItems) == "table" then
                 snap.bones = tonumber(d.EtcItems["Dinosaur Bones"]) or snap.bones
                 snap.eggs = tonumber(d.EtcItems["Dragon Egg"]) or snap.eggs
+                snap.fireFlowers = tonumber(d.EtcItems["Fire Flower"]) or snap.fireFlowers
                 snap.scales = tonumber(d.EtcItems["Dragon Scale"]) or snap.scales
                 snap.embers = tonumber(d.EtcItems["Blaze Ember"]) or snap.embers
                 snap.tusk = tonumber(d.EtcItems["Mini Tusk"]) or snap.tusk
@@ -470,7 +504,7 @@ end
 function Dojo.DojoTrainer(claim, silent)
     local rf = getRemote("RF/InteractDragonQuest")
     if not rf then return false, "missing_remote" end
-    ensureNearNPC("Dojo Trainer", 24)
+    if not ensureNearNPC("Dojo Trainer", 24) then return false, "too_far" end
     local cmd = claim and "ClaimQuest" or "RequestQuest"
     local ok, res = pcall(function()
         return rf:InvokeServer({ NPC = "Dojo Trainer", Command = cmd })
@@ -525,7 +559,7 @@ end
 function Dojo.DragonHunter(context, silent)
     local rf = getRemote("RF/DragonHunter")
     if not rf then return false, "missing_remote" end
-    ensureNearNPC("Dragon Hunter", 24)
+    if not ensureNearNPC("Dragon Hunter", 24) then return false, "too_far" end
     State.LastHunterCallAt = os.clock()
     local ok, res, extra = pcall(function() return rf:InvokeServer({ Context = context }) end)
     if not ok then
@@ -575,9 +609,10 @@ end
 function Dojo.DragonWizard(command, action, silent)
     local rf = getRemote("RF/InteractDragonQuest")
     if not rf then return false, "missing_remote" end
-    ensureNearNPC("Dragon Wizard", 28)
+    if not ensureNearNPC("Dragon Wizard", 28) then return false, "too_far" end
     local payload = { NPC = "Dragon Wizard", Command = command }
     if action then payload.Action = action end
+    if command == "Speak" then State.LastWizardSpeakAt = os.clock() end
     local ok, res = pcall(function() return rf:InvokeServer(payload) end)
     if not ok then
         logError("Dojo.Wizard", res)
@@ -601,19 +636,43 @@ function Dojo.DragonWizard(command, action, silent)
         task.defer(function() pcall(Dojo.FetchSnapshot, true) end)
         if not silent then notify("Dragon Wizard", res == true and "Race changed to Draco!" or "Cannot transform yet.", 4.5) end
     elseif command == "Ascension" then
-        if not silent then notify("Dragon Wizard", res == true and ("Ascension " .. tostring(action) .. " OK!") or "Requirements not met.", 4.5) end
+        if not silent then notify("Dragon Wizard", (res == true or type(res) == "table") and ("Ascension " .. tostring(action) .. " OK!") or "Requirements not met.", 4.5) end
     end
     return res == true or type(res) == "table", res
 end
 
+local function refreshWizardStatus(force)
+    local now = os.clock()
+    if not force and (now - (State.LastWizardSpeakAt or 0)) < 12 then
+        return State.WizardStatus
+    end
+    local ok, response = Dojo.DragonWizard("Speak", nil, true)
+    if ok and type(response) == "table" then return response end
+    return nil
+end
+
+local function findLiveTerrorshark()
+    local enemies = workspace:FindFirstChild("Enemies")
+    if not enemies then return false end
+    for _, model in ipairs(enemies:GetChildren()) do
+        if model:IsA("Model") and string.find(string.lower(model.Name), "terrorshark", 1, true) then
+            local hum = model:FindFirstChildOfClass("Humanoid")
+            local root = model:FindFirstChild("HumanoidRootPart")
+            if hum and root and hum.Health > 0 then return true end
+        end
+    end
+    return false
+end
+
 function Dojo.UzothAction(mode)
-    ensureNearNPC("Uzoth", 28)
+    if not ensureNearNPC("Uzoth", 28) then return false end
     if mode == "Buy/Equip Dragon Talon" then
         local cf = getCommF()
         if not cf then return false end
         local ok, res = pcall(function() return cf:InvokeServer("BuyDragonTalon") end)
-        notify("Uzoth", ok and ("Result: " .. tostring(res)) or "Error calling BuyDragonTalon", 4)
-        return ok
+        local bought = ok and (res == 1 or res == true)
+        notify("Uzoth", bought and "Dragon Talon purchase accepted." or (ok and ("Purchase rejected: " .. tostring(res)) or "Error calling BuyDragonTalon"), 4)
+        return bought
     elseif mode == "Upgrade Move (Z/X/C)" then
         local rf = getRemote("RF/InteractDragonQuest")
         if not rf then return false end
@@ -648,17 +707,21 @@ function Dojo.DracoV4CheckOrBuy(buy)
         return false
     end
     if buy then
-        notify("Draco V4", v1 and "Upgrade purchased!" or "Cannot purchase right now.", 4)
+        local purchased = v1 == true or v1 == 1
+        notify("Draco V4", purchased and "Upgrade purchased!" or "Cannot purchase right now.", 4)
+        return purchased
     else
         notify("Draco V4 Status", string.format("Stage:%s Prog:%s Cost:%s Frags", tostring(v1), tostring(v2), tostring(price or "?")), 4.5)
     end
-    return ok
+    return true
 end
 
 function Dojo.CraftRecipe(recipeKey)
     local pre = Polar.Prehistoric or getgenv().PolarPrehistoric
     if pre and type(pre.CraftRecipe) == "function" then
-        return pre.CraftRecipe(recipeKey, 1, false)
+        local ok, result = pcall(pre.CraftRecipe, recipeKey, 1, false)
+        if ok then return result ~= false end
+        logError("Dojo.CraftRecipe", result)
     end
     local rf = getRemote("RF/Craft")
     if not rf then return false end
@@ -673,13 +736,151 @@ end
 local function setSeaEventsMode(sail, danger, hunt, opts)
     local se = Polar.SeaEvents or getgenv().PolarSeaEvents
     if not se or not se.Config then return false end
-    se.Config.AutoSail = sail
-    if danger then se.Config.TargetDanger = danger end
-    if hunt ~= nil then se.Config.AutoHuntEvents = hunt end
+    State.SavedSeaConfig = State.SavedSeaConfig or {}
+    local function remember(key)
+        if State.SavedSeaConfig[key] == nil then
+            State.SavedSeaConfig[key] = { value = se.Config[key] }
+        end
+    end
+    local function apply(key, value)
+        remember(key)
+        se.Config[key] = value
+        State.SavedSeaConfig[key].managed = value
+    end
+    remember("AutoSail")
+    remember("TargetDanger")
+    remember("AutoHuntEvents")
     if type(opts) == "table" then
-        for k, v in pairs(opts) do se.Config[k] = v end
+        for k in pairs(opts) do remember(k) end
+    end
+    apply("AutoSail", sail)
+    if danger then apply("TargetDanger", danger) end
+    if hunt ~= nil then apply("AutoHuntEvents", hunt) end
+    if type(opts) == "table" then
+        for k, v in pairs(opts) do apply(k, v) end
     end
     return true
+end
+
+local function restoreSeaEventsMode()
+    local se = Polar.SeaEvents or getgenv().PolarSeaEvents
+    if State.SavedSeaConfig and se and se.Config then
+        for key, saved in pairs(State.SavedSeaConfig) do
+            if saved.managed ~= nil and se.Config[key] == saved.managed then
+                se.Config[key] = saved.value
+            end
+        end
+    end
+    State.SavedSeaConfig = nil
+end
+
+local function setEliteAutomation(enabled)
+    local env = getgenv()
+    if enabled and not State.EliteBaseline then
+        State.EliteBaseline = {
+            enabled = env.PolarAutoElitePiratesEnabled == true,
+            wanted = env._PolarForgeWantElite == true,
+        }
+        State.StartedElite = not (State.EliteBaseline.enabled and State.EliteBaseline.wanted)
+    end
+    if type(Polar.SetAutoEliteHunterEnabled) == "function" then
+        local ok = pcall(Polar.SetAutoEliteHunterEnabled, enabled)
+        if ok then return end
+    end
+    env._PolarForgeWantElite = enabled == true
+    env.PolarAutoElitePiratesEnabled = enabled == true
+end
+
+local function setHornedManAutomation(enabled)
+    local env = getgenv()
+    if enabled and not State.HornedManBaseline then
+        State.HornedManBaseline = {
+            enabled = env.PolarAutoHornedManEnabled == true,
+            wanted = env._PolarForgeWantHornedMan == true,
+        }
+        State.StartedHornedMan = not (State.HornedManBaseline.enabled and State.HornedManBaseline.wanted)
+    end
+    if type(Polar.SetAutoHornedManEnabled) == "function" then
+        local ok = pcall(Polar.SetAutoHornedManEnabled, enabled)
+        if ok then return end
+    end
+    env._PolarForgeWantHornedMan = enabled == true
+    env.PolarAutoHornedManEnabled = enabled == true
+end
+
+local function restoreEliteAutomation()
+    local env = getgenv()
+    local baseline = State.EliteBaseline
+    if baseline then
+        env._PolarForgeWantElite = baseline.wanted
+        env.PolarAutoElitePiratesEnabled = baseline.enabled
+        if baseline.enabled and baseline.wanted and type(Polar.SetAutoEliteHunterEnabled) == "function" then
+            pcall(Polar.SetAutoEliteHunterEnabled, true)
+        end
+    elseif State.StartedElite then
+        setEliteAutomation(false)
+    end
+    State.StartedElite = false
+    State.EliteBaseline = nil
+end
+
+local function restoreHornedManAutomation()
+    local env = getgenv()
+    local baseline = State.HornedManBaseline
+    if baseline then
+        env._PolarForgeWantHornedMan = baseline.wanted
+        env.PolarAutoHornedManEnabled = baseline.enabled
+        if baseline.enabled and baseline.wanted and type(Polar.SetAutoHornedManEnabled) == "function" then
+            pcall(Polar.SetAutoHornedManEnabled, true)
+        end
+    elseif State.StartedHornedMan then
+        setHornedManAutomation(false)
+    end
+    State.StartedHornedMan = false
+    State.HornedManBaseline = nil
+end
+
+local function enablePrehistoricForDojo()
+    local pre = Polar.Prehistoric or getgenv().PolarPrehistoric
+    if not pre or not pre.Config then return false end
+    if not State.PrehistoricBaseline then
+        State.PrehistoricBaseline = {
+            fully = pre.Config.FullyPrehistoric == true,
+            wanted = getgenv()._PolarForgeWantPrehistoric == true,
+        }
+        State.StartedPrehistoric = true
+    end
+    pre.Config.FullyPrehistoric = true
+    getgenv()._PolarForgeWantPrehistoric = true
+    return true
+end
+
+local function stopOwnedSideAutomations()
+    restoreEliteAutomation()
+    restoreHornedManAutomation()
+
+    if State.StartedPrehistoric then
+        local pre = Polar.Prehistoric or getgenv().PolarPrehistoric
+        if pre and pre.Config then
+            local cfg = pre.Config
+            local baseline = State.PrehistoricBaseline or {}
+            if baseline.fully ~= true then cfg.FullyPrehistoric = false end
+            getgenv()._PolarForgeWantPrehistoric = baseline.wanted == true
+                or cfg.FullyPrehistoric == true
+                or cfg.AutoHuntIsland == true or cfg.AutoVolcano == true
+                or cfg.AutoDefend == true or cfg.AutoEggs == true or cfg.AutoBones == true
+        else
+            getgenv()._PolarForgeWantPrehistoric = false
+        end
+    end
+    State.StartedPrehistoric = false
+    State.PrehistoricBaseline = nil
+    State.DelegatedAutomation = nil
+    restoreSeaEventsMode()
+end
+
+local function releaseSideAutomationsIfIdle()
+    if not isDojoOwned() then stopOwnedSideAutomations() end
 end
 
 local function stepHydraMobFarm(substrings, fallbackCF, label)
@@ -717,7 +918,8 @@ local function getLiveEmberCount()
     local inv = Polar.Inventory or getgenv().PolarInventory
     if inv and type(inv.GetCount) == "function" then
         local ok, v = pcall(inv.GetCount, "Blaze Ember")
-        if ok and tonumber(v) then return math.max(0, math.floor(tonumber(v))) end
+        local amount = tonumber(v)
+        if ok and amount then return math.max(0, math.floor(amount)) end
     end
     return 0
 end
@@ -834,6 +1036,8 @@ local function haltWithBlocker(msg)
     Config.AutoDojoBelts = false
     Config.AutoUnlockDraco = false
     Config.AutoFarmDragonstorm = false
+    syncForgeIntent()
+    releaseSideAutomationsIfIdle()
     getgenv()._PolarForgeWantDojo = (Config.AutoBlazeEmbers or Config.AutoDragonScale) == true
     cancelMove()
     if (os.clock() - State.LastManualNotifyAt) >= 8 then
@@ -944,6 +1148,8 @@ local function stepDojoBeltLoop(snap)
         State.Blocker = nil
         State.LastAction = "Belts: ALL 8 UNLOCKED!"
         Config.AutoDojoBelts = false
+        syncForgeIntent()
+        releaseSideAutomationsIfIdle()
         notify("Dojo Belts", "All 8 Dojo Belts unlocked!", 5)
         return false
     end
@@ -958,6 +1164,20 @@ local function stepDojoBeltLoop(snap)
 
     local q = State.ActiveBeltQuest
     local belt = (q and q.BeltName) or snap.nextBelt
+    if State.DelegatedAutomation == "Elite" and belt == "Purple" then
+        local rawProgress = snap.progress and (snap.progress[belt] or snap.progress[belt .. " Belt"])
+        if type(rawProgress) == "table" then
+            rawProgress = rawProgress.Progress or rawProgress.Current or rawProgress.Value
+        end
+        local progress = tonumber(rawProgress) or tonumber(q and q.Progress)
+        if q and progress then q.Progress = progress end
+        if not q or not progress or not tonumber(q.Goal) or progress < tonumber(q.Goal) then
+            State.LastAction = "Purple Belt: Elite Hunter " .. tostring(progress or (q and q.Progress) or 0) .. "/" .. tostring(q and q.Goal or "?")
+            return true
+        end
+        restoreEliteAutomation()
+        State.DelegatedAutomation = nil
+    end
     if q and tonumber(q.Progress) and tonumber(q.Goal) and tonumber(q.Progress) >= tonumber(q.Goal) then
         State.Blocker = nil
         State.LastAction = "Belts: Claiming " .. tostring(belt)
@@ -982,9 +1202,8 @@ local function stepDojoBeltLoop(snap)
         return setSeaEventsMode(true, 5, false)
     elseif belt == "Purple" then
         State.LastAction = "Purple Belt: Hunting 3 Elites"
-        if not getgenv().PolarAutoElitePiratesEnabled then
-            getgenv().PolarAutoElitePiratesEnabled = true
-        end
+        setEliteAutomation(true)
+        State.DelegatedAutomation = "Elite"
         return true
     elseif belt == "Red" then
         State.LastAction = "Red Belt: Terrorshark / Rumbling"
@@ -993,8 +1212,7 @@ local function stepDojoBeltLoop(snap)
         State.LastAction = "Black Belt: Prehistoric + 3 Bones"
         local pre = Polar.Prehistoric or getgenv().PolarPrehistoric
         if pre and pre.Config and not pre.Config.FullyPrehistoric then
-            pre.Config.FullyPrehistoric = true
-            getgenv()._PolarForgeWantPrehistoric = true
+            enablePrehistoricForDojo()
         end
         return true
     end
@@ -1003,6 +1221,21 @@ end
 
 local function stepDracoLoop(snap)
     local goal = Config.DracoGoal
+    if State.DracoTrackedGoal ~= goal then
+        State.DracoTrackedGoal = goal
+        State.WizardStatus = nil
+        State.LastWizardSpeakAt = 0
+        State.LastHornedManCheckAt = 0
+        State.DracoV2Begun = false
+        State.DracoV2FlowersReadySeen = false
+        State.DracoV2CompletePending = false
+        State.LastAscensionBeginAt = 0
+        State.LastAscensionCompleteAt = 0
+        State.DracoV3Begun = false
+        State.DracoV3TerrorSeen = false
+        State.DracoV3CompletePending = false
+        State.LastDracoV3StatusCheckAt = 0
+    end
     if string.find(tostring(goal), "V4", 1, true) then
         haltWithBlocker("Draco V4 NOT automated (needs Leviathan Heart + 5p; Leviathan WIP)")
         return false
@@ -1012,27 +1245,22 @@ local function stepDracoLoop(snap)
             State.Blocker = nil
             State.LastAction = "Draco V1: Already Draco!"
             Config.AutoUnlockDraco = false
+            syncForgeIntent()
+            releaseSideAutomationsIfIdle()
             return false
         end
         if snap.nextBelt ~= nil then
             State.LastAction = "Draco V1 -> Need " .. tostring(snap.nextBelt) .. " Belt"
             return stepDojoBeltLoop(snap)
         end
-        if not State.WizardStatus or (os.clock() - State.LastQuestCheckAt) >= 12 then
-            State.LastQuestCheckAt = os.clock()
-            Dojo.DragonWizard("Speak", nil, true)
-        end
-        if State.WizardStatus and State.WizardStatus.CanLearnTether then
+        local wizard = refreshWizardStatus(false)
+        if wizard and wizard.CanLearnTether then
             State.LastAction = "Draco V1: Learning Tether"
             return Dojo.DragonWizard("LearnTether", nil, false)
         end
         if snap.eggs < 1 then
             State.LastAction = "Draco V1: Farming 1 Dragon Egg"
-            local pre = Polar.Prehistoric or getgenv().PolarPrehistoric
-            if pre and pre.Config then
-                pre.Config.FullyPrehistoric = true
-                getgenv()._PolarForgeWantPrehistoric = true
-            end
+            enablePrehistoricForDojo()
             return true
         end
         if Config.AutoTransformDraco then
@@ -1046,22 +1274,94 @@ local function stepDracoLoop(snap)
             haltWithBlocker("Draco V2 requires Draco race active first")
             return false
         end
-        local fl, flPos = findNearbyFireFlower()
-        if fl and flPos then
-            State.LastAction = "Draco V2: Picking Fire Flower"
-            safeMoveTo(CFrame.new(flPos + Vector3.new(0, 2, 0)))
-            return true
+        local wizard = State.WizardStatus
+        if not wizard then wizard = refreshWizardStatus(true) end
+        if State.DracoV2CompletePending and (os.clock() - (State.LastWizardSpeakAt or 0)) >= 15 then
+            wizard = refreshWizardStatus(true) or wizard
         end
-        State.LastAction = "Draco V2: Farming NPCs (5-15m CD/flower)"
-        return stepWhiteBeltNearLevel()
+        if not wizard then
+            State.LastAction = "Draco V2: Checking Dragon Wizard status"
+            return false
+        end
+        local stage = tostring(wizard.AvailableVQuest or "")
+        if stage == "V3" or stage == "V3InProgress" or stage == "V3TurnInReady" or stage == "V3Complete"
+            or (State.DracoV2CompletePending and stage == "") then
+            Config.AutoUnlockDraco = false
+            State.DracoV2Begun = false
+            State.DracoV2CompletePending = false
+            syncForgeIntent()
+            releaseSideAutomationsIfIdle()
+            task.defer(function() pcall(Dojo.FetchSnapshot, true) end)
+            notify("Draco V2", "Ascension already completed.", 4)
+            State.LastAction = "Draco V2: Complete"
+            return false
+        end
+        if stage == "V2" and State.DracoV2Begun then stage = "V2InProgress" end
+        if stage == "V2" then
+            State.LastAction = "Draco V2: Starting ascension"
+            if (os.clock() - (State.LastAscensionBeginAt or 0)) >= 12 then
+                State.LastAscensionBeginAt = os.clock()
+                if Dojo.DragonWizard("Ascension", "Begin", true) then
+                    State.DracoV2Begun = true
+                    State.DracoV2FlowersReadySeen = false
+                end
+            end
+            return false
+        elseif stage == "V2InProgress" then
+            State.DracoV2Begun = true
+            State.Blocker = nil
+            if snap.fireFlowers >= 5 then
+                State.LastAction = "Draco V2: Checking flower turn-in (5/5)"
+                if not State.DracoV2FlowersReadySeen or (os.clock() - (State.LastWizardSpeakAt or 0)) >= 15 then
+                    State.DracoV2FlowersReadySeen = true
+                    local refreshed = refreshWizardStatus(true)
+                    if refreshed then stage = tostring(refreshed.AvailableVQuest or "") end
+                end
+                if tostring(stage) ~= "V2TurnInReady" then
+                    State.LastAction = "Draco V2: Waiting for server turn-in state"
+                    return false
+                end
+            else
+                State.DracoV2FlowersReadySeen = false
+                local fl, flPos = findNearbyFireFlower()
+                if fl and flPos then
+                    State.LastAction = string.format("Draco V2: Picking Fire Flower (%d/5)", snap.fireFlowers)
+                    local _, hrp = getChar()
+                    if hrp and (hrp.Position - flPos).Magnitude <= 12 then return true end
+                    return safeMoveTo(CFrame.new(flPos + Vector3.new(0, 2, 0)))
+                end
+                State.LastAction = string.format("Draco V2: Farming for flowers (%d/5)", snap.fireFlowers)
+                return stepWhiteBeltNearLevel()
+            end
+        end
+        if stage == "V2TurnInReady" then
+            State.DracoV2Begun = true
+            State.Blocker = nil
+            if snap.beli < 1000000 then
+                State.Blocker = string.format("Draco V2 needs $1,000,000 Beli (you have $%s)", tostring(snap.beli))
+                State.LastAction = "Draco V2: Waiting for $1,000,000"
+                return false
+            end
+            State.LastAction = "Draco V2: Completing ascension"
+            if not State.DracoV2CompletePending or (os.clock() - (State.LastAscensionCompleteAt or 0)) >= 30 then
+                if (os.clock() - (State.LastAscensionCompleteAt or 0)) >= 8 then
+                    State.LastAscensionCompleteAt = os.clock()
+                    State.DracoV2CompletePending = Dojo.DragonWizard("Ascension", "Complete", true) == true
+                end
+            end
+            return false
+        end
+        State.Blocker = nil
+        State.LastAction = "Draco V2: Dragon Wizard reports " .. (stage ~= "" and stage or "unknown state")
+        return false
     else -- V3 (Terrorshark + Horned Man / Rainbow Saviour)
         if snap.race ~= "Draco" then
             haltWithBlocker("Draco V3 requires Draco race active first")
             return false
         end
         -- Check Horned Man live even if Polar.LastHornedManStatus was never populated!
-        if (os.clock() - (State.LastQuestCheckAt or 0)) >= 20 then
-            State.LastQuestCheckAt = os.clock()
+        if (os.clock() - (State.LastHornedManCheckAt or 0)) >= 20 then
+            State.LastHornedManCheckAt = os.clock()
             local cf = getCommF()
             if cf then
                 local okHM, hmRes = pcall(function() return cf:InvokeServer("HornedMan") end)
@@ -1079,13 +1379,73 @@ local function stepDracoLoop(snap)
             or (Polar.LastHornedManStatus and Polar.LastHornedManStatus.Completed == true)
         if not hmDone then
             State.LastAction = "Draco V3: Horned Man (Rainbow Aura)"
-            if not getgenv().PolarAutoHornedManEnabled then
-                getgenv().PolarAutoHornedManEnabled = true
-            end
+            setHornedManAutomation(true)
+            State.DelegatedAutomation = "HornedMan"
             return true
         end
-        State.LastAction = "Draco V3: Hunting Terrorshark"
-        return setSeaEventsMode(true, 6, true, { HuntTerrorshark = true })
+        restoreHornedManAutomation()
+        if State.DelegatedAutomation == "HornedMan" then State.DelegatedAutomation = nil end
+        local terrorLive = findLiveTerrorshark()
+        if terrorLive then State.DracoV3TerrorSeen = true end
+        local stage = State.WizardStatus and tostring(State.WizardStatus.AvailableVQuest or "") or ""
+        local sinceStatus = os.clock() - (State.LastDracoV3StatusCheckAt or 0)
+        local needStatus = (stage == "" and sinceStatus >= 12)
+            or (State.DracoV3TerrorSeen and not terrorLive)
+            or (stage == "V3InProgress" and sinceStatus >= 120)
+            or (State.DracoV3CompletePending and (os.clock() - (State.LastWizardSpeakAt or 0)) >= 15)
+        if needStatus then
+            if State.DracoV3TerrorSeen and not terrorLive then
+                restoreSeaEventsMode()
+                State.DracoV3TerrorSeen = false
+            end
+            State.LastDracoV3StatusCheckAt = os.clock()
+            local refreshed = refreshWizardStatus(true)
+            if refreshed then stage = tostring(refreshed.AvailableVQuest or "") end
+        end
+        if stage == "V3" and State.DracoV3Begun then stage = "V3InProgress" end
+        if stage == "V3" then
+            State.LastAction = "Draco V3: Starting ascension"
+            if (os.clock() - (State.LastAscensionBeginAt or 0)) >= 12 then
+                State.LastAscensionBeginAt = os.clock()
+                if Dojo.DragonWizard("Ascension", "Begin", true) then
+                    State.DracoV3Begun = true
+                    State.LastDracoV3StatusCheckAt = 0
+                end
+            end
+            return false
+        elseif stage == "V3InProgress" then
+            State.Blocker = nil
+            State.LastAction = "Draco V3: Hunting Terrorshark"
+            return setSeaEventsMode(true, 6, true, { HuntTerrorshark = true })
+        elseif stage == "V3TurnInReady" then
+            restoreSeaEventsMode()
+            State.Blocker = nil
+            if snap.beli < 3000000 then
+                State.Blocker = string.format("Draco V3 needs $3,000,000 Beli (you have $%s)", tostring(snap.beli))
+                State.LastAction = "Draco V3: Waiting for $3,000,000"
+                return false
+            end
+            State.LastAction = "Draco V3: Completing ascension"
+            if not State.DracoV3CompletePending or (os.clock() - (State.LastAscensionCompleteAt or 0)) >= 30 then
+                if (os.clock() - (State.LastAscensionCompleteAt or 0)) >= 8 then
+                    State.LastAscensionCompleteAt = os.clock()
+                    State.DracoV3CompletePending = Dojo.DragonWizard("Ascension", "Complete", true) == true
+                end
+            end
+            return false
+        elseif State.DracoV3CompletePending and stage ~= "V3" and stage ~= "V3InProgress" and stage ~= "V3TurnInReady" then
+            Config.AutoUnlockDraco = false
+            syncForgeIntent()
+            releaseSideAutomationsIfIdle()
+            task.defer(function() pcall(Dojo.FetchSnapshot, true) end)
+            notify("Draco V3", "Ascension completed.", 4)
+            State.LastAction = "Draco V3: Complete"
+            State.DracoV3CompletePending = false
+            return false
+        end
+        local stageLabel = tostring(stage)
+        State.LastAction = "Draco V3: Dragon Wizard reports " .. (stageLabel ~= "" and stageLabel or "unknown state")
+        return false
     end
 end
 
@@ -1094,6 +1454,8 @@ local function stepDragonstormLoop(snap)
         State.Blocker = nil
         State.LastAction = "Dragonstorm: ALREADY OWNED!"
         Config.AutoFarmDragonstorm = false
+        syncForgeIntent()
+        releaseSideAutomationsIfIdle()
         notify("Dragonstorm", "You already own Dragonstorm!", 5)
         return false
     end
@@ -1114,8 +1476,7 @@ local function stepDragonstormLoop(snap)
         State.LastAction = string.format("Dragonstorm: B:%d/10 E:%d/2", snap.bones, snap.eggs)
         local pre = Polar.Prehistoric or getgenv().PolarPrehistoric
         if pre and pre.Config then
-            pre.Config.FullyPrehistoric = true
-            getgenv()._PolarForgeWantPrehistoric = true
+            enablePrehistoricForDojo()
         end
         return true
     end
@@ -1127,14 +1488,6 @@ local function stepDragonstormLoop(snap)
     return false
 end
 
-local function isDojoOwned()
-    return (Config.AutoDojoBelts or Config.AutoBlazeEmbers or Config.AutoDragonScale or Config.AutoUnlockDraco or Config.AutoFarmDragonstorm) == true
-end
-
-local function syncForgeIntent()
-    getgenv()._PolarForgeWantDojo = isDojoOwned()
-end
-
 function Dojo.StopAll()
     getgenv()._PolarForgeWantDojo = false
     Config.AutoDojoBelts = false
@@ -1142,7 +1495,16 @@ function Dojo.StopAll()
     Config.AutoDragonScale = false
     Config.AutoUnlockDraco = false
     Config.AutoFarmDragonstorm = false
+    State.DracoV2Begun = false
+    State.DracoV2FlowersReadySeen = false
+    State.DracoV2CompletePending = false
+    State.DracoV3Begun = false
+    State.DracoV3TerrorSeen = false
+    State.DracoV3CompletePending = false
+    State.WizardStatus = nil
+    State.LastWizardSpeakAt = 0
     stopOwnedTreeFarm("Dojo stopped")
+    stopOwnedSideAutomations()
     releaseCombatHover()
     cancelMove()
     State.LastAction = "Stopped"
@@ -1336,7 +1698,7 @@ if Polar.Forge and type(Polar.Forge.Register) == "function" then
             return isAlive() and isSea3() and getgenv()._PolarForgeWantDojo == true
         end,
         when = function()
-            return isDojoOwned()
+            return isDojoOwned() and State.DelegatedAutomation == nil
         end,
         onYield = function()
             State._savedYield = {
@@ -1352,6 +1714,7 @@ if Polar.Forge and type(Polar.Forge.Register) == "function" then
             Config.AutoUnlockDraco = false
             Config.AutoFarmDragonstorm = false
             stopOwnedTreeFarm("Yielded")
+            stopOwnedSideAutomations()
             releaseCombatHover()
             cancelMove()
         end,
@@ -1362,6 +1725,12 @@ if Polar.Forge and type(Polar.Forge.Register) == "function" then
             State._savedYield = nil
         end,
         stop = function()
+            if State.DelegatedAutomation ~= nil then
+                stopOwnedTreeFarm("Dojo delegated to " .. tostring(State.DelegatedAutomation))
+                releaseCombatHover()
+                cancelMove()
+                return
+            end
             State._savedYield = nil
             Dojo.StopAll()
         end,
@@ -1393,7 +1762,12 @@ local function BuildUI()
         Callback = function(v)
             Config.AutoDojoBelts = (v == true)
             syncForgeIntent()
-            if v then Dojo.DojoTrainer(false, false) else cancelMove() end
+            if v then
+                Dojo.DojoTrainer(false, false)
+            else
+                cancelMove()
+                releaseSideAutomationsIfIdle()
+            end
         end,
     })
     Sec:AddToggle({
@@ -1412,6 +1786,7 @@ local function BuildUI()
             else
                 stopOwnedTreeFarm("Auto Blaze Embers OFF")
                 cancelMove()
+                releaseSideAutomationsIfIdle()
             end
         end,
     })
@@ -1421,6 +1796,7 @@ local function BuildUI()
         Callback = function(v)
             Config.AutoDragonScale = (v == true)
             syncForgeIntent()
+            if not v then releaseSideAutomationsIfIdle() end
         end,
     })
     Sec:AddToggle({
@@ -1428,14 +1804,32 @@ local function BuildUI()
         Default = Config.AutoUnlockDraco,
         Callback = function(v)
             Config.AutoUnlockDraco = (v == true)
+            if v then
+                State.DracoTrackedGoal = nil
+                State.WizardStatus = nil
+                State.LastWizardSpeakAt = 0
+            else
+                State.DracoV2Begun = false
+                State.DracoV2FlowersReadySeen = false
+                State.DracoV2CompletePending = false
+                State.DracoV3Begun = false
+                State.DracoV3TerrorSeen = false
+                State.DracoV3CompletePending = false
+                State.WizardStatus = nil
+                State.LastWizardSpeakAt = 0
+            end
             syncForgeIntent()
+            if not v then releaseSideAutomationsIfIdle() end
         end,
     })
     Sec:AddDropdown({
         Name = "Draco Goal",
         Options = { "V1 (Draco Race)", "V2 (5 Fire Flowers)", "V3 (Terrorshark)", "V4: LOCKED (Leviathan)" },
         Default = Config.DracoGoal,
-        Callback = function(v) Config.DracoGoal = tostring(v) end,
+        Callback = function(v)
+            Config.DracoGoal = tostring(v)
+            State.DracoTrackedGoal = nil
+        end,
     })
     Sec:AddToggle({
         Name = "Auto Transform Draco",
@@ -1448,6 +1842,7 @@ local function BuildUI()
         Callback = function(v)
             Config.AutoFarmDragonstorm = (v == true)
             syncForgeIntent()
+            if not v then releaseSideAutomationsIfIdle() end
         end,
     })
     Sec:AddToggle({
@@ -1577,6 +1972,7 @@ task.spawn(function()
 end)
 
 getgenv()._PolarDragonDojoCleanup = function()
+    Dojo.StopAll()
     releaseCombatHover()
     for _, c in ipairs(_conns) do
         pcall(function() c:Disconnect() end)

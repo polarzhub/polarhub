@@ -86,8 +86,9 @@ local function DetectSea()
  end
  end
  
- if workspace:FindFirstChild("NPCs") then
- if workspace.NPCs:FindFirstChild("Area 1 Quest Giver") or workspace.NPCs:FindFirstChild("Zombie Quest Giver") or workspace.NPCs:FindFirstChild("Alchemist") or workspace.NPCs:FindFirstChild("Ship Quest Giver") then
+ local npcs = workspace:FindFirstChild("NPCs")
+ if npcs then
+ if npcs:FindFirstChild("Area 1 Quest Giver") or npcs:FindFirstChild("Zombie Quest Giver") or npcs:FindFirstChild("Alchemist") or npcs:FindFirstChild("Ship Quest Giver") then
  return 2
  end
  end
@@ -122,7 +123,8 @@ local function LoadScriptFile(fileName)
 		warn("[Polar Hub] Fallo remoto (" .. tostring(fileName) .. "), intentando local: " .. tostring(resR))
 	end
 	if readfile then
-		local localPaths = {fileName, "polarhub_repo/" .. fileName}
+		-- Treat polarhub_repo as the source of truth; root-level copies can be older.
+		local localPaths = {"polarhub_repo/" .. fileName, fileName}
 		for _, p in ipairs(localPaths) do
 			local ok, content = pcall(readfile, p)
 			if ok and content and #content > 100 then

@@ -72,6 +72,8 @@ end
 
 local Polar = getgenv().Polar or {}
 getgenv().Polar = Polar
+local PolarUI = getgenv().PolarUI or Polar.UI
+local PolarMastery = getgenv().PolarMastery
 Polar.Data = Polar.Data or {}
 Polar.Data.QuestToIsland = Polar.Data.QuestToIsland or {}
 Polar.Data.QuestGiver = Polar.Data.QuestGiver or {}
@@ -206,9 +208,9 @@ local function EquipWeaponLocal()
         })
     end
     local char = LocalPlayer.Character
-    if not char then return end
+    if not char then return nil end
     local hum = char:FindFirstChildOfClass("Humanoid")
-    if not hum or hum.Health <= 0 then return end
+    if not hum or hum.Health <= 0 then return nil end
     
     local currentTool = char:FindFirstChildOfClass("Tool")
     if not currentTool then
@@ -222,6 +224,7 @@ local function EquipWeaponLocal()
             end
         end
     end
+    return nil
 end
 
 function Polar.Functions:GetActiveQuest()
@@ -1664,6 +1667,37 @@ local function startHornedManLoop()
     end)
 end
 
+-- Keep the UI and cross-module callers on the same activation path. In particular,
+-- setting only PolarAutoHornedManEnabled does not start the worker or request its
+-- Forge lease.
+local function setAutoHornedManEnabled(value)
+    local enabled = value == true
+    getgenv()._PolarForgeWantHornedMan = enabled
+    getgenv().PolarAutoHornedManEnabled = enabled
+    if enabled then
+        getgenv()._PolarForgeWantCitizen = false
+        getgenv().PolarAutoCitizenEnabled = false
+        if CitizenToggleObj and CitizenToggleObj.Set then
+            pcall(function() CitizenToggleObj:Set(false) end)
+        end
+        startHornedManLoop()
+    else
+        releaseQuestHover()
+    end
+    return true
+end
+
+Polar.SetAutoHornedManEnabled = setAutoHornedManEnabled
+
+local function setAutoEliteHunterEnabled(value)
+    local enabled = value == true
+    getgenv()._PolarForgeWantElite = enabled
+    getgenv().PolarAutoElitePiratesEnabled = enabled
+    return true
+end
+
+Polar.SetAutoEliteHunterEnabled = setAutoEliteHunterEnabled
+
 local function startCitizenLoop()
     if CitizenRunning then return end
     CitizenRunning = true
@@ -1904,18 +1938,7 @@ if TabQuest then
         Name = "Auto Horned Man",
         Default = getgenv().PolarAutoHornedManEnabled == true,
         Callback = function(Value)
-            getgenv()._PolarForgeWantHornedMan = (Value == true)
-            getgenv().PolarAutoHornedManEnabled = Value
-            if Value then
-                getgenv()._PolarForgeWantCitizen = false
-                getgenv().PolarAutoCitizenEnabled = false
-                if CitizenToggleObj and CitizenToggleObj.Set then
-                    pcall(function() CitizenToggleObj:Set(false) end)
-                end
-                startHornedManLoop()
-            else
-                releaseQuestHover()
-            end
+            setAutoHornedManEnabled(Value)
         end
     })
 
@@ -2060,8 +2083,7 @@ if TabQuest then
         Name = "Auto Elite Hunter",
         Default = false,
         Callback = function(Value)
-            getgenv()._PolarForgeWantElite = (Value == true)
-            getgenv().PolarAutoElitePiratesEnabled = Value
+            setAutoEliteHunterEnabled(Value)
         end
     })
 
@@ -2327,10 +2349,13 @@ if TabStatus then
                 end
 
                 -- 5. Mirage Island
+                local worldOrigin = workspace:FindFirstChild("_WorldOrigin")
+                local worldLocations = worldOrigin and worldOrigin:FindFirstChild("Locations")
+                local localLocations = workspace:FindFirstChild("Locations")
                 local mirageFound = (map and map:FindFirstChild("MysticIsland"))
                     or (workspace:FindFirstChild("MysticIsland"))
-                    or (workspace:FindFirstChild("_WorldOrigin") and workspace._WorldOrigin:FindFirstChild("Locations") and workspace._WorldOrigin.Locations:FindFirstChild("Mirage"))
-                    or (workspace:FindFirstChild("Locations") and workspace.Locations:FindFirstChild("Mirage Island"))
+                    or (worldLocations and worldLocations:FindFirstChild("Mirage"))
+                    or (localLocations and localLocations:FindFirstChild("Mirage Island"))
 
                 if mirageFound then
                     UpdatePara(LabelMirage, "Nombre: Mirage Island\nIsla: Mar\nEstado: Activa")
