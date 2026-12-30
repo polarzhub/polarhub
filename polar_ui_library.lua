@@ -22,6 +22,7 @@
 ]]
 
 local CoreGui = game:GetService("CoreGui")
+local HttpService = game:GetService("HttpService")
 local Lighting = game:GetService("Lighting")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -369,6 +370,9 @@ local SectionMeta = {
     ["Version y Sistema"]                = { Title = "VERSION",        Desc = "Build, modules & updates",        Icon = Tokens.Assets.IconConfig },
     ["Monitor en Vivo"]                  = { Title = "LIVE MONITOR",   Desc = "Active features & telemetry",     Icon = Tokens.Assets.IconMisc },
     ["Debug Overlay"]                    = { Title = "DEBUG OVERLAY",  Desc = "Add or remove debug rows",        Icon = Tokens.Assets.IconSetting, Sync = true },
+    ["Hub Config"]                       = { Title = "HUB CONFIG",     Desc = "Auto-save & restore settings",    Icon = Tokens.Assets.IconConfig, Sync = true },
+    ["Server Hop"]                       = { Title = "SERVER HOP",     Desc = "Low pop, region, JobId & rejoin", Icon = Tokens.Assets.IconSea2 },
+    ["Sea Travel"]                       = { Title = "SEA TRAVEL",     Desc = "Switch between Sea 1, 2 and 3",   Icon = Tokens.Assets.IconSea1 },
     ["Boss Status"]                      = { Title = "BOSS STATUS",    Desc = "Live world boss respawn radar",   Icon = Tokens.Assets.IconSea3 },
     ["Event Radar"]                      = { Title = "EVENT RADAR",    Desc = "Mirage, Moon & special spawns",   Icon = Tokens.Assets.IconEvent },
     ["Misiones Sea 3"]                   = { Title = "SEA 3 QUESTS",   Desc = "Horned Man & Citizen quests",     Icon = Tokens.Assets.IconRace,     Sync = true },
@@ -458,14 +462,16 @@ local function attachHoverGlow(btn, glowImg, activeAlpha)
     end)
 end
 
-local function makeDraggable(guiObj, connections, handleObj)
+local function makeDraggable(guiObj, connections, handleObj, onDragEnd)
     local trigger = handleObj or guiObj
     local dragging = false
+    local moved = false
     local dragStart, startPos, dragInput
 
     table.insert(connections, trigger.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             dragging = true
+            moved = false
             dragStart = input.Position
             startPos = guiObj.Position
             local connEnd
@@ -473,6 +479,9 @@ local function makeDraggable(guiObj, connections, handleObj)
                 if input.UserInputState == Enum.UserInputState.End then
                     dragging = false
                     if connEnd then connEnd:Disconnect() end
+                    if moved and onDragEnd then
+                        pcall(onDragEnd, guiObj.Position)
+                    end
                 end
             end)
         end
@@ -487,6 +496,7 @@ local function makeDraggable(guiObj, connections, handleObj)
     table.insert(connections, UserInputService.InputChanged:Connect(function(input)
         if dragging and input == dragInput then
             local delta = input.Position - dragStart
+            if delta.Magnitude > 2 then moved = true end
             guiObj.Position = UDim2.new(
                 startPos.X.Scale, startPos.X.Offset + delta.X,
                 startPos.Y.Scale, startPos.Y.Offset + delta.Y
@@ -844,6 +854,116 @@ function PolarUI:MakeWindow(config)
     local favoriteEntries = {}
     local alive = true
 
+    -- Global Auto-Save Config (PolarHubConfig.json via config.SaveFolder)
+    local saveFile = (type(config.SaveFolder) == "string" and config.SaveFolder ~= "" and config.SaveFolder) or "PolarHubConfig.json"
+    local cfgState = {
+        _version = 1,
+        meta = {
+            autoSave = true,
+            autoLoad = true,
+            restoreFarm = false,
+            positions = {},
+            favorites = {},
+        },
+        controls = {},
+    }
+    local function udim2ToArr(u)
+        if typeof(u) ~= "UDim2" then return nil end
+        return { u.X.Scale, u.X.Offset, u.Y.Scale, u.Y.Offset }
+    end
+    local function arrToUdim2(a)
+        if type(a) ~= "table" or #a ~= 4 then return nil end
+        for i = 1, 4 do
+            if type(a[i]) ~= "number" or a[i] ~= a[i] then return nil end
+        end
+        return UDim2.new(a[1], a[2], a[3], a[4])
+    end
+    local function loadConfigFile()
+        if type(isfile) ~= "function" or type(readfile) ~= "function" then return end
+        local okE, exists = pcall(isfile, saveFile)
+        if not okE or not exists then return end
+        local okR, raw = pcall(readfile, saveFile)
+        if not okR or type(raw) ~= "string" or #raw < 2 then return end
+        local okJ, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
+        if not okJ or type(decoded) ~= "table" then return end
+        if type(decoded.meta) == "table" then
+            if type(decoded.meta.autoSave) == "boolean" then cfgState.meta.autoSave = decoded.meta.autoSave end
+            if type(decoded.meta.autoLoad) == "boolean" then cfgState.meta.autoLoad = decoded.meta.autoLoad end
+            if type(decoded.meta.restoreFarm) == "boolean" then cfgState.meta.restoreFarm = decoded.meta.restoreFarm end
+            if type(decoded.meta.positions) == "table" then cfgState.meta.positions = decoded.meta.positions end
+            if type(decoded.meta.favorites) == "table" then cfgState.meta.favorites = decoded.meta.favorites end
+        end
+        if type(decoded.controls) == "table" then
+            cfgState.controls = decoded.controls
+        end
+    end
+    loadConfigFile()
+
+    local _savePending = false
+    local _saveToken = 0
+    local function writeConfigNow()
+        if type(writefile) ~= "function" then return false end
+        local okW = pcall(function()
+            writefile(saveFile, HttpService:JSONEncode(cfgState))
+        end)
+        return okW
+    end
+    local function scheduleConfigSave(immediate)
+        if not immediate and cfgState.meta.autoSave == false then return end
+        if immediate then
+            _saveToken += 1
+            _savePending = false
+            return writeConfigNow()
+        end
+        if _savePending then return end
+        _savePending = true
+        _saveToken += 1
+        local myTok = _saveToken
+        task.delay(0.6, function()
+            if _saveToken ~= myTok then return end
+            _savePending = false
+            if cfgState.meta.autoSave ~= false then
+                writeConfigNow()
+            end
+        end)
+    end
+    local function applySavedPosition(slot, guiObj)
+        if cfgState.meta.autoLoad == false or not guiObj then return end
+        local u = arrToUdim2(cfgState.meta.positions and cfgState.meta.positions[slot])
+        if u then
+            guiObj.Position = u
+        end
+    end
+    local function savePosition(slot, posUdim)
+        if not slot or typeof(posUdim) ~= "UDim2" then return end
+        cfgState.meta.positions = cfgState.meta.positions or {}
+        cfgState.meta.positions[slot] = udim2ToArr(posUdim)
+        scheduleConfigSave(false)
+    end
+    local _FARM_ACTION_PATTERNS = {
+        "auto farm", "auto quest", "auto boss", "auto all boss", "auto bone",
+        "auto spin", "auto try luck", "auto chest", "auto mastery", "auto horned",
+        "auto citizen", "auto elite", "auto rip", "auto dough", "auto katakuri",
+        "auto cake", "auto tyrant", "auto saber", "auto mob", "auto bartilo",
+        "auto alchemist", "auto factory", "auto sail", "auto hunt", "auto fish",
+        "auto gift", "auto chimney", "auto candy", "auto giant", "auto krampus",
+        "auto tree", "auto buy", "auto collect", "auto prehistoric", "auto azure",
+        "auto dig", "fast attack", "auto sell", "auto raid", "auto mirage",
+        "auto kitsune", "auto leviathan", "auto ship", "auto repair",
+    }
+    local function isExcludedConfigSection(secName)
+        return secName == "Debug Overlay" or secName == "Hub Config"
+    end
+    local function isFarmActionToggle(rawName)
+        local nl = string.lower(tostring(rawName or ""))
+        for _, pat in ipairs(_FARM_ACTION_PATTERNS) do
+            if string.find(nl, pat, 1, true) then
+                return true
+            end
+        end
+        return false
+    end
+
     local function isAlive()
         return alive and (not getgenv or getgenv()._PolarUIv4SessionId == mySession)
     end
@@ -990,7 +1110,8 @@ function PolarUI:MakeWindow(config)
     local tabPagesBtn, tabPagesLbl     = makeTopTab("TOP_PAGES", "Pages", 0.7125)
     local tabCreditsBtn, tabCreditsLbl = makeTopTab("TOP_CREDITS", "Credits", 0.86827)
 
-    makeDraggable(mainUI, connections, topBar)
+    makeDraggable(mainUI, connections, topBar, function(pos) savePosition("MainUI", pos) end)
+    applySavedPosition("MainUI", mainUI)
 
     -- MAIN_ZONES
     local mainZones = make("Frame", {
@@ -1964,6 +2085,9 @@ function PolarUI:MakeWindow(config)
                     if input.UserInputState == Enum.UserInputState.End then
                         draggingOrb = false
                         if endConn then endConn:Disconnect() end
+                        if orbMoved then
+                            savePosition(orb.Name, orb.Position)
+                        end
                     end
                 end)
             end
@@ -2004,10 +2128,12 @@ function PolarUI:MakeWindow(config)
     local toggleOrb, ringGrad1 = buildFloatingOrb("TOGGLE_APPEARANCE", UDim2.new(0.188, 0, 0.30, 0), "POLAR", true, function()
         mainUI.Visible = not mainUI.Visible
     end)
+    applySavedPosition("TOGGLE_APPEARANCE", toggleOrb)
     local stopOrb, ringGrad2 = buildFloatingOrb("StopTweenButton", UDim2.new(0.13, 0, 0.25, 0), "STOP\nTWEEN", false, function()
         executeRealStopTween()
         pushNotification("Stop Tween", "Tween stopped.", nil, nil, 2.5)
     end)
+    applySavedPosition("StopTweenButton", stopOrb)
 
     table.insert(connections, RunService.RenderStepped:Connect(function(dt)
         local r = (ringGrad1.Rotation + dt * 65) % 360
@@ -2067,7 +2193,8 @@ function PolarUI:MakeWindow(config)
     }, fmTop)
     make("UICorner", { CornerRadius = UDim.new(0, 4) }, fmClose)
     fmClose.MouseButton1Click:Connect(function() farmModal.Visible = false end)
-    makeDraggable(farmModal, connections, fmTop)
+    makeDraggable(farmModal, connections, fmTop, function(pos) savePosition("FarmDetails", pos) end)
+    applySavedPosition("FarmDetails", farmModal)
 
     make("TextLabel", {
         Position = UDim2.new(0, 12, 0, 36),
@@ -2295,7 +2422,8 @@ function PolarUI:MakeWindow(config)
         farmModal.Visible = not farmModal.Visible
         if farmModal.Visible then refreshFarmDetails() end
     end)
-    makeDraggable(debugFrame, connections, dbgTop)
+    makeDraggable(debugFrame, connections, dbgTop, function(pos) savePosition("DebugFrame", pos) end)
+    applySavedPosition("DebugFrame", debugFrame)
 
     make("Frame", { Name = "AnchorStart", Size = UDim2.new(0.83, 0, 0, 1), BackgroundTransparency = 1, LayoutOrder = 1 }, debugFrame)
 
@@ -2724,8 +2852,81 @@ function PolarUI:MakeWindow(config)
         _SwitchMainSection = switchMainSection,
         _FavoriteEntries = favoriteEntries,
         _TabOrderCounter = 0,
+        _SaveFile = saveFile,
+        _ConfigState = cfgState,
+        _IsAlive = isAlive,
+        _ScheduleConfigSave = scheduleConfigSave,
+        _IsExcludedConfigSection = isExcludedConfigSection,
+        _IsFarmActionToggle = isFarmActionToggle,
         Destroy = destroyWindow,
     }, PolarUI)
+
+    function WindowObj:_GetSavedControl(key)
+        if cfgState.meta.autoLoad == false or not key then return nil end
+        return cfgState.controls[key]
+    end
+    function WindowObj:_RecordControl(key, val)
+        if not key then return end
+        cfgState.controls[key] = val
+        scheduleConfigSave(false)
+    end
+    function WindowObj:_IsFavoriteSaved(tabTitle, rawSec)
+        if cfgState.meta.autoLoad == false then return false end
+        local fkey = tostring(tabTitle or "") .. "::" .. tostring(rawSec or "")
+        for _, v in ipairs(cfgState.meta.favorites or {}) do
+            if v == fkey then return true end
+        end
+        return false
+    end
+    function WindowObj:_SetFavoriteSaved(tabTitle, rawSec, isOn)
+        local fkey = tostring(tabTitle or "") .. "::" .. tostring(rawSec or "")
+        cfgState.meta.favorites = cfgState.meta.favorites or {}
+        for i = #cfgState.meta.favorites, 1, -1 do
+            if cfgState.meta.favorites[i] == fkey then
+                table.remove(cfgState.meta.favorites, i)
+            end
+        end
+        if isOn then
+            table.insert(cfgState.meta.favorites, fkey)
+        end
+        scheduleConfigSave(false)
+    end
+    function WindowObj:SaveConfigNow()
+        return scheduleConfigSave(true)
+    end
+    function WindowObj:SetAutoSave(b)
+        cfgState.meta.autoSave = (b == true)
+        scheduleConfigSave(true)
+    end
+    function WindowObj:SetAutoLoad(b)
+        cfgState.meta.autoLoad = (b == true)
+        scheduleConfigSave(true)
+    end
+    function WindowObj:SetRestoreFarmToggles(b)
+        cfgState.meta.restoreFarm = (b == true)
+        scheduleConfigSave(true)
+    end
+    function WindowObj:ResetConfig()
+        cfgState.meta.positions = {}
+        cfgState.meta.favorites = {}
+        cfgState.controls = {}
+        if type(delfile) == "function" then
+            pcall(delfile, saveFile)
+        end
+        scheduleConfigSave(true)
+    end
+    function WindowObj:GetConfigStats()
+        local count = 0
+        for _ in pairs(cfgState.controls or {}) do count += 1 end
+        return {
+            file = saveFile,
+            controls = count,
+            favorites = #(cfgState.meta.favorites or {}),
+            autoSave = (cfgState.meta.autoSave ~= false),
+            autoLoad = (cfgState.meta.autoLoad ~= false),
+            restoreFarm = (cfgState.meta.restoreFarm == true),
+        }
+    end
 
     function WindowObj:ToggleVisible(bool)
         if bool == nil then mainUI.Visible = not mainUI.Visible else mainUI.Visible = (bool == true) end
@@ -3346,8 +3547,28 @@ function PolarUI:AddSection(sectionConfig)
                 end
             end
         end
+        if win._SetFavoriteSaved then
+            win:_SetFavoriteSaved(self.Title, rawTitle, isFav)
+        end
         win:_RefreshFavorites()
     end)
+
+    -- Restore saved favorite star automatically (when AutoLoad is enabled)
+    if win._IsFavoriteSaved and win:_IsFavoriteSaved(self.Title, rawTitle) then
+        isFav = true
+        star.TextColor3 = Color3.fromRGB(255, 215, 80)
+        star.TextTransparency = 0
+        table.insert(win._FavoriteEntries, {
+            Title = shortTitle,
+            Desc = shortDesc,
+            Icon = iconAsset,
+            SecObj = secObj,
+            OnClick = function() win:_OpenSectionConfig(secObj) end,
+        })
+        task.defer(function()
+            if win._RefreshFavorites then win:_RefreshFavorites() end
+        end)
+    end
 
     table.insert(self._Sections, secObj)
     self.CurrentSection = secObj
@@ -3529,10 +3750,20 @@ function PolarUI:AddToggle(cfg, def, cb, overrideParent)
         end
     end
 
+    local winCfg = self.Window or _activeWindow
+    local cfgKey = nil
+    if winCfg and winCfg._IsExcludedConfigSection and not winCfg._IsExcludedConfigSection(secObj.Name) then
+        cfgKey = tostring(self.Title or "") .. "::" .. tostring(secObj.Name or "") .. "::Toggle::" .. tostring(rawName)
+    end
+    local _isRestoring = false
+
     local settingGuard = false
     local function setVal(v, silent)
         state = (v == true)
         applyVisual()
+        if cfgKey and not silent and not _isRestoring and winCfg._RecordControl then
+            winCfg:_RecordControl(cfgKey, state)
+        end
         if not silent and not settingGuard then
             settingGuard = true
             local ok, err = pcall(callback, state)
@@ -3552,6 +3783,22 @@ function PolarUI:AddToggle(cfg, def, cb, overrideParent)
         GetValue = function(_) return state end,
         Visible = function(_, b) row.Visible = (b == nil) and (not row.Visible) or (b == true) end,
     }
+
+    -- Restore saved Toggle safely (farm/hunt/action loops gated behind restoreFarm!)
+    if cfgKey and winCfg._GetSavedControl then
+        local saved = winCfg:_GetSavedControl(cfgKey)
+        if type(saved) == "boolean" and saved ~= state then
+            local canRestore = (not winCfg._IsFarmActionToggle(rawName)) or (winCfg._ConfigState.meta.restoreFarm == true)
+            if canRestore then
+                task.defer(function()
+                    if winCfg._IsAlive and not winCfg._IsAlive() then return end
+                    _isRestoring = true
+                    setVal(saved, false)
+                    _isRestoring = false
+                end)
+            end
+        end
+    end
 
     -- Wire the section's first toggle directly onto its MINI card pill switch!
     secObj:BindPrimaryToggle(toggleApi, state)
@@ -3705,6 +3952,13 @@ function PolarUI:AddSlider(cfg, min, max, def, cb, overrideParent)
         ZIndex = 4,
     }, track)
 
+    local winCfg = self.Window or _activeWindow
+    local cfgKey = nil
+    if winCfg and winCfg._IsExcludedConfigSection and not winCfg._IsExcludedConfigSection(secObj.Name) then
+        cfgKey = tostring(self.Title or "") .. "::" .. tostring(secObj.Name or "") .. "::Slider::" .. tostring(rawName)
+    end
+    local _isRestoring = false
+
     local function setNum(newV, silent)
         local n = tonumber(newV) or minVal
         if step and step > 0 then n = math.floor((n - minVal) / step + 0.5) * step + minVal end
@@ -3715,9 +3969,24 @@ function PolarUI:AddSlider(cfg, min, max, def, cb, overrideParent)
         fill.Size = UDim2.new(a, 0, 1, 0)
         knob.Position = UDim2.new(a, 0, 0.5, 0)
         amtBox.Text = formatVal(n)
+        if cfgKey and not silent and not _isRestoring and winCfg._RecordControl then
+            winCfg:_RecordControl(cfgKey, n)
+        end
         if not silent then
             local ok, err = pcall(callback, n)
             if not ok then warn("[PolarUI V4 Slider] " .. tostring(rawName) .. ": " .. tostring(err)) end
+        end
+    end
+
+    if cfgKey and winCfg._GetSavedControl then
+        local saved = winCfg:_GetSavedControl(cfgKey)
+        if type(saved) == "number" and saved == saved and saved ~= currentVal then
+            task.defer(function()
+                if winCfg._IsAlive and not winCfg._IsAlive() then return end
+                _isRestoring = true
+                setNum(saved, false)
+                _isRestoring = false
+            end)
         end
     end
 
@@ -3805,6 +4074,13 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
         return tostring(count) .. "/" .. tostring(total)
     end
 
+    local winCfg = self.Window or _activeWindow
+    local cfgKey = nil
+    if winCfg and winCfg._IsExcludedConfigSection and not winCfg._IsExcludedConfigSection(secObj.Name) then
+        cfgKey = tostring(self.Title or "") .. "::" .. tostring(secObj.Name or "") .. (isMulti and "::MultiDrop::" or "::Dropdown::") .. tostring(rawName)
+    end
+    local _isRestoring = false
+
     local function fireMultiCallback()
         local outMap, outList = {}, {}
         for _, optName in ipairs(options) do
@@ -3812,6 +4088,9 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
             local on = (selectedMap[k] == true)
             outMap[k] = on
             if on then table.insert(outList, optName) end
+        end
+        if cfgKey and not _isRestoring and winCfg._RecordControl then
+            winCfg:_RecordControl(cfgKey, outList)
         end
         local ok, err = pcall(callback, outMap, outList)
         if not ok then warn("[PolarUI V4 MultiDropdown] " .. tostring(rawName) .. ": " .. tostring(err)) end
@@ -4022,6 +4301,9 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
                         chev.Text = "v"
                         TweenService:Create(card, TweenInfo.new(0.16, Enum.EasingStyle.Quart), { Size = UDim2.new(1, 0, 0, collapsedH) }):Play()
                         refreshList(searchTb.Text)
+                        if cfgKey and not _isRestoring and winCfg._RecordControl then
+                            winCfg:_RecordControl(cfgKey, optItem)
+                        end
                         local ok, err = pcall(callback, optItem)
                         if not ok then warn("[PolarUI V4 Dropdown] " .. tostring(rawName) .. ": " .. tostring(err)) end
                     end
@@ -4039,6 +4321,30 @@ function PolarUI:AddDropdown(cfg, opt, def, cb, overrideParent)
     end)
 
     refreshList("")
+    if cfgKey and winCfg._GetSavedControl then
+        local saved = winCfg:_GetSavedControl(cfgKey)
+        if saved ~= nil then
+            task.defer(function()
+                if winCfg._IsAlive and not winCfg._IsAlive() then return end
+                _isRestoring = true
+                if isMulti and type(saved) == "table" then
+                    table.clear(selectedMap)
+                    for _, v in ipairs(saved) do selectedMap[tostring(v)] = true end
+                    valLabel.Text = getSummaryText()
+                    refreshList(searchTb.Text)
+                    fireMultiCallback()
+                elseif (not isMulti) and (type(saved) == "string" or type(saved) == "number") then
+                    if #options == 0 or table.find(options, saved) then
+                        selectedVal = saved
+                        valLabel.Text = getSummaryText()
+                        refreshList(searchTb.Text)
+                        pcall(callback, saved)
+                    end
+                end
+                _isRestoring = false
+            end)
+        end
+    end
     registerControlInSearch(self, secObj, isMulti and "MultiDrop" or "Dropdown", displayName, rawName, card)
 
     return {
@@ -4323,10 +4629,33 @@ function PolarUI:AddTextBox(cfg, ph, def, cb, overrideParent)
     }, boxWrap)
     addTextLimit(tb, 10, 18)
 
+    local winCfg = self.Window or _activeWindow
+    local cfgKey = nil
+    if winCfg and winCfg._IsExcludedConfigSection and not winCfg._IsExcludedConfigSection(secObj.Name) then
+        cfgKey = tostring(self.Title or "") .. "::" .. tostring(secObj.Name or "") .. "::TextBox::" .. tostring(rawName)
+    end
+    local _isRestoring = false
+
     tb.FocusLost:Connect(function()
+        if cfgKey and not _isRestoring and winCfg._RecordControl then
+            winCfg:_RecordControl(cfgKey, tb.Text)
+        end
         local ok, err = pcall(callback, tb.Text)
         if not ok then warn("[PolarUI V4 TextBox] " .. tostring(rawName) .. ": " .. tostring(err)) end
     end)
+
+    if cfgKey and winCfg._GetSavedControl then
+        local saved = winCfg:_GetSavedControl(cfgKey)
+        if type(saved) == "string" and saved ~= "" then
+            task.defer(function()
+                if winCfg._IsAlive and not winCfg._IsAlive() then return end
+                _isRestoring = true
+                tb.Text = saved
+                pcall(callback, tb.Text)
+                _isRestoring = false
+            end)
+        end
+    end
 
     registerControlInSearch(self, secObj, "Input", displayName, rawName, card)
 
@@ -4407,13 +4736,43 @@ function PolarUI:AddColorPicker(cfg, def, cb, overrideParent)
     make("UICorner", { CornerRadius = UDim.new(0, 5) }, valBar)
     local valMark = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 1 - v, 0), Size = UDim2.new(1.2, 2, 0, 4), BackgroundColor3 = Color3.fromRGB(255, 255, 255), BorderSizePixel = 0, ZIndex = 6 }, valBar)
 
+    local winCfg = self.Window or _activeWindow
+    local cfgKey = nil
+    if winCfg and winCfg._IsExcludedConfigSection and not winCfg._IsExcludedConfigSection(secObj.Name) then
+        cfgKey = tostring(self.Title or "") .. "::" .. tostring(secObj.Name or "") .. "::Color::" .. tostring(rawName)
+    end
+    local _isRestoring = false
+
     local function applyColor()
         curColor = Color3.fromHSV(h, s, v)
         swatch.BackgroundColor3 = curColor
         valBar.ImageColor3 = Color3.fromHSV(h, s, 1)
         rgbDot.Position = UDim2.new(h, 0, 1 - s, 0)
         valMark.Position = UDim2.new(0.5, 0, 1 - v, 0)
+        if cfgKey and not _isRestoring and winCfg._RecordControl then
+            winCfg:_RecordControl(cfgKey, {
+                math.floor(curColor.R * 255 + 0.5),
+                math.floor(curColor.G * 255 + 0.5),
+                math.floor(curColor.B * 255 + 0.5),
+            })
+        end
         pcall(callback, curColor)
+    end
+
+    if cfgKey and winCfg._GetSavedControl then
+        local saved = winCfg:_GetSavedControl(cfgKey)
+        if type(saved) == "table" and #saved == 3 then
+            local r, g, b = tonumber(saved[1]), tonumber(saved[2]), tonumber(saved[3])
+            if r and g and b then
+                task.defer(function()
+                    if winCfg._IsAlive and not winCfg._IsAlive() then return end
+                    _isRestoring = true
+                    h, s, v = Color3.fromRGB(math.clamp(r, 0, 255), math.clamp(g, 0, 255), math.clamp(b, 0, 255)):ToHSV()
+                    applyColor()
+                    _isRestoring = false
+                end)
+            end
+        end
     end
 
     local dragRGB, dragVal = false, false

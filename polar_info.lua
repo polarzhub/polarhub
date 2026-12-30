@@ -345,6 +345,7 @@ function Info.CollectModulesStatus()
     local entries = {
         { name = "Version", ok = (ver ~= nil and ver._Loaded == true), extra = ver and ver.Tag or nil },
         { name = "World Timers", ok = ((Polar.Timers or env.PolarTimers) ~= nil and (Polar.Timers or env.PolarTimers)._Loaded == true) },
+        { name = "Server Hop", ok = ((Polar.ServerHop or env.PolarServerHop) ~= nil and (Polar.ServerHop or env.PolarServerHop)._Loaded == true) },
         { name = "Info", ok = true, extra = "v" .. tostring(myInfoSession) },
         { name = "Integrity V2", ok = (Polar.Diagnostics ~= nil and Polar.Diagnostics._IntegrityV2 == true) },
         { name = "Inventory", ok = (inv ~= nil and inv._Loaded == true), extra = invCount and (tostring(invCount) .. " items") or nil },
@@ -803,6 +804,69 @@ local function BuildUI()
             end
         end)
     end
+
+    -- ================= SECTION 4: HUB CONFIG (GLOBAL AUTO-SAVE) =================
+    local SecCfg = TabInfo:AddSection("Hub Config")
+    local win = Polar.Window or getgenv().PolarWindow
+    local function fmtCfgStatus()
+        if win and type(win.GetConfigStats) == "function" then
+            local st = win:GetConfigStats()
+            return string.format(
+                "File: %s\nSaved Controls: %d | Favorites: %d\nAutoSave: %s | AutoLoad: %s | Farm: %s",
+                tostring(st.file), tonumber(st.controls) or 0, tonumber(st.favorites) or 0,
+                st.autoSave and "ON" or "OFF",
+                st.autoLoad and "ON" or "OFF",
+                st.restoreFarm and "ON" or "OFF"
+            )
+        end
+        return "Auto-Save unavailable."
+    end
+    local ParaCfg = SecCfg:AddParagraph({ Title = "PolarHubConfig.json", Text = fmtCfgStatus() })
+    local cfgStats = (win and type(win.GetConfigStats) == "function") and win:GetConfigStats() or {}
+    SecCfg:AddToggle({
+        Name = "Auto Save Config",
+        Default = (cfgStats.autoSave ~= false),
+        Callback = function(v)
+            if win and type(win.SetAutoSave) == "function" then win:SetAutoSave(v) end
+            setPara(ParaCfg, fmtCfgStatus())
+        end,
+    })
+    SecCfg:AddToggle({
+        Name = "Auto Restore UI",
+        Default = (cfgStats.autoLoad ~= false),
+        Callback = function(v)
+            if win and type(win.SetAutoLoad) == "function" then win:SetAutoLoad(v) end
+            setPara(ParaCfg, fmtCfgStatus())
+        end,
+    })
+    SecCfg:AddToggle({
+        Name = "Restore Farm Toggles",
+        Default = (cfgStats.restoreFarm == true),
+        Callback = function(v)
+            if win and type(win.SetRestoreFarmToggles) == "function" then win:SetRestoreFarmToggles(v) end
+            setPara(ParaCfg, fmtCfgStatus())
+        end,
+    })
+    SecCfg:AddButton({
+        Name = "Save Config Now",
+        Callback = function()
+            if win and type(win.SaveConfigNow) == "function" then
+                win:SaveConfigNow()
+                setPara(ParaCfg, fmtCfgStatus())
+                notifyInfo("Hub Config", "Configuration saved.", 2.5)
+            end
+        end,
+    })
+    SecCfg:AddButton({
+        Name = "Reset Saved Config",
+        Callback = function()
+            if win and type(win.ResetConfig) == "function" then
+                win:ResetConfig()
+                setPara(ParaCfg, fmtCfgStatus())
+                notifyInfo("Hub Config", "Saved config cleared.", 3)
+            end
+        end,
+    })
 end
 
 pcall(BuildUI)

@@ -791,6 +791,61 @@ function Polar.BossSystem.FindBossData(bossName)
  return nil
 end
 
+-- Parses official Blox Fruits boss marker timer strings ("[MM:SS]" or "[HH:MM:SS]", stripping RichText)
+function Polar.BossSystem.ParseMarkerSeconds(rawTimer)
+	if not rawTimer then return nil end
+	local clean = tostring(rawTimer):gsub("<[^>]->", ""):gsub("[%[%]]", "")
+	local h, m, s = clean:match("(%d+):(%d+):(%d+)")
+	if h then
+		return (tonumber(h) or 0) * 3600 + (tonumber(m) or 0) * 60 + (tonumber(s) or 0)
+	end
+	local mm, ss = clean:match("(%d+):(%d+)")
+	if mm then
+		return (tonumber(mm) or 0) * 60 + (tonumber(ss) or 0)
+	end
+	return nil
+end
+
+local function resolveMarkerVisualData(child)
+	if not child or not child:IsA("BasePart") then return nil, nil end
+	local timerGui = child:FindFirstChild("RespawnTimer") or child:FindFirstChildWhichIsA("BillboardGui", true)
+	local nameLbl, timerLbl
+	if timerGui then
+		nameLbl = timerGui:FindFirstChild("Name", true)
+		timerLbl = timerGui:FindFirstChild("Timer", true) or timerGui:FindFirstChildWhichIsA("TextLabel", true)
+	end
+	if not timerLbl or not timerLbl:IsA("TextLabel") or timerLbl.Text == "" then
+		local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+		if pg then
+			for _, g in ipairs(pg:GetDescendants()) do
+				if g:IsA("BillboardGui") and g.Adornee and (g.Adornee == child or g.Adornee:IsDescendantOf(child)) then
+					if not nameLbl then nameLbl = g:FindFirstChild("Name", true) end
+					timerLbl = g:FindFirstChild("Timer", true) or g:FindFirstChildWhichIsA("TextLabel", true)
+					if timerLbl then break end
+				end
+			end
+		end
+	end
+	local internalName = (nameLbl and nameLbl:IsA("TextLabel") and nameLbl.Text ~= "" and nameLbl.Text:gsub("<[^>]->", ""))
+		or child.Name:gsub("%s*Respawn Marker", "")
+	local cleanTimer = (timerLbl and timerLbl:IsA("TextLabel") and timerLbl.Text ~= "" and timerLbl.Text:gsub("<[^>]->", ""))
+		or "[00:00]"
+	return internalName, cleanTimer
+end
+
+local function cacheOfficialMarker(internalName, cleanTimer)
+	local secs = Polar.BossSystem.ParseMarkerSeconds(cleanTimer)
+	if not secs or secs <= 0 then return end
+	local bData = Polar.BossSystem.FindBossData(internalName)
+	local key = (bData and bData.name) or internalName
+	BossTracker[key] = BossTracker[key] or {}
+	local trk = BossTracker[key]
+	trk.status = "DEAD"
+	trk.officialExpiresDgt = (tonumber(workspace.DistributedGameTime) or 0) + secs
+	trk.officialLastTimer = cleanTimer
+	trk.officialSeenAt = os.time()
+end
+
 function Polar.BossSystem.GetOfficialBossMarker(bossName)
 	local origin = workspace:FindFirstChild("_WorldOrigin")
 	if not origin then return nil end
@@ -801,20 +856,21 @@ function Polar.BossSystem.GetOfficialBossMarker(bossName)
 	for _, cont in ipairs(containers) do
 		if cont then
 			for _, child in ipairs(cont:GetChildren()) do
-				if child.Name:find("Marker") or child:FindFirstChild("RespawnTimer") then
+				if child:IsA("BasePart") and (child.Name:find("Marker") or child:FindFirstChild("RespawnTimer")) then
 					local cNorm = Polar.BossSystem.NormalizeBossName(child.Name)
-					local timerGui = child:FindFirstChild("RespawnTimer")
-					local timerLabel = timerGui and (timerGui:FindFirstChild("Timer", true) or timerGui:FindFirstChildWhichIsA("TextLabel", true))
-					local nameLabel = timerGui and timerGui:FindFirstChild("Name", true)
-					local internalName = nameLabel and nameLabel.Text:gsub("<[^>]->", "") or child.Name:gsub(" Respawn Marker", "")
-					local internalNorm = Polar.BossSystem.NormalizeBossName(internalName)
-					if cNorm == targetNorm or internalNorm == targetNorm or cNorm:find(targetNorm, 1, true) or targetNorm:find(cNorm, 1, true) then
-						local rawTimer = timerLabel and timerLabel.Text or nil
-						local cleanTimer = rawTimer and rawTimer:gsub("<[^>]->", "") or "[00:00]"
+					local internalName, cleanTimer = resolveMarkerVisualData(child)
+					local internalNorm = Polar.BossSystem.NormalizeBossName(internalName or "")
+					local match = (internalNorm ~= "" and internalNorm == targetNorm)
+						or (cNorm ~= "" and cNorm == targetNorm)
+						or (#cNorm >= 4 and #targetNorm >= 4 and (cNorm:find(targetNorm, 1, true) or targetNorm:find(cNorm, 1, true)))
+						or (#internalNorm >= 4 and #targetNorm >= 4 and (internalNorm:find(targetNorm, 1, true) or targetNorm:find(internalNorm, 1, true)))
+					if match then
+						cacheOfficialMarker(internalName or bossName, cleanTimer)
 						return {
 							part = child,
-							name = internalName ~= "" and internalName or child.Name:gsub(" Respawn Marker", ""),
+							name = (internalName and internalName ~= "") and internalName or child.Name:gsub("%s*Respawn Marker", ""),
 							timerText = cleanTimer,
+							remainingSeconds = Polar.BossSystem.ParseMarkerSeconds(cleanTimer) or 0,
 							position = child.Position
 						}
 					end
@@ -833,16 +889,13 @@ function Polar.BossSystem.GetAllActiveMarkers()
 	for _, cont in ipairs(containers) do
 		if cont then
 			for _, child in ipairs(cont:GetChildren()) do
-				if child.Name:find("Marker") or child:FindFirstChild("RespawnTimer") then
-					local timerGui = child:FindFirstChild("RespawnTimer")
-					local timerLabel = timerGui and (timerGui:FindFirstChild("Timer", true) or timerGui:FindFirstChildWhichIsA("TextLabel", true))
-					local nameLabel = timerGui and timerGui:FindFirstChild("Name", true)
-					local internalName = nameLabel and nameLabel.Text:gsub("<[^>]->", "") or child.Name:gsub(" Respawn Marker", "")
-					local rawTimer = timerLabel and timerLabel.Text or nil
-					local cleanTimer = rawTimer and rawTimer:gsub("<[^>]->", "") or "[00:00]"
+				if child:IsA("BasePart") and (child.Name:find("Marker") or child:FindFirstChild("RespawnTimer")) then
+					local internalName, cleanTimer = resolveMarkerVisualData(child)
+					cacheOfficialMarker(internalName, cleanTimer)
 					table.insert(list, {
 						name = internalName,
 						timer = cleanTimer,
+						remainingSeconds = Polar.BossSystem.ParseMarkerSeconds(cleanTimer) or 0,
 						part = child
 					})
 				end
@@ -923,12 +976,15 @@ function Polar.BossSystem.GetBossStatusInfo(bossName)
 		}
 	end
 	local trk = BossTracker[bData.name] or {}
+	BossTracker[bData.name] = trk
 
 	-- 1. Verificar si está vivo en el mapa
 	local liveBoss = BS.FindLiveBoss(bData.name)
 	if liveBoss then
 		trk.status = "ALIVE"
 		trk.aliveAt = os.time()
+		trk.deadAt = nil
+		trk.officialExpiresDgt = nil
 		local hum = liveBoss:FindFirstChildOfClass("Humanoid")
 		local hp = hum and math.floor(hum.Health) or 0
 		local maxHp = hum and math.floor(hum.MaxHealth) or 1
@@ -944,17 +1000,13 @@ function Polar.BossSystem.GetBossStatusInfo(bossName)
 		}
 	end
 
-	-- 2. Verificar marker oficial en _WorldOrigin
+	-- 2. Verificar marker oficial en _WorldOrigin (con soporte HH:MM:SS y PlayerGui Adornee)
 	local marker = BS.GetOfficialBossMarker(bData.name)
 	if marker then
 		trk.status = "DEAD"
-		local remainSec = 0
-		if marker.timerText then
-			local clean = marker.timerText:gsub("[%[%]]", "")
-			local m, s = clean:match("(%d+):(%d+)")
-			if m and s then
-				remainSec = (tonumber(m) or 0) * 60 + (tonumber(s) or 0)
-			end
+		local remainSec = marker.remainingSeconds or BS.ParseMarkerSeconds(marker.timerText) or 0
+		if remainSec > 0 then
+			trk.officialExpiresDgt = (tonumber(workspace.DistributedGameTime) or 0) + remainSec
 		end
 		return {
 			status = "DEAD",
@@ -962,8 +1014,31 @@ function Polar.BossSystem.GetBossStatusInfo(bossName)
 			island = bData.island,
 			remainingSeconds = remainSec,
 			timerText = marker.timerText or "00:00",
-			hpPercent = 0
+			hpPercent = 0,
+			source = "official_marker"
 		}
+	end
+
+	-- 2b. Si el marker oficial salio de streaming, seguir usando el reloj del servidor cacheado
+	if type(trk.officialExpiresDgt) == "number" then
+		local remainSec = math.floor(trk.officialExpiresDgt - (tonumber(workspace.DistributedGameTime) or 0))
+		if remainSec > 0 then
+			trk.status = "DEAD"
+			local h = math.floor(remainSec / 3600)
+			local m = math.floor((remainSec % 3600) / 60)
+			local s = remainSec % 60
+			return {
+				status = "DEAD",
+				name = bData.name,
+				island = bData.island,
+				remainingSeconds = remainSec,
+				timerText = (h > 0) and string.format("%02d:%02d:%02d", h, m, s) or string.format("%02d:%02d", m, s),
+				hpPercent = 0,
+				source = "official_cached"
+			}
+		else
+			trk.officialExpiresDgt = nil
+		end
 	end
 
 	-- 3. Verificar tiempo transcurrido desde la muerte registrada
@@ -3278,11 +3353,7 @@ TabMisc:AddToggle({
 	end
 })
 
-TabServers:AddSection("Server Hop")
-TabServers:AddParagraph({
-	Title = "Server Hop",
-	Text = "In progress!"
-})
+-- TabServers populated dynamically by polar_server_hop.lua
 
 -- ==================== LOGICA DE UTILIDADES Y COMBATE EXTREMO ====================
 
@@ -3529,6 +3600,28 @@ pcall(function()
 		local base = getgenv().PolarBaseURL or "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/"
 		local buster = getgenv().PolarCacheBuster or ("?t=" .. tostring(os.time()))
 		timersLoaded = loadstring(game:HttpGet(base .. "polar_timers.lua" .. buster), "@polar_timers.lua")()
+	end
+end)
+
+-- Cargar motor global de Server Hop & Sea Travel (TabServers)
+pcall(function()
+	local hopLoaded = nil
+	if type(getgenv().PolarLoadScript) == "function" then
+		local ok, res = getgenv().PolarLoadScript("polar_server_hop.lua")
+		if ok then hopLoaded = res end
+	end
+	if not hopLoaded and isfile and readfile then
+		for _, p in ipairs({ "polar_server_hop.lua", "polarhub_repo/polar_server_hop.lua" }) do
+			if isfile(p) then
+				hopLoaded = loadstring(readfile(p), "@polar_server_hop.lua")()
+				if hopLoaded then break end
+			end
+		end
+	end
+	if not hopLoaded then
+		local base = getgenv().PolarBaseURL or "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/"
+		local buster = getgenv().PolarCacheBuster or ("?t=" .. tostring(os.time()))
+		hopLoaded = loadstring(game:HttpGet(base .. "polar_server_hop.lua" .. buster), "@polar_server_hop.lua")()
 	end
 end)
 

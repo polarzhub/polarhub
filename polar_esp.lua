@@ -1660,7 +1660,9 @@ local function CollectAllTargets()
                 local displayName = (mkMeta and mkMeta.name) or mkName
                 local isRaidMk = (RAID_BOSS_NORM[norm] == true)
                 local timerClean = StripRichTextTags(tostring(mk.timer or "[00:00]"))
-                local parsedRem = ParseTimerTextSeconds(timerClean)
+                local parsedRem = (Polar and Polar.BossSystem and type(Polar.BossSystem.ParseMarkerSeconds) == "function")
+                    and Polar.BossSystem.ParseMarkerSeconds(timerClean)
+                    or ParseTimerTextSeconds(timerClean)
                 if parsedRem and parsedRem > 0 then
                     State.TrackedBossTimers[norm] = {
                         name = displayName,
@@ -1669,6 +1671,15 @@ local function CollectAllTargets()
                         pos = mk.part.Position,
                         isRaid = isRaidMk,
                     }
+                    if Polar and Polar.BossSystem and type(Polar.BossSystem.GetTracker) == "function" then
+                        local trkMap = Polar.BossSystem.GetTracker()
+                        if type(trkMap) == "table" then
+                            trkMap[displayName] = trkMap[displayName] or {}
+                            trkMap[displayName].status = "DEAD"
+                            trkMap[displayName].officialExpiresDgt = (tonumber(Workspace.DistributedGameTime) or 0) + parsedRem
+                            trkMap[displayName].officialLastTimer = timerClean
+                        end
+                    end
                 end
 
                 if (isRaidMk and Config.RaidBosses) or (not isRaidMk and Config.Bosses) then

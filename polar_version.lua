@@ -17,18 +17,28 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 7,
-    Current = "1.5.7",
-    Tag = "v1.5.7",
+    Patch = 8,
+    Current = "1.5.8",
+    Tag = "v1.5.8",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 157,
+    BuildNumber = 158,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.8",
+            date = "2026-12-30",
+            highlights = {
+                "Auto-Save global en PolarHubConfig.json (controles, sliders, dropdowns, colores, favoritos y posiciones con guardado debounced y puerta segura Restore Farm Toggles en Info -> HUB CONFIG)",
+                "Nuevo modulo global polar_server_hop.lua (Low Pop, Random, Best Bounty, Region, JobId, Rejoin, historial anti-bucle y Sea Travel con control InCombat)",
+                "Boss Respawn Markers: soporte HH:MM:SS, fallback PlayerGui Adornee y cache oficial anclado a DistributedGameTime al salir de streaming",
+                "Mantenimiento: 15 scripts legacy sin uso archivados fuera del repo activo",
+            },
+        },
         {
             version = "1.5.7",
             date = "2026-12-30",
