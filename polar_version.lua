@@ -17,18 +17,25 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 5,
-    Current = "1.5.5",
-    Tag = "v1.5.5",
+    Patch = 6,
+    Current = "1.5.6",
+    Tag = "v1.5.6",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 155,
+    BuildNumber = 156,
     ReleaseDate = "2026-12-29",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.6",
+            date = "2026-12-29",
+            highlights = {
+                "Nuevo icono rojo oficial de Polar Hub (polar_logo_red.png) y fix del clic para abrir/cerrar el orbe flotante (sin bloqueo por GUI inset)",
+            },
+        },
         {
             version = "1.5.5",
             date = "2026-12-29",

@@ -72,6 +72,7 @@ local function resolvePolarLogo(preferredFile)
     if type(preferredFile) == "string" and preferredFile ~= "" then
         table.insert(candidates, preferredFile)
     end
+    table.insert(candidates, "polar_logo_red.png")
     table.insert(candidates, "polar_logo_purple.png")
     table.insert(candidates, "polar_logo_blue.png")
     table.insert(candidates, "polar_logo.png")
@@ -90,9 +91,11 @@ local function resolvePolarLogo(preferredFile)
     end
 
     if type(writefile) == "function" and type(getcustomasset) == "function" and game and game.HttpGet then
+        local remoteBase = (getgenv and type(getgenv().PolarBaseURL) == "string" and getgenv().PolarBaseURL ~= "" and getgenv().PolarBaseURL)
+            or "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/"
         for _, f in ipairs(candidates) do
             local okG, bytes = pcall(function()
-                return game:HttpGet("https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/" .. f)
+                return game:HttpGet(remoteBase .. f)
             end)
             if okG and type(bytes) == "string" and #bytes > 100 then
                 pcall(writefile, f, bytes)
@@ -176,7 +179,7 @@ local Tokens = {
         CreditInvite = 'JOIN OUR <font color="#f8042e">COMMUNITY</font> !',
         CreditSub    = '<font color="#f8042e">GITHUB</font> polarzhub/polarhub',
         InviteText   = "https://github.com/polarzhub/polarhub",
-        LogoFile     = "polar_logo_purple.png",
+        LogoFile     = "polar_logo_red.png",
     },
     Palette = {
         BgMain       = Color3.fromRGB(24, 24, 24),
@@ -1920,8 +1923,8 @@ function PolarUI:MakeWindow(config)
             local img = make("ImageLabel", {
                 Name = "Logo",
                 AnchorPoint = Vector2.new(0.5, 0.5),
-                Position = UDim2.new(0.5, 0, 0.48, 0),
-                Size = UDim2.new(0.69684, 0, 0.69684, 0),
+                Position = UDim2.new(0.5, 0, 0.5, 0),
+                Size = UDim2.new(0.84, 0, 0.84, 0),
                 BackgroundTransparency = 1,
                 Image = logoAsset,
                 ScaleType = Enum.ScaleType.Fit,
@@ -1944,18 +1947,52 @@ function PolarUI:MakeWindow(config)
             addTextLimit(lbl, 9, 16)
         end
 
-        local clickBtn = make("TextButton", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Text = "", ZIndex = 4 }, orb)
-        local downPos = nil
+        local clickBtn = make("TextButton", { Name = "Hitbox", Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Text = "", ZIndex = 4 }, orb)
+        local draggingOrb = false
+        local orbMoved = false
+        local dragStartPos, orbStartPos, dragTrackInput
+
         table.insert(connections, clickBtn.InputBegan:Connect(function(input)
             if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-                downPos = input.Position
+                draggingOrb = true
+                orbMoved = false
+                dragStartPos = input.Position
+                orbStartPos = orb.Position
+                local endConn
+                endConn = input.Changed:Connect(function()
+                    if input.UserInputState == Enum.UserInputState.End then
+                        draggingOrb = false
+                        if endConn then endConn:Disconnect() end
+                    end
+                end)
             end
         end))
-        makeDraggable(orb, connections, clickBtn)
+
+        table.insert(connections, clickBtn.InputChanged:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+                dragTrackInput = input
+            end
+        end))
+
+        table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+            if draggingOrb and (input == dragTrackInput or input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+                local delta = input.Position - dragStartPos
+                if delta.Magnitude > 8 then
+                    orbMoved = true
+                end
+                if orbMoved then
+                    orb.Position = UDim2.new(
+                        orbStartPos.X.Scale, orbStartPos.X.Offset + delta.X,
+                        orbStartPos.Y.Scale, orbStartPos.Y.Offset + delta.Y
+                    )
+                end
+            end
+        end))
+
         clickBtn.MouseButton1Click:Connect(function()
-            if downPos then
-                local cur = UserInputService:GetMouseLocation()
-                if (Vector2.new(cur.X, cur.Y) - Vector2.new(downPos.X, downPos.Y)).Magnitude > 14 then return end
+            if orbMoved then
+                orbMoved = false
+                return
             end
             if onClick then pcall(onClick) end
         end)
