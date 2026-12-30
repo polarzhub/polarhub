@@ -840,10 +840,15 @@ local function findAliveBossInContainers(checkFn)
 end
 
 function Timers.GetSecretBossInfo()
+    local sea = getSeaNumber()
     local liveBoss = findAliveBossInContainers(function(m)
         local nl = string.lower(m.Name or "")
         for _, p in ipairs(SECRET_BOSS_PATTERNS) do
             if string.find(nl, p.match, 1, true) then
+                -- Avoid false positive from Sea 2 storyline rip_indra NPC/model in ReplicatedStorage
+                if p.match == "rip_indra" and sea ~= 3 and m.Parent ~= workspace:FindFirstChild("Enemies") then
+                    return nil
+                end
                 return p.label
             end
         end

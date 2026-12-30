@@ -383,6 +383,8 @@ local SectionMeta = {
     ["Event Radar"]                      = { Title = "EVENT RADAR",    Desc = "Mirage, Moon & special spawns",   Icon = Tokens.Assets.IconEvent },
     ["Misiones Sea 3"]                   = { Title = "SEA 3 QUESTS",   Desc = "Horned Man & Citizen quests",     Icon = Tokens.Assets.IconRace,     Sync = true },
     ["Special Events"]                   = { Title = "SPECIAL EVENTS", Desc = "Elite, Indra & Cake Prince",      Icon = Tokens.Assets.IconEvent,    Sync = true },
+    ["Cazador de Jefes (Sea 2)"]         = { Title = "BOSS HUNTER S2", Desc = "Target Sea 2 bosses & timers",    Icon = Tokens.Assets.IconSea2,     Sync = true },
+    ["Eventos Especiales (Sea 2)"]       = { Title = "SEA 2 EVENTS",   Desc = "Factory, Bartilo & Race V2",      Icon = Tokens.Assets.IconEvent,    Sync = true },
     ["Tree Farm"]                        = { Title = "TREE FARM",      Desc = "Auto farm wood & planks",         Icon = Tokens.Assets.IconSea2,     Sync = true },
     ["Armas y Ajustes"]                  = { Title = "TREE CONFIG",    Desc = "Skull Guitar & fallback gear",    Icon = Tokens.Assets.IconConfig },
     ["Abilities"]                        = { Title = "ABILITIES",      Desc = "Geppo, Buso, Soru & Ken",         Icon = Tokens.Assets.IconRace },

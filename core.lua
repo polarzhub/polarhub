@@ -777,6 +777,7 @@ function Polar.BossSystem.NormalizeBossName(str)
  s = s:gsub("jefe%s+de%s+la%s+mafia", "mobleader"):gsub("lider%s+de%s+la%s+mafia", "mobleader"):gsub("mobboss", "mobleader")
  s = s:gsub("jefe%s+alcaide", "chiefwarden"):gsub("alcaide", "warden")
  s = s:gsub("ciborg", "cyborg")
+ s = s:gsub("fajita", "orbitus")
  s = s:gsub("[%s%p%c]", "")
  return s
 end

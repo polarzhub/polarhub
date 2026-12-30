@@ -17,18 +17,26 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 11,
-    Current = "1.5.11",
-    Tag = "v1.5.11",
+    Patch = 12,
+    Current = "1.5.12",
+    Tag = "v1.5.12",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 161,
+    BuildNumber = 162,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.12",
+            date = "2026-12-30",
+            highlights = {
+                "Sea 2 actualizado en vivo (Update 31, PlaceId 4442272183): Fajita -> Orbitus, 10 bosses con cooldowns reales (Jeremy 12m, Diamond/Orbitus 15m, Smoke/Ice Admiral 20m, Don Swan/Tide Keeper 30m, Core/Factory 90m), hot-reload guard y nuevo Boss Status + Event Radar",
+                "Coordenadas oficiales Sea 2 corregidas en sea2.lua, polar_world.lua y polar_teleport.lua (Graveyard/Snow Quest Giver, Hot and Cold, Cursed Ship, Forgotten Island, Alchemist) y fix de falso positivo rip_indra en polar_timers.lua",
+            },
+        },
         {
             version = "1.5.11",
             date = "2026-12-30",
