@@ -132,6 +132,9 @@ local State = {
     HunterEmbersThisQuest = 0,
     HunterQuestStartedAt = 0,
     HunterDoneSignal = false,
+    LastEmberNotifAt = 0,
+    LastDoneNotifAt = 0,
+    InCombatNow = false,
     StartedTreeFarm = false,
     WizardStatus = nil,
     LastQuestCheckAt = 0,
@@ -275,10 +278,15 @@ local function ensureBuso()
     end
 end
 
+local function releaseCombatHover()
+    State.InCombatNow = false
+    local cb = Polar.Combat or getgenv().PolarCombat
+    if cb and type(cb.ReleaseHover) == "function" then
+        pcall(cb.ReleaseHover, cb, "dragon_dojo")
+    end
+end
+
 local function attackMob(mob, hrpTarget)
-    local now = os.clock()
-    if (now - State.LastAttackAt) < 0.14 then return end
-    State.LastAttackAt = now
     ensureBuso()
     local tool = nil
     if Polar and type(Polar.EquipTool) == "function" then
@@ -287,9 +295,13 @@ local function attackMob(mob, hrpTarget)
     end
     local cb = Polar.Combat or getgenv().PolarCombat
     if cb and type(cb.ExecuteAttack) == "function" then
-        local okA, did = pcall(cb.ExecuteAttack, cb, mob, hrpTarget, { skipAutoBuso = true })
-        if okA and did then return end
+        local hitPart = (type(cb.GetValidHitPart) == "function" and cb.GetValidHitPart(mob)) or hrpTarget
+        local okA, did = pcall(cb.ExecuteAttack, cb, mob, hitPart, { minCooldown = 0.03, skipAutoBuso = true })
+        if okA and did then return true end
     end
+    local now = os.clock()
+    if (now - State.LastAttackAt) < 0.09 then return false end
+    State.LastAttackAt = now
     if tool then pcall(function() tool:Activate() end) end
     pcall(function()
         VirtualUser:CaptureController()
@@ -300,14 +312,7 @@ local function attackMob(mob, hrpTarget)
             end)
         end)
     end)
-    if hrpTarget then
-        local _, hrp = getChar()
-        if hrp then
-            pcall(function()
-                hrp.CFrame = CFrame.lookAt(hrp.Position, Vector3.new(hrpTarget.Position.X, hrp.Position.Y, hrpTarget.Position.Z))
-            end)
-        end
-    end
+    return true
 end
 
 local function findNearestEnemy(nameSubstrings, fallbackCF, maxDist)
@@ -680,14 +685,27 @@ end
 local function stepHydraMobFarm(substrings, fallbackCF, label)
     local mob, hrpM = findNearestEnemy(substrings, fallbackCF, 2200)
     if not mob or not hrpM then
+        releaseCombatHover()
         State.LastAction = label .. " (waiting spawn)"
         return false
     end
-    local _, hrp = getChar()
-    if hrp then
-        local dest = hrpM.Position + Vector3.new(0, tonumber(Config.HoverHeight) or 20, 0)
-        if (hrp.Position - dest).Magnitude > 18 then
-            safeMoveTo(CFrame.new(dest))
+    State.InCombatNow = true
+    local height = tonumber(Config.HoverHeight) or 20
+    local cb = Polar.Combat or getgenv().PolarCombat
+    if cb and type(cb.MaintainHover) == "function" then
+        pcall(cb.MaintainHover, cb, hrpM, height, {
+            owner = "dragon_dojo",
+            preventFallState = true,
+            snapDist = 16,
+            usePlatform = true,
+        })
+    else
+        local _, hrp = getChar()
+        if hrp then
+            local dest = hrpM.Position + Vector3.new(0, height, 0)
+            if (hrp.Position - dest).Magnitude > 18 then
+                safeMoveTo(CFrame.new(dest))
+            end
         end
     end
     State.LastAction = label .. ": " .. mob.Name
@@ -738,6 +756,7 @@ local function chaseLiveBlazeEmberOnce()
     local _, hrp = getChar()
     if not hrp or not target.part or not target.part.Parent then return false end
     stopOwnedTreeFarm("Chasing Blaze Ember")
+    releaseCombatHover()
     State.LastAction = string.format("Blaze Ember (%.0fm)", target.dist / 3.57)
     local de = getRemote("RE/DragonDojoEmber")
     local t0 = os.clock()
@@ -835,28 +854,30 @@ local function stepDragonHunterLoop(snap)
         return true
     end
 
-    -- 2. Detect completion immediately (Head back to Dojo toast OR +3 Blaze Embers!)
+    -- 2. Detect completion immediately (exact server ember count +3 OR debounced Dojo toast!)
     local curEmbers = getLiveEmberCount()
     if State.HunterQuestType and (
         State.HunterDoneSignal == true
-        or State.HunterEmbersThisQuest >= 3
         or (State.HunterStartEmbers ~= nil and curEmbers >= State.HunterStartEmbers + 3)
+        or (State.HunterEmbersThisQuest >= 3 and (os.clock() - (State.HunterQuestStartedAt or 0)) >= 2.5)
     ) then
         stopOwnedTreeFarm("Dragon Hunter quest completed")
+        releaseCombatHover()
         State.HunterQuestType = nil
         State.HunterQuestText = "Completed (+3)"
         State.HunterDoneSignal = false
         State.HunterEmbersThisQuest = 0
         State.HunterStartEmbers = curEmbers
         State.LastQuestCheckAt = os.clock()
-        State.LastAction = "Hunter: Quest done! Returning..."
+        State.LastAction = "Hunter: Returning to Dojo"
         task.defer(function() pcall(Dojo.FetchSnapshot, true) end)
-        task.wait(0.6)
+        ensureNearNPC("Dragon Hunter", 20)
         return true
     end
 
     -- 3. Check active quest FIRST before ever calling RequestQuest (server throws error if quest already active!)
     if not State.HunterQuestType or State.HunterQuestText == "None" or State.HunterQuestText == "Completed (+3)" then
+        releaseCombatHover()
         if (os.clock() - (State.LastHunterCallAt or 0)) < 2.0 then
             return true
         end
@@ -884,8 +905,10 @@ local function stepDragonHunterLoop(snap)
         return true
     end
 
-    -- 4. Run the active quest task
+    -- 4. Run the active quest task (shows live X/3 progress!)
+    local progTag = string.format("%d/3", math.max(State.HunterEmbersThisQuest, (State.HunterStartEmbers and (curEmbers - State.HunterStartEmbers)) or 0))
     if State.HunterQuestType == "trees" then
+        releaseCombatHover()
         -- Safety re-check if trees ran >55s with 0 progress
         if (os.clock() - (State.HunterQuestStartedAt or 0)) >= 55 and State.HunterEmbersThisQuest == 0 and (os.clock() - (State.LastQuestCheckAt or 0)) >= 30 then
             stopOwnedTreeFarm("Rechecking Hunter quest")
@@ -894,13 +917,15 @@ local function stepDragonHunterLoop(snap)
             Dojo.DragonHunter("Check", true)
             return true
         end
-        return stepDestroyTreesHydra()
+        local r = stepDestroyTreesHydra()
+        State.LastAction = "Hunter: Trees (" .. progTag .. " BE)"
+        return r
     elseif State.HunterQuestType == "venom" then
         stopOwnedTreeFarm("Switching to Venom")
-        return stepHydraMobFarm({ "venomous assailant" }, HYDRA_SPOTS.VenomCrew, "Hunter")
+        return stepHydraMobFarm({ "venomous assailant" }, HYDRA_SPOTS.VenomCrew, "Hunter Venom (" .. progTag .. ")")
     elseif State.HunterQuestType == "enforcer" then
         stopOwnedTreeFarm("Switching to Enforcer")
-        return stepHydraMobFarm({ "hydra enforcer" }, HYDRA_SPOTS.VenomCrew, "Hunter")
+        return stepHydraMobFarm({ "hydra enforcer" }, HYDRA_SPOTS.VenomCrew, "Hunter Enforcer (" .. progTag .. ")")
     end
 
     if (os.clock() - State.LastQuestCheckAt) >= 12 then
@@ -1118,6 +1143,7 @@ function Dojo.StopAll()
     Config.AutoUnlockDraco = false
     Config.AutoFarmDragonstorm = false
     stopOwnedTreeFarm("Dojo stopped")
+    releaseCombatHover()
     cancelMove()
     State.LastAction = "Stopped"
 end
@@ -1171,14 +1197,28 @@ local function setupListeners()
             if not inst:IsA("TextLabel") then return end
             task.defer(function()
                 if not inst.Parent then return end
+                -- Ignore when no Hunter quest is active (prevents recycled toasts from triggering!)
+                if not State.HunterQuestType or (os.clock() - (State.HunterQuestStartedAt or 0)) < 1.2 then
+                    return
+                end
+                local now = os.clock()
                 local txt = string.lower(tostring(inst.Text or ""))
                 if string.find(txt, "head back to the dojo", 1, true) then
-                    State.HunterDoneSignal = true
-                    stopOwnedTreeFarm("Head back to Dojo")
+                    -- NotificationStack emits duplicate TextLabels per toast -> 2.0s dedup!
+                    if (now - (State.LastDoneNotifAt or 0)) >= 2.0 then
+                        State.LastDoneNotifAt = now
+                        State.HunterDoneSignal = true
+                        stopOwnedTreeFarm("Head back to Dojo")
+                        releaseCombatHover()
+                    end
                 elseif string.find(txt, "obtained", 1, true) and string.find(txt, "blaze ember", 1, true) then
-                    State.HunterEmbersThisQuest += 1
-                    local inv = Polar.Inventory or getgenv().PolarInventory
-                    if inv and type(inv.Refresh) == "function" then pcall(inv.Refresh, true) end
+                    -- NotificationStack emits duplicate TextLabels per toast -> 0.45s dedup!
+                    if (now - (State.LastEmberNotifAt or 0)) >= 0.45 then
+                        State.LastEmberNotifAt = now
+                        State.HunterEmbersThisQuest += 1
+                        local inv = Polar.Inventory or getgenv().PolarInventory
+                        if inv and type(inv.Refresh) == "function" then pcall(inv.Refresh, true) end
+                    end
                 end
             end)
         end))
@@ -1312,6 +1352,7 @@ if Polar.Forge and type(Polar.Forge.Register) == "function" then
             Config.AutoUnlockDraco = false
             Config.AutoFarmDragonstorm = false
             stopOwnedTreeFarm("Yielded")
+            releaseCombatHover()
             cancelMove()
         end,
         onResume = function()
@@ -1530,11 +1571,13 @@ task.spawn(function()
             setPara(_ui.ParaProg, Dojo.FormatProgressCard())
             setPara(_ui.ParaCraft, Dojo.FormatCraftCard())
         end
-        task.wait(0.35)
+        -- Full Polar.Combat throughput (0.04s) while fighting; calm 0.30s while idle!
+        task.wait(State.InCombatNow and 0.04 or 0.30)
     end
 end)
 
 getgenv()._PolarDragonDojoCleanup = function()
+    releaseCombatHover()
     for _, c in ipairs(_conns) do
         pcall(function() c:Disconnect() end)
     end

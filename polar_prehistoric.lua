@@ -318,18 +318,18 @@ local function equipCombatTool()
 end
 
 local function performAttack(targetModel, targetPos)
-    local now = os.clock()
-    if (now - State.LastAttackAt) < 0.14 then return false end
-    State.LastAttackAt = now
     ensureBuso()
     local tool = equipCombatTool()
 
     local cb = Polar.Combat or getgenv().PolarCombat
     if cb and targetModel and type(cb.ExecuteAttack) == "function" then
         local hitPart = (type(cb.GetValidHitPart) == "function" and cb.GetValidHitPart(targetModel)) or targetModel:FindFirstChild("HumanoidRootPart")
-        local ok, did = pcall(cb.ExecuteAttack, cb, targetModel, hitPart, { skipAutoBuso = true })
+        local ok, did = pcall(cb.ExecuteAttack, cb, targetModel, hitPart, { minCooldown = 0.03, skipAutoBuso = true })
         if ok and did then return true end
     end
+    local now = os.clock()
+    if (now - State.LastAttackAt) < 0.09 then return false end
+    State.LastAttackAt = now
     if tool then
         pcall(function() tool:Activate() end)
     end
@@ -1182,18 +1182,38 @@ function Prehistoric.PatchVolcanoRockOnce(rocks)
     return false
 end
 
+local function releasePrehistoricHover()
+    local cb = Polar.Combat or getgenv().PolarCombat
+    if cb and type(cb.ReleaseHover) == "function" then
+        pcall(cb.ReleaseHover, cb, "prehistoric")
+    end
+end
+
 function Prehistoric.DefendRelicOnce(enemies)
     enemies = enemies or Prehistoric.GetRelicEnemies(nil, 550)
-    if #enemies == 0 then return false end
+    if #enemies == 0 then
+        releasePrehistoricHover()
+        return false
+    end
     local target = enemies[1]
-    local _, hrp = getChar()
-    if not hrp then return false end
-
     local hoverY = tonumber(Config.HoverHeight) or 18
-    local hoverPos = target.pos + Vector3.new(0, hoverY, 0)
     State.LastAction = string.format("Defend %s (%.0fm)", target.model.Name, target.distRelic / 3.57)
-    if (hrp.Position - hoverPos).Magnitude > 18 then
-        safeMoveTo(CFrame.new(hoverPos))
+    local cb = Polar.Combat or getgenv().PolarCombat
+    if cb and type(cb.MaintainHover) == "function" then
+        pcall(cb.MaintainHover, cb, target.hrp, hoverY, {
+            owner = "prehistoric",
+            preventFallState = true,
+            snapDist = 16,
+            usePlatform = true,
+        })
+    else
+        local _, hrp = getChar()
+        if hrp then
+            local hoverPos = target.pos + Vector3.new(0, hoverY, 0)
+            if (hrp.Position - hoverPos).Magnitude > 18 then
+                safeMoveTo(CFrame.new(hoverPos))
+            end
+        end
     end
     performAttack(target.model, target.pos)
     State.DidContribute = true
@@ -1299,6 +1319,7 @@ function Prehistoric.StopAll()
     Config.AutoEggs = false
     Config.AutoBones = false
     Config.AutoBlazeEmbers = false
+    releasePrehistoricHover()
     cancelMove()
     State.LastAction = "Stopped"
 end
@@ -2162,6 +2183,7 @@ if Polar.Forge and type(Polar.Forge.Register) == "function" then
             Config.AutoDefend = false
             Config.AutoEggs = false
             Config.AutoBones = false
+            releasePrehistoricHover()
             cancelMove()
         end,
         onResume = function()
@@ -2481,11 +2503,12 @@ task.spawn(function()
                 end
             end
         end
-        task.wait(0.25)
+        task.wait(State.LastPolarRole == "Defend" and 0.04 or 0.25)
     end
 end)
 
 getgenv()._PolarPrehistoricCleanup = function()
+    releasePrehistoricHover()
     clearDrawings()
     for _, c in ipairs(_conns) do
         pcall(function() c:Disconnect() end)

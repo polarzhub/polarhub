@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 30,
-    Current = "1.5.30",
-    Tag = "v1.5.30",
+    Patch = 31,
+    Current = "1.5.31",
+    Tag = "v1.5.31",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 180,
+    BuildNumber = 181,
     ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.31",
+            date = "2026-12-30",
+            highlights = {
+                "Combat real: MaintainHover/ReleaseHover y loop 0.04s en Dojo/Prehistoric",
+                "Dedup de NotificationStack (evita doble conteo de Blaze Embers)",
+                "Retorno inmediato a Dragon Hunter y progreso X/3 visible",
+            },
+        },
         {
             version = "1.5.30",
             date = "2026-12-30",
