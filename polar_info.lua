@@ -344,6 +344,7 @@ function Info.CollectModulesStatus()
 
     local entries = {
         { name = "Version", ok = (ver ~= nil and ver._Loaded == true), extra = ver and ver.Tag or nil },
+        { name = "World Timers", ok = ((Polar.Timers or env.PolarTimers) ~= nil and (Polar.Timers or env.PolarTimers)._Loaded == true) },
         { name = "Info", ok = true, extra = "v" .. tostring(myInfoSession) },
         { name = "Integrity V2", ok = (Polar.Diagnostics ~= nil and Polar.Diagnostics._IntegrityV2 == true) },
         { name = "Inventory", ok = (inv ~= nil and inv._Loaded == true), extra = invCount and (tostring(invCount) .. " items") or nil },
@@ -388,9 +389,17 @@ end
 -- 3. SESSION, PERFORMANCE & PLAYER TELEMETRY
 -- ==============================================================================
 function Info.CollectSessionStats()
-    local uptime = formatUptime(os.time() - (Info.StartedAt or os.time()))
-    local fps = math.floor(_smoothedFps + 0.5)
-    local ping = getPingMs()
+    local timers = Polar.Timers or getgenv().PolarTimers
+    local playedStr = (timers and type(timers.GetTimePlayed) == "function")
+        and timers.GetTimePlayed().formatted
+        or formatUptime(os.time() - (Info.StartedAt or os.time()))
+    local srvUptimeStr = (timers and type(timers.GetServerUptime) == "function")
+        and timers.GetServerUptime().formatted
+        or formatUptime(workspace.DistributedGameTime)
+    local perf = (timers and type(timers.GetPerfStats) == "function") and timers.GetPerfStats() or nil
+    local fps = perf and perf.fps or math.floor(_smoothedFps + 0.5)
+    local ping = perf and math.floor((perf.ping or 0) + 0.5) or getPingMs()
+    local cvStr = (perf and perf.cv) and string.format(" (%d%%CV)", perf.cv) or ""
     local memMb = (type(gcinfo) == "function") and (gcinfo() / 1024) or 0
     local sea = detectSeaLabel()
     local pv = game.PlaceVersion
@@ -434,17 +443,19 @@ function Info.CollectSessionStats()
         end
     end
 
-    local pingStr = ping and (tostring(ping) .. " ms") or "N/A"
+    local pingStr = ping and (tostring(ping) .. "ms" .. cvStr) or "N/A"
     local text = string.format(
-        "Uptime: %s | FPS: %d | Ping: %s | RAM: %.1f MB\nServidor: %s (PV %d) | Jugadores: %d\nLv.%s | %s | Frags: %s | Bones: %s\nFruta: %s | Home: %s | Zona: %s",
-        uptime, fps, pingStr, memMb,
+        "Played: %s | Server: %s\nFPS: %d | Ping: %s | RAM: %.1f MB\nServidor: %s (PV %d) | Jugadores: %d\nLv.%s | %s | Frags: %s | Bones: %s\nFruta: %s | Home: %s | Zona: %s",
+        playedStr, srvUptimeStr,
+        fps, pingStr, memMb,
         sea, tonumber(pv) or 0, #Players:GetPlayers(),
         lvl, beli, frags, bones,
         fruit, homeName, islandName
     )
 
     return {
-        uptime = uptime,
+        uptime = playedStr,
+        serverUptime = srvUptimeStr,
         fps = fps,
         ping = ping,
         memMb = memMb,
@@ -570,6 +581,12 @@ function Info.RefreshUI()
     if _ui.ParaSession then
         setPara(_ui.ParaSession, Info.CollectSessionStats().text)
     end
+    if _ui.ParaTimers then
+        local timers = Polar.Timers or getgenv().PolarTimers
+        if timers and type(timers.FormatSummary) == "function" then
+            setPara(_ui.ParaTimers, timers.FormatSummary())
+        end
+    end
     if _ui.ParaChangelog then
         local ver = Polar.Version or getgenv().PolarVersion
         setPara(_ui.ParaChangelog, (ver and ver.FormatChangelog and ver.FormatChangelog(2)) or "Sin changelog")
@@ -688,6 +705,104 @@ local function BuildUI()
             notifyInfo("Polar Hub", "Todas las funciones detenidas.", 3)
         end,
     })
+
+    -- ================= SECTION 3: DEBUG OVERLAY CONFIG =================
+    local SecDebug = TabInfo:AddSection("Debug Overlay")
+    local timers = Polar.Timers or getgenv().PolarTimers
+    local function getDbgOpt(key, fallback)
+        if timers and type(timers.GetDebugOption) == "function" then
+            return timers.GetDebugOption(key)
+        end
+        return fallback == true
+    end
+    local function setDbgOpt(key, val)
+        local t = Polar.Timers or getgenv().PolarTimers
+        if t and type(t.SetDebugOption) == "function" then
+            t.SetDebugOption(key, val == true)
+        end
+    end
+
+    _ui.ParaTimers = SecDebug:AddParagraph({
+        Title = "World Timers (Live)",
+        Text = (timers and type(timers.FormatSummary) == "function" and timers.FormatSummary()) or "Loading timers...",
+    })
+
+    _ui.DebugToggles = {}
+    local function addDebugToggle(label, optKey, fallbackDefault)
+        local tog = SecDebug:AddToggle({
+            Name = label,
+            Default = getDbgOpt(optKey, fallbackDefault),
+            Callback = function(v)
+                setDbgOpt(optKey, v)
+            end,
+        })
+        _ui.DebugToggles[optKey] = tog
+        return tog
+    end
+
+    local function syncDebugTogglesFromEngine()
+        local t = Polar.Timers or getgenv().PolarTimers
+        if not t or type(t.GetDebugOption) ~= "function" then return end
+        for k, tog in pairs(_ui.DebugToggles or {}) do
+            if tog and type(tog.Set) == "function" then
+                pcall(function() tog:Set(t.GetDebugOption(k), true) end)
+            end
+        end
+    end
+
+    -- Master toggle & presets
+    addDebugToggle("Show Debug Panel", "ShowPanel", true)
+
+    -- New World Timers & Trackers (default OFF: user adds/removes freely)
+    addDebugToggle("Server Uptime", "ServerUptime", false)
+    addDebugToggle("Next Full Moon", "NextFullMoon", false)
+    addDebugToggle("Next Fruit Spawn", "NextFruitSpawn", false)
+    addDebugToggle("Next Chest Key", "NextChestKey", false)
+    addDebugToggle("Normal Stock Timer", "NormalStock", false)
+    addDebugToggle("Mirage Stock Timer", "MirageStock", false)
+    addDebugToggle("Secret Boss", "SecretBoss", false)
+    addDebugToggle("Cake & Elite Boss", "CakeElite", false)
+    addDebugToggle("Special Islands", "SpecialIslands", false)
+
+    -- Core Debug Rows (default ON, also removable)
+    addDebugToggle("Active Status", "Active", true)
+    addDebugToggle("FPS & Ping (CV%)", "Perf", true)
+    addDebugToggle("Time Played", "TimePlayed", true)
+    addDebugToggle("Fruit Spawned", "FruitSpawned", true)
+    addDebugToggle("Player Stats", "Player", true)
+    addDebugToggle("Current Zone", "Zone", true)
+    addDebugToggle("Sea & Players", "Sea", true)
+
+    SecDebug:AddButton({
+        Name = "Enable All Timers",
+        Callback = function()
+            local t = Polar.Timers or getgenv().PolarTimers
+            if t and type(t.ApplyPreset) == "function" then
+                t.ApplyPreset("all_timers")
+                syncDebugTogglesFromEngine()
+                notifyInfo("Debug Overlay", "All world timers added to Debug Panel.", 3)
+            end
+        end,
+    })
+    SecDebug:AddButton({
+        Name = "Reset Default Debug",
+        Callback = function()
+            local t = Polar.Timers or getgenv().PolarTimers
+            if t and type(t.ApplyPreset) == "function" then
+                t.ApplyPreset("default")
+                syncDebugTogglesFromEngine()
+                notifyInfo("Debug Overlay", "Debug Panel reset to compact defaults.", 3)
+            end
+        end,
+    })
+
+    if timers and type(timers.OnDebugConfigChanged) == "function" then
+        timers.OnDebugConfigChanged(function(changedKey)
+            if changedKey == "ShowPanel" or changedKey == "*" then
+                syncDebugTogglesFromEngine()
+            end
+        end)
+    end
 end
 
 pcall(BuildUI)

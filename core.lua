@@ -3510,6 +3510,28 @@ pcall(function()
 	end
 end)
 
+-- Cargar motor global de World Timers (Full Moon, Chest Key, Fruit Spawn, Stock, True Server Uptime)
+pcall(function()
+	local timersLoaded = nil
+	if type(getgenv().PolarLoadScript) == "function" then
+		local ok, res = getgenv().PolarLoadScript("polar_timers.lua")
+		if ok then timersLoaded = res end
+	end
+	if not timersLoaded and isfile and readfile then
+		for _, p in ipairs({ "polar_timers.lua", "polarhub_repo/polar_timers.lua" }) do
+			if isfile(p) then
+				timersLoaded = loadstring(readfile(p), "@polar_timers.lua")()
+				if timersLoaded then break end
+			end
+		end
+	end
+	if not timersLoaded then
+		local base = getgenv().PolarBaseURL or "https://raw.githubusercontent.com/polarzhub/polarhub/refs/heads/main/"
+		local buster = getgenv().PolarCacheBuster or ("?t=" .. tostring(os.time()))
+		timersLoaded = loadstring(game:HttpGet(base .. "polar_timers.lua" .. buster), "@polar_timers.lua")()
+	end
+end)
+
 -- Cargar modulo global Info, Versionado y Monitor de Funciones Activas (TabInfo)
 pcall(function()
 	local infoLoaded = nil

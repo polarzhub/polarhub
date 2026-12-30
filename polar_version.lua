@@ -17,18 +17,26 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 6,
-    Current = "1.5.6",
-    Tag = "v1.5.6",
+    Patch = 7,
+    Current = "1.5.7",
+    Tag = "v1.5.7",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 156,
-    ReleaseDate = "2026-12-29",
+    BuildNumber = 157,
+    ReleaseDate = "2026-12-30",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.7",
+            date = "2026-12-30",
+            highlights = {
+                "Nuevo motor global polar_timers.lua: calculadora exacta de Next Full Moon (MoonPhase U31 + reloj real), Next Chest Key Spawn (4h Caliz/Fist + detector en vivo), Next Fruit Spawn (60m/45m UTC), Normal/Mirage Stock Refresh (4h/2h UTC), Server Uptime real (DistributedGameTime) y Ping CV%",
+                "Nueva seccion Info -> DEBUG OVERLAY para activar o desactivar cada fila del panel Debug a gusto del usuario con persistencia automatica",
+            },
+        },
         {
             version = "1.5.6",
             date = "2026-12-29",

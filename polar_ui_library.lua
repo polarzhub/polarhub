@@ -368,6 +368,7 @@ local SectionMeta = {
     ["ESP Mapa Completo (Navidad)"]      = { Title = "CHRISTMAS ESP",  Desc = "Boxes, chimneys & drops",         Icon = Tokens.Assets.IconMisc,     Sync = true },
     ["Version y Sistema"]                = { Title = "VERSION",        Desc = "Build, modules & updates",        Icon = Tokens.Assets.IconConfig },
     ["Monitor en Vivo"]                  = { Title = "LIVE MONITOR",   Desc = "Active features & telemetry",     Icon = Tokens.Assets.IconMisc },
+    ["Debug Overlay"]                    = { Title = "DEBUG OVERLAY",  Desc = "Add or remove debug rows",        Icon = Tokens.Assets.IconSetting, Sync = true },
     ["Boss Status"]                      = { Title = "BOSS STATUS",    Desc = "Live world boss respawn radar",   Icon = Tokens.Assets.IconSea3 },
     ["Event Radar"]                      = { Title = "EVENT RADAR",    Desc = "Mirage, Moon & special spawns",   Icon = Tokens.Assets.IconEvent },
     ["Misiones Sea 3"]                   = { Title = "SEA 3 QUESTS",   Desc = "Horned Man & Citizen quests",     Icon = Tokens.Assets.IconRace,     Sync = true },
@@ -2328,18 +2329,83 @@ function PolarUI:MakeWindow(config)
         return row
     end
 
-    addDebugRow("Active",  "Active: Idle", 2)
-    addDebugRow("Perf",    "Fps: --  Ping: --", 3)
-    addDebugRow("Player",  "Lv.-- | $--", 4)
-    addDebugRow("Zone",    "Zone: --", 5)
-    addDebugRow("Sea",     detectSeaLabel() .. " | Players: --", 6)
-    addDebugRow("Time",    "Time Played: 00:00:00", 7)
-    addDebugRow("Uptime",  "Server Uptime: 00:00:00", 8)
-    addDebugRow("Moon",    "Moon: --", 9)
-    addDebugRow("Fruit",   "Fruit Spawned: None", 10)
+    addDebugRow("Active",         "Active: Idle", 2)
+    addDebugRow("Perf",           "Fps: -- Ping: -- (0%CV)", 3)
+    addDebugRow("SecretBoss",     "Secret Boss: None", 4)
+    addDebugRow("CakeElite",      "Elite: None", 5)
+    addDebugRow("SpecialIslands", "Islands: None", 6)
+    addDebugRow("TimePlayed",     "Time Played: 00:00:00", 7)
+    addDebugRow("ServerUptime",   "Server Uptime: 00:00:00", 8)
+    addDebugRow("NextFruitSpawn", "Next Fruit Spawn: --:--:--", 9)
+    addDebugRow("NextChestKey",   "Next Chest Key: --:--:--", 10)
+    addDebugRow("NormalStock",    "Normal Stock: --:--:--", 11)
+    addDebugRow("MirageStock",    "Mirage Stock: --:--:--", 12)
+    addDebugRow("NextFullMoon",   "Next Full Moon: --", 13)
+    addDebugRow("FruitSpawned",   "Fruit Spawned: None", 14)
+    addDebugRow("Player",         "Lv.-- | $--", 15)
+    addDebugRow("Zone",           "Zone: --", 16)
+    addDebugRow("Sea",            detectSeaLabel() .. " | Players: --", 17)
     make("Frame", { Name = "AnchorEnd", Size = UDim2.new(0.83, 0, 0, 6), BackgroundTransparency = 1, LayoutOrder = 999 }, debugFrame)
 
-    local startClock = os.clock()
+    local fallbackDebugCfg = {
+        ShowPanel = true,
+        Active = true,
+        Perf = true,
+        Player = true,
+        Zone = true,
+        Sea = true,
+        TimePlayed = true,
+        FruitSpawned = true,
+        ServerUptime = false,
+        NextFullMoon = false,
+        NextFruitSpawn = false,
+        NextChestKey = false,
+        NormalStock = false,
+        MirageStock = false,
+        SecretBoss = false,
+        CakeElite = false,
+        SpecialIslands = false,
+    }
+
+    local function getDebugCfg()
+        local P = getPolarGlobal()
+        local timers = P.Timers or (getgenv and getgenv().PolarTimers)
+        if timers and type(timers.DebugConfig) == "table" then
+            return timers.DebugConfig
+        end
+        return fallbackDebugCfg
+    end
+
+    local function applyDebugVisibility()
+        local cfg = getDebugCfg()
+        debugFrame.Visible = (cfg.ShowPanel ~= false)
+        for key, row in pairs(dbgRows) do
+            row.Visible = (cfg[key] == true)
+        end
+    end
+    applyDebugVisibility()
+
+    local _timersHooked = false
+    local function tryHookTimersConfig()
+        if _timersHooked then return end
+        local P = getPolarGlobal()
+        local timers = P.Timers or (getgenv and getgenv().PolarTimers)
+        if timers and type(timers.OnDebugConfigChanged) == "function" then
+            _timersHooked = true
+            timers.OnDebugConfigChanged(function()
+                if isAlive() and mainScreen.Parent then
+                    pcall(applyDebugVisibility)
+                end
+            end)
+            pcall(applyDebugVisibility)
+        end
+    end
+    tryHookTimersConfig()
+
+    local startClock = (getgenv and tonumber(getgenv()._PolarClientJoinClock)) or os.clock()
+    if getgenv and type(getgenv()._PolarClientJoinClock) ~= "number" then
+        getgenv()._PolarClientJoinClock = startClock
+    end
     local smoothedFps = 60
     table.insert(connections, RunService.RenderStepped:Connect(function(dt)
         if dt and dt > 0.0005 and dt < 1 then
@@ -2354,47 +2420,140 @@ function PolarUI:MakeWindow(config)
         end
         while isAlive() and mainScreen.Parent do
             pcall(function()
+                tryHookTimersConfig()
+                applyDebugVisibility()
+
                 local P = getPolarGlobal()
                 local ver = P.Version or (getgenv and getgenv().PolarVersion)
                 if ver and ver.Tag then
                     dbgTitle.Text = string.format('POLAR <font color="#181818">DEBUG %s</font>', tostring(ver.Tag))
                 end
 
-                local activeStr = "Active: Idle"
-                if P.Info and type(P.Info.CollectActiveFeatures) == "function" then
-                    local act = P.Info.CollectActiveFeatures()
-                    if act and act.total and act.total > 0 then
-                        local first = act.flat[1] or ""
-                        activeStr = (act.total == 1) and ("Active: " .. tostring(first)) or string.format("Active (%d): %s", act.total, tostring(first))
+                local cfg = getDebugCfg()
+                local timers = P.Timers or (getgenv and getgenv().PolarTimers)
+
+                if debugFrame.Visible then
+                    if cfg.Active then
+                        local activeStr = "Active: Idle"
+                        if P.Info and type(P.Info.CollectActiveFeatures) == "function" then
+                            local act = P.Info.CollectActiveFeatures()
+                            if act and act.total and act.total > 0 then
+                                local first = act.flat[1] or ""
+                                activeStr = (act.total == 1) and ("Active: " .. tostring(first)) or string.format("Active (%d): %s", act.total, tostring(first))
+                            end
+                        end
+                        dbgRows.Active.Text = activeStr
+                    end
+
+                    if cfg.Perf then
+                        if timers and type(timers.GetPerfStats) == "function" then
+                            dbgRows.Perf.Text = timers.GetPerfStats().text
+                        else
+                            local pingMs = 0
+                            pcall(function() pingMs = math.floor(StatsService.Network.ServerStatsItem["Data Ping"]:GetValue() + 0.5) end)
+                            dbgRows.Perf.Text = string.format("Fps: %d Ping: %dms", math.floor(smoothedFps + 0.5), pingMs)
+                        end
+                    end
+
+                    if cfg.Player then
+                        local d = LocalPlayer:FindFirstChild("Data")
+                        local lvl = d and d:FindFirstChild("Level") and d.Level.Value or 0
+                        local beli = d and d:FindFirstChild("Beli") and d.Beli.Value or 0
+                        local frags = d and d:FindFirstChild("Fragments") and d.Fragments.Value or 0
+                        dbgRows.Player.Text = string.format("Lv.%s | $%s | F:%s", tostring(lvl), formatShortNum(beli), formatShortNum(frags))
+                    end
+
+                    if cfg.Zone then
+                        local zone = "?"
+                        local char = LocalPlayer.Character
+                        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                        if hrp and P.World and type(P.World.GetNearestIslandName) == "function" then
+                            local okZ, zn = pcall(P.World.GetNearestIslandName, P.World, hrp.Position)
+                            if okZ and type(zn) == "string" and zn ~= "" then zone = zn end
+                        end
+                        dbgRows.Zone.Text = "Zone: " .. zone
+                    end
+
+                    if cfg.Sea then
+                        dbgRows.Sea.Text = string.format("%s | Players: %d", detectSeaLabel(), #Players:GetPlayers())
+                    end
+
+                    if cfg.TimePlayed then
+                        if timers and type(timers.GetTimePlayed) == "function" then
+                            dbgRows.TimePlayed.Text = timers.GetTimePlayed().text
+                        else
+                            dbgRows.TimePlayed.Text = "Time Played: " .. fmtHMS(os.clock() - startClock)
+                        end
+                    end
+
+                    if cfg.ServerUptime then
+                        if timers and type(timers.GetServerUptime) == "function" then
+                            dbgRows.ServerUptime.Text = timers.GetServerUptime().text
+                        else
+                            dbgRows.ServerUptime.Text = "Server Uptime: " .. fmtHMS(workspace.DistributedGameTime)
+                        end
+                    end
+
+                    if cfg.NextFullMoon then
+                        if timers and type(timers.GetFullMoonInfo) == "function" then
+                            local fm = timers.GetFullMoonInfo()
+                            dbgRows.NextFullMoon.Text = fm.text
+                            if fm.isFullMoonNow or fm.nightsAway == 0 then
+                                dbgRows.NextFullMoon.TextColor3 = Tokens.Palette.StatusYellow
+                            else
+                                dbgRows.NextFullMoon.TextColor3 = Tokens.Palette.TextWhite
+                            end
+                        else
+                            dbgRows.NextFullMoon.Text = "Next Full Moon: " .. detectMoonPhase()
+                        end
+                    end
+
+                    if cfg.NextFruitSpawn and timers and type(timers.GetNextFruitSpawn) == "function" then
+                        dbgRows.NextFruitSpawn.Text = timers.GetNextFruitSpawn().text
+                    end
+
+                    if cfg.NextChestKey and timers and type(timers.GetNextChestKey) == "function" then
+                        local ck = timers.GetNextChestKey()
+                        dbgRows.NextChestKey.Text = ck.text
+                        if ck.ready then
+                            dbgRows.NextChestKey.TextColor3 = Tokens.Palette.StatusGreen
+                        elseif ck.holder then
+                            dbgRows.NextChestKey.TextColor3 = Tokens.Palette.StatusYellow
+                        else
+                            dbgRows.NextChestKey.TextColor3 = Tokens.Palette.TextWhite
+                        end
+                    end
+
+                    if (cfg.NormalStock or cfg.MirageStock) and timers and type(timers.GetStockRefresh) == "function" then
+                        local st = timers.GetStockRefresh()
+                        if cfg.NormalStock then dbgRows.NormalStock.Text = st.normalText end
+                        if cfg.MirageStock then dbgRows.MirageStock.Text = st.mirageText end
+                    end
+
+                    if cfg.SecretBoss and timers and type(timers.GetSecretBossInfo) == "function" then
+                        local sb = timers.GetSecretBossInfo()
+                        dbgRows.SecretBoss.Text = sb.text
+                        dbgRows.SecretBoss.TextColor3 = sb.found and Tokens.Palette.StatusGreen or Tokens.Palette.TextWhite
+                    end
+
+                    if cfg.CakeElite and timers and type(timers.GetCakeEliteInfo) == "function" then
+                        local ce = timers.GetCakeEliteInfo()
+                        dbgRows.CakeElite.Text = ce.text
+                        dbgRows.CakeElite.TextColor3 = ce.elite and Tokens.Palette.StatusGreen or Tokens.Palette.TextWhite
+                    end
+
+                    if cfg.SpecialIslands and timers and type(timers.GetSpecialIslandsInfo) == "function" then
+                        local si = timers.GetSpecialIslandsInfo()
+                        dbgRows.SpecialIslands.Text = si.text
+                        dbgRows.SpecialIslands.TextColor3 = (#si.list > 0) and Tokens.Palette.StatusYellow or Tokens.Palette.TextWhite
+                    end
+
+                    if cfg.FruitSpawned then
+                        local fr = (timers and type(timers.GetSpawnedFruit) == "function") and timers.GetSpawnedFruit() or detectSpawnedFruit()
+                        dbgRows.FruitSpawned.Text = fr and ("Fruit Spawned: " .. tostring(fr)) or "Fruit Spawned: None"
+                        dbgRows.FruitSpawned.TextColor3 = fr and Tokens.Palette.StatusGreen or Tokens.Palette.TextWhite
                     end
                 end
-                dbgRows.Active.Text = activeStr
-
-                local pingMs = 0
-                pcall(function() pingMs = math.floor(StatsService.Network.ServerStatsItem["Data Ping"]:GetValue() + 0.5) end)
-                dbgRows.Perf.Text = string.format("Fps: %d  Ping: %dms", math.floor(smoothedFps + 0.5), pingMs)
-
-                local d = LocalPlayer:FindFirstChild("Data")
-                local lvl = d and d:FindFirstChild("Level") and d.Level.Value or 0
-                local beli = d and d:FindFirstChild("Beli") and d.Beli.Value or 0
-                local frags = d and d:FindFirstChild("Fragments") and d.Fragments.Value or 0
-                dbgRows.Player.Text = string.format("Lv.%s | $%s | F:%s", tostring(lvl), formatShortNum(beli), formatShortNum(frags))
-
-                local zone = "?"
-                local char = LocalPlayer.Character
-                local hrp = char and char:FindFirstChild("HumanoidRootPart")
-                if hrp and P.World and type(P.World.GetNearestIslandName) == "function" then
-                    local okZ, zn = pcall(P.World.GetNearestIslandName, P.World, hrp.Position)
-                    if okZ and type(zn) == "string" and zn ~= "" then zone = zn end
-                end
-                dbgRows.Zone.Text = "Zone: " .. zone
-                dbgRows.Sea.Text = string.format("%s | Players: %d", detectSeaLabel(), #Players:GetPlayers())
-                dbgRows.Time.Text = "Time Played: " .. fmtHMS(os.clock() - startClock)
-                dbgRows.Uptime.Text = "Server Uptime: " .. fmtHMS(workspace.DistributedGameTime)
-                dbgRows.Moon.Text = "Moon: " .. detectMoonPhase()
-
-                local fr = detectSpawnedFruit()
-                dbgRows.Fruit.Text = fr and ("Fruit Spawned: " .. tostring(fr)) or "Fruit Spawned: None"
 
                 if farmModal.Visible then refreshFarmDetails() end
             end)
@@ -2498,7 +2657,14 @@ function PolarUI:MakeWindow(config)
         if farmModal.Visible then refreshFarmDetails() end
     end)
     addDockButton(5, "Debug", "Toggle Debug Panel", Tokens.Assets.IconSetting, function()
-        debugFrame.Visible = not debugFrame.Visible
+        local P = getPolarGlobal()
+        local timers = P.Timers or (getgenv and getgenv().PolarTimers)
+        if timers and type(timers.SetDebugOption) == "function" then
+            timers.SetDebugOption("ShowPanel", not debugFrame.Visible)
+        else
+            fallbackDebugCfg.ShowPanel = not debugFrame.Visible
+            debugFrame.Visible = fallbackDebugCfg.ShowPanel
+        end
     end)
 
     local collapseBtn = make("TextButton", {
