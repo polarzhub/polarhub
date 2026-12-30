@@ -144,11 +144,24 @@ end
 
 local function syncHeaderSubtitle()
     local ver = Polar.Version or getgenv().PolarVersion
-    if not ver or type(ver.GetSubTitle) ~= "function" then return end
-    local sub = ver.GetSubTitle()
+    if not ver then return end
+    local sub = (type(ver.GetSubTitle) == "function") and ver.GetSubTitle() or tostring(ver.Tag or "")
     pcall(function()
-        local gui = (gethui and gethui():FindFirstChild("PolarHub_Onyx_UI"))
-            or game:GetService("CoreGui"):FindFirstChild("PolarHub_Onyx_UI")
+        local root = (gethui and gethui()) or game:GetService("CoreGui")
+        local guiV4 = root and root:FindFirstChild("PolarUI_V4")
+        if guiV4 then
+            local dbg = guiV4:FindFirstChild("DEBUG_FRAME")
+            local dbgTitle = dbg and dbg:FindFirstChild("TopBar") and dbg.TopBar:FindFirstChild("Title")
+            if dbgTitle and dbgTitle:IsA("TextLabel") then
+                dbgTitle.RichText = true
+                dbgTitle.Text = string.format('POLAR <font color="#181818">DEBUG %s</font>', tostring(ver.Tag or ver.Current))
+            end
+            local speedTag = guiV4:FindFirstChild("SpeedTag", true)
+            if speedTag and speedTag:IsA("TextLabel") then
+                speedTag.Text = string.upper(tostring(ver.Tag or ver.Current)) .. " • U31"
+            end
+        end
+        local gui = root and root:FindFirstChild("PolarHub_Onyx_UI")
         if gui then
             local lbl = gui:FindFirstChild("SubtitleHub", true)
             if lbl and lbl:IsA("TextLabel") then

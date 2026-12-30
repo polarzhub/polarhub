@@ -13,6 +13,13 @@ end
 
 -- Limpieza preventiva de interfaces previas para evitar ventanas duplicadas o congeladas
 pcall(function()
+	if type(getgenv()._PolarUIv4Destroy) == "function" then
+		pcall(getgenv()._PolarUIv4Destroy)
+	end
+	if getgenv()._PolarUIv4Preview and type(getgenv()._PolarUIv4Preview.Destroy) == "function" then
+		pcall(getgenv()._PolarUIv4Preview.Destroy)
+		getgenv()._PolarUIv4Preview = nil
+	end
 	local function purge(parent)
 		if not parent then return end
 		for _, ch in ipairs(parent:GetChildren()) do

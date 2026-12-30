@@ -12,6 +12,9 @@ end
 
 -- Limpieza preventiva de interfaces previas para evitar ventanas duplicadas o congeladas
 pcall(function()
+    if type(getgenv()._PolarUIv4Destroy) == "function" then
+        pcall(getgenv()._PolarUIv4Destroy)
+    end
     local targets = {
         (gethui and gethui()),
         (get_hidden_gui and get_hidden_gui()),
@@ -21,7 +24,12 @@ pcall(function()
     for _, container in ipairs(targets) do
         if container then
             for _, child in ipairs(container:GetChildren()) do
-                if child.Name == "redz Library V5" then
+                if child.Name == "redz Library V5"
+                    or child.Name == "PolarHub_Onyx_UI"
+                    or child.Name == "PolarUI_V4"
+                    or child.Name == "PolarUI_V4_Topbar"
+                    or child.Name == "PolarUI_V4_Preview"
+                then
                     pcall(function() child:Destroy() end)
                 end
             end

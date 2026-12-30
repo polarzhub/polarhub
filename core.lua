@@ -10,6 +10,13 @@ local myCoreSession = getgenv()._PolarCoreSessionId
 
 -- -- Limpiar cualquier instancia previa de la interfaz antes de cargar la librería para evitar ventanas duplicadas
 pcall(function()
+	if type(getgenv()._PolarUIv4Destroy) == "function" then
+		pcall(getgenv()._PolarUIv4Destroy)
+	end
+	if getgenv()._PolarUIv4Preview and type(getgenv()._PolarUIv4Preview.Destroy) == "function" then
+		pcall(getgenv()._PolarUIv4Preview.Destroy)
+		getgenv()._PolarUIv4Preview = nil
+	end
 	local targets = {
 		(gethui and gethui()),
 		(get_hidden_gui and get_hidden_gui()),
@@ -19,7 +26,13 @@ pcall(function()
 	for _, container in ipairs(targets) do
 		if container then
 			for _, child in ipairs(container:GetChildren()) do
-				if child.Name == "redz Library V5" or child.Name == "PolarHub_Onyx_UI" or child.Name == "Quantum_Onyx_UI" then
+				if child.Name == "redz Library V5"
+					or child.Name == "PolarHub_Onyx_UI"
+					or child.Name == "Quantum_Onyx_UI"
+					or child.Name == "PolarUI_V4"
+					or child.Name == "PolarUI_V4_Topbar"
+					or child.Name == "PolarUI_V4_Preview"
+				then
 					pcall(function() child:Destroy() end)
 				end
 			end
@@ -147,6 +160,7 @@ local TabMisc = Window:MakeTab({ Title = "Misc", Icon = "settings" })
 
 local Polar = getgenv().Polar or {}
 getgenv().Polar = Polar
+Polar.UI = PolarUI
 Polar.Window = Window
 Polar.TabHome = TabHome
 Polar.TabFarm = TabFarm

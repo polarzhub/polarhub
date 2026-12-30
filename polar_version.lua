@@ -17,18 +17,25 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 5,
-    Patch = 3,
-    Current = "1.5.3",
-    Tag = "v1.5.3",
+    Patch = 4,
+    Current = "1.5.4",
+    Tag = "v1.5.4",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 153,
+    BuildNumber = 154,
     ReleaseDate = "2026-12-29",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.5.4",
+            date = "2026-12-29",
+            highlights = {
+                "Migracion completa a Polar UI V4: Home hero, Pages con categorias/favoritos, Deep Search global, Debug Frame en vivo, Farm Details, Dock superior y orbe STOP TWEEN conectado al motor real",
+            },
+        },
         {
             version = "1.5.3",
             date = "2026-12-29",
