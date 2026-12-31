@@ -17,18 +17,28 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 8,
-    Patch = 1,
-    Current = "1.8.1",
-    Tag = "v1.8.1",
+    Patch = 2,
+    Current = "1.8.2",
+    Tag = "v1.8.2",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 181,
-    ReleaseDate = "2026-12-30",
+    BuildNumber = 182,
+    ReleaseDate = "2026-12-31",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.8.2",
+            date = "2026-12-31",
+            highlights = {
+                "Prehistoric confirma reparaciones de roca con el estado del evento antes de contar contribucion",
+                "Eggs y Dinosaur Bones requieren confirmacion del inventario y reintentan tras intentos fallidos",
+                "Contracts usa GetMaxStack para apagar la subfuncion de huevos/huesos sin detener Fully",
+                "Auto Start Event y Auto Hop pasan a ser subopciones de Fully Prehistoric; Hop queda opt-in",
+            },
+        },
         {
             version = "1.8.1",
             date = "2026-12-30",

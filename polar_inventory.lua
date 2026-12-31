@@ -60,6 +60,10 @@ local KNOWN_IDS = {
     ["wooden plank"] = { id = 556, name = "Wooden Plank", type = "Material" },
     ["leviathan heart"] = { id = 570, name = "Leviathan Heart", type = "Material" },
     ["conjured cocoa"] = { id = 599, name = "Conjured Cocoa", type = "Material" },
+    -- Material IDs used by Prehistoric. Keep these seeded so zero-count items
+    -- still resolve and can report their ItemConfig capacity.
+    ["dinosaur bones"] = { id = 585, name = "Dinosaur Bones", type = "Material" },
+    ["dragon egg"] = { id = 565, name = "Dragon Egg", type = "Material" },
     ["sanguine art"] = { id = 1108, name = "Sanguine Art", type = "Moveset" },
     ["sweet chalice"] = { id = 1195, name = "Sweet Chalice", type = "Tool" },
     ["god's chalice"] = { id = 1208, name = "God's Chalice", type = "Tool" },
@@ -89,7 +93,7 @@ local NON_COMBAT_NAMES = {
 -- ==============================================================================
 -- SAFE LAZY MODULE & REMOTE RESOLVERS
 -- ==============================================================================
-local _cached = {}
+local _cached: { [string]: any } = {}
 
 local function getCommF()
     if _cached.commF and _cached.commF.Parent then
@@ -157,6 +161,18 @@ local function getItemIdMod()
     end)
     _cached.itemId = (ok and type(mod) == "table" and mod) or false
     return _cached.itemId or nil
+end
+
+local function getGeneratedItemConfigs()
+    if _cached.itemConfigs ~= nil then return _cached.itemConfigs or nil end
+    local ok, configs = pcall(function()
+        local itemConfig = ReplicatedStorage:FindFirstChild("ItemConfig")
+        local generated = itemConfig and itemConfig:FindFirstChild("Generated")
+        local module = generated and generated:FindFirstChild("Configs")
+        return module and require(module) or nil
+    end)
+    _cached.itemConfigs = (ok and type(configs) == "table" and configs) or false
+    return _cached.itemConfigs or nil
 end
 
 -- ==============================================================================
@@ -415,6 +431,19 @@ function Inventory.ResolveItem(nameOrId)
         return { id = seed.id, name = seed.name, type = seed.type, uids = {}, totalQty = 0 }
     end
     return nil
+end
+
+-- Returns the game's configured stack capacity for an item. ItemConfig is
+-- metadata only; the owned quantity still comes from ItemReplicationService.
+function Inventory.GetMaxStack(nameOrId)
+    local rec = Inventory.ResolveItem(nameOrId)
+    if not rec or type(rec.id) ~= "number" then return nil end
+    local configs = getGeneratedItemConfigs()
+    local item = configs and (configs[rec.id] or configs[tostring(rec.id)])
+    local inventoryConfig = item and type(item.Inventory) == "table" and item.Inventory or nil
+    local maxStack = inventoryConfig and tonumber(inventoryConfig.MaxStack)
+    if not maxStack or maxStack < 1 then return nil end
+    return math.floor(maxStack)
 end
 
 -- ==============================================================================

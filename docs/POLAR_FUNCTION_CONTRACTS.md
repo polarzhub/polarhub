@@ -378,6 +378,12 @@ print(#report.missingDependencies, #report.dependencyErrors, #report.missingLink
 
 `completeFunctions` cuenta contratos explícitos; `legacyFunctions` cuenta adaptadores. `unresolvedProviders` y `unresolvedCapabilities` indican una dependencia ausente o mal escrita. `missingDependencies` detecta IDs aún no registrados y `dependencyErrors` reporta ciclos. `missingLinkages` reporta referencias globales no invocables.
 
+## Máximo de inventario dinámico
+
+InventoryBoundFarm y AddInventoryRule pueden declarar maximumMethod junto a un máximo numérico de respaldo. El evaluador lee el conteo con el método method del proveedor y, si maximumMethod está disponible, usa su resultado como límite actual. Para inventario, declara maximumProvider = "inventory" y maximumMethod = "GetMaxStack"; conserva maximum como respaldo si el proveedor todavía no ofrece metadatos. Con scope = "feature", el tope apaga solo esa opción y deja la tarea padre activa para sus demás trabajos.
+
+Prehistoric usa esta regla para Dinosaur Bones y Dragon Egg. Cada control también se revisa desde la actualización de estado para que el máximo lo desactive aunque la tarea todavía no esté ejecutándose.
+
 ## Regla de diseño
 
 Forge tiene un solo dueño para cada automatización. Los módulos publican capacidades; los contratos las seleccionan; el proveedor conserva la implementación original; la función define su configuración y condiciones; Forge concede recursos y revoca contexto. Añade un contrato o proveedor estrecho por responsabilidad, no un segundo scheduler ni una copia del módulo que ya existe.

@@ -410,7 +410,28 @@ local function evaluateInventoryRule(contract, rule)
     if not ok or tonumber(count) == nil then return false, "inventory_count_unavailable:" .. rule.item end
     count = tonumber(count)
     rule.lastCount = count
-    local maxed = count >= rule.maximum
+    local maximum = tonumber(rule.maximum)
+    if type(rule.maximumMethod) == "string" and rule.maximumMethod ~= "" then
+        local maxProvider = Contracts.Providers[rule.maximumProvider or rule.provider]
+        local maxMethod = maxProvider and maxProvider.methods[rule.maximumMethod]
+        local maxFn = maxProvider and maxProvider.module[rule.maximumMethod]
+        if maxMethod and type(maxFn) == "function" then
+            local okMax, value
+            if maxMethod.style == "colon" then
+                okMax, value = pcall(maxFn, maxProvider.module, rule.item)
+            else
+                okMax, value = pcall(maxFn, rule.item)
+            end
+            local liveMaximum = okMax and tonumber(value) or nil
+            if liveMaximum and liveMaximum > 0 then maximum = liveMaximum end
+        end
+    end
+    if not maximum or maximum <= 0 then
+        return false, "inventory_maximum_unavailable:" .. rule.item
+    end
+    maximum = math.floor(maximum)
+    rule.lastMaximum = maximum
+    local maxed = count >= maximum
     if maxed then
         if type(rule.enabled) == "table" and type(rule.enabled.target) == "table" and type(rule.enabled.key) == "string" then
             rule.enabled.target[rule.enabled.key] = false
@@ -422,9 +443,9 @@ local function evaluateInventoryRule(contract, rule)
         if not rule._maxNotified then
             rule._maxNotified = true
             if type(rule.onMax) == "function" then
-                pcall(rule.onMax, count, rule.maximum, rule.item)
+                pcall(rule.onMax, count, maximum, rule.item)
             elseif rule.notify ~= false and Polar and type(Polar.Notify) == "function" then
-                pcall(Polar.Notify, tostring(rule.title or "Inventory limit reached"), string.format("%s is full (%d/%d); the option was turned off.", rule.item, count, rule.maximum), 5)
+                pcall(Polar.Notify, tostring(rule.title or "Inventory limit reached"), string.format("%s is full (%d/%d); the option was turned off.", rule.item, count, maximum), 5)
             end
         end
         rule._wasMaxed = true
@@ -833,7 +854,7 @@ local BUILTIN_PROVIDERS = {
         ClusterMobs = "colon", ReleaseMobCluster = "colon", ReleaseAllMobClusters = "colon",
     } },
     { id = "inventory", key = "Inventory", aliases = { "PolarInventory" }, methods = {
-        IsReady = "dot", Refresh = "dot", GetCount = "dot", HasItem = "dot", GetItemInfo = "dot",
+        IsReady = "dot", Refresh = "dot", GetCount = "dot", GetMaxStack = "dot", HasItem = "dot", GetItemInfo = "dot",
         GetMastery = "dot", GetCombatData = "dot", GetAll = "dot", GetMaterials = "dot", GetWeapons = "dot",
         GetAccessories = "dot", GetConsumables = "dot", GetFruits = "dot", GetEquippedItems = "dot",
         ResolveItem = "dot", IsInHands = "dot", EquipTool = "dot", EnsureBuso = "dot",

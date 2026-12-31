@@ -145,6 +145,9 @@ local State = {
     LastMagnetCount = nil,
     Pressure = 0,
     ActiveRocks = 0,
+    RockUpdateSerial = 0,
+    PendingRockPatch = nil,
+    RockRetryAt = setmetatable({} :: any, { __mode = "k" }) :: any,
     ActiveMobs = 0,
     RelicPct = 100,
     LastEventMsgAt = 0,
@@ -157,6 +160,8 @@ local State = {
     RocksPatchedSession = 0,
     MobsHitSession = 0,
     EggsSession = 0,
+    EggConfirmSerial = 0,
+    DinoBonesSession = 0,
     LastAction = "Idle",
     LastPolarRole = "Idle",
     LastRoleReason = "",
@@ -173,6 +178,9 @@ local State = {
     AllyMemory = {}, -- [userId] = { role = "Volcano"|"Defend"|"Flex", at = os.clock(), distRelic = num }
     VisitedBones = setmetatable({} :: any, { __mode = "k" }) :: any,
     FailedEggs = setmetatable({} :: any, { __mode = "k" }) :: any,
+    BoneRetryAt = setmetatable({} :: any, { __mode = "k" }) :: any,
+    DinoBonesCapacityNotified = false,
+    DragonEggsCapacityNotified = false,
     _allyListCache = {},
     _allyNameToId = {},
 }
@@ -181,6 +189,7 @@ local _conns = {}
 local _drawings = {}
 local _ui: any = {}
 local _savedYield = nil
+local syncForgeIntent
 
 local Prehistoric = {
     _Loaded = true,
@@ -472,6 +481,8 @@ function Prehistoric.GetOwnedItems(checkCraft)
     local res = {
         dinoBones = 0,
         dragonEggs = 0,
+        maxDinoBones = MAX_DINO_BONES,
+        maxDragonEggs = MAX_DRAGON_EGGS,
         volcanicMagnet = 0,
         dragonScale = 0,
         magmaOre = 0,
@@ -490,7 +501,17 @@ function Prehistoric.GetOwnedItems(checkCraft)
         craftReady = State.CraftReady,
     }
     local inv = Polar.Inventory or getgenv().PolarInventory
+    local hasLiveMaterialCount = inv ~= nil and type(inv.GetCount) == "function"
     if inv then
+        if type(inv.GetMaxStack) == "function" then
+            local function getMax(name, fallback)
+                local ok, value = pcall(inv.GetMaxStack, name)
+                local maxStack = ok and tonumber(value) or nil
+                return (maxStack and maxStack > 0) and math.floor(maxStack) or fallback
+            end
+            res.maxDinoBones = getMax("Dinosaur Bones", MAX_DINO_BONES)
+            res.maxDragonEggs = getMax("Dragon Egg", MAX_DRAGON_EGGS)
+        end
         if type(inv.GetCount) == "function" then
             local function gc(name)
                 local ok, c = pcall(inv.GetCount, name)
@@ -526,7 +547,7 @@ function Prehistoric.GetOwnedItems(checkCraft)
         end
     end
     -- Backpack/Character fallback for physical Dragon Egg tool
-    if res.dragonEggs == 0 then
+    if res.dragonEggs == 0 and not hasLiveMaterialCount then
         local bp = LocalPlayer:FindFirstChild("Backpack")
         local ch = LocalPlayer.Character
         if (bp and bp:FindFirstChild("Dragon Egg")) or (ch and ch:FindFirstChild("Dragon Egg")) then
@@ -550,6 +571,85 @@ function Prehistoric.GetOwnedItems(checkCraft)
         end
     end
     return res
+end
+
+local function setFeatureOption(key, value, control)
+    value = value == true
+    Config[key] = value
+    if control and type(control.GetValue) == "function" and type(control.Set) == "function" then
+        local ok, current = pcall(control.GetValue, control)
+        if not ok or current ~= value then
+            pcall(control.Set, control, value, true)
+        end
+    end
+end
+
+local function syncFullChildVisibility()
+    local visible = Config.FullyPrehistoric == true
+    for _, controlKey in ipairs({ "TgAutoStartEvent", "TgAutoHopIfNoIsland" }) do
+        local control = _ui[controlKey]
+        if control and type(control.Visible) == "function" then
+            pcall(control.Visible, control, visible)
+        elseif control and control.Instance then
+            pcall(function() control.Instance.Visible = visible end)
+        end
+    end
+end
+
+local function enforceMaterialCapacity(items, itemKey, maxKey, optionKey, controlKey, label, notifiedKey)
+    local count = math.max(0, tonumber(items[itemKey]) or 0)
+    local maximum = math.max(1, tonumber(items[maxKey]) or 99)
+    local control = _ui[controlKey]
+    local atCapacity = count >= maximum
+
+    if atCapacity then
+        local wasEnabled = Config[optionKey] == true
+        setFeatureOption(optionKey, false, control)
+        if control and type(control.SetEnabled) == "function" then
+            pcall(control.SetEnabled, control, false)
+        end
+        if not State[notifiedKey] then
+            State[notifiedKey] = true
+            notify("Auto " .. label, string.format("Inventory is full (%d/%d); this collection toggle is off.", count, maximum), 5)
+        end
+        if wasEnabled and syncForgeIntent then
+            syncForgeIntent()
+        end
+        if wasEnabled and not Config.FullyPrehistoric and not Config.AutoEggs and not Config.AutoBones
+            and not Config.AutoVolcano and not Config.AutoDefend then
+            cancelMove()
+        end
+    else
+        State[notifiedKey] = false
+        if control and type(control.SetEnabled) == "function" then
+            pcall(control.SetEnabled, control, true)
+        end
+    end
+    return atCapacity
+end
+
+local function getLiveMaterialCount(itemName, fallback)
+    local inv = Polar.Inventory or getgenv().PolarInventory
+    if inv and type(inv.GetCount) == "function" then
+        local ok, value = pcall(inv.GetCount, itemName)
+        local count = ok and tonumber(value) or nil
+        if count then return math.max(0, math.floor(count)) end
+    end
+    return math.max(0, math.floor(tonumber(fallback) or 0))
+end
+
+local function waitForMaterialIncrease(itemName, before, fallback, timeoutSec)
+    local inv = Polar.Inventory or getgenv().PolarInventory
+    if inv and type(inv.Refresh) == "function" then
+        pcall(inv.Refresh, true)
+    end
+    local deadline = os.clock() + (tonumber(timeoutSec) or 1.2)
+    local current = getLiveMaterialCount(itemName, fallback)
+    while automationCurrent() and current <= before and os.clock() < deadline do
+        task.wait(0.15)
+        current = getLiveMaterialCount(itemName, fallback)
+    end
+    return current, current > before
 end
 
 -- ==============================================================================
@@ -596,6 +696,7 @@ function Prehistoric.GetActiveVolcanoRocks(isl)
     local function consider(inst)
         if not inst or seen[inst] then return end
         seen[inst] = true
+        if (tonumber(State.RockRetryAt[inst]) or 0) > os.clock() then return end
         if inst.Name == "PrehistoricRelic" or inst.Name == "AncientRelic" then return end
         if core and inst:IsDescendantOf(core:FindFirstChild("SpawnedDragonEggs") or workspace) then return end
         local nl = string.lower(inst.Name)
@@ -693,7 +794,8 @@ function Prehistoric.GetDragonEggs(isl)
     local list = {}
 
     local function consider(egg)
-        if not egg or seen[egg] or not egg.Parent or State.FailedEggs[egg] then return end
+        if not egg or seen[egg] or not egg.Parent then return end
+        if (tonumber(State.FailedEggs[egg]) or 0) > os.clock() then return end
         seen[egg] = true
         local pp = egg:FindFirstChildWhichIsA("ProximityPrompt", true)
         if not pp or not pp.Enabled then return end
@@ -733,7 +835,8 @@ function Prehistoric.GetDinoBonePickups(isl)
     local seen = {}
 
     for _, d in ipairs(core:GetDescendants()) do
-        if (d:IsA("Model") or d:IsA("BasePart")) and not seen[d] and not State.VisitedBones[d] then
+        if (d:IsA("Model") or d:IsA("BasePart")) and not seen[d] and not State.VisitedBones[d]
+            and (tonumber(State.BoneRetryAt[d]) or 0) <= os.clock() then
             if not (relic and (d == relic or d:IsDescendantOf(relic))) then
                 local nl = string.lower(d.Name)
                 if string.find(nl, "bone", 1, true) and not string.find(nl, "relic", 1, true) then
@@ -1145,15 +1248,17 @@ local function fireDestructibleGunAt(targetPos, targetPart)
             local okH, has = pcall(inv.HasItem, gName, 1)
             if okH and has then
                 if (os.clock() - (State.LastCrackGunShotAt or 0)) < 3.6 then
-                    return true, gName .. " (cd)"
+                    return false, gName .. " (cd)"
                 end
-                local okL = pcall(inv.LoadAndEquip, gName)
-                if okL then
+                local okL, equipped = pcall(inv.LoadAndEquip, gName)
+                if okL and equipped ~= false then
                     local shootEv = getRemote("RE/ShootGunEvent")
                     if shootEv and shootEv:IsA("RemoteEvent") then
-                        pcall(function() shootEv:FireServer(targetPos) end)
-                        State.LastCrackGunShotAt = os.clock()
-                        return true, gName
+                        local okShot = pcall(function() shootEv:FireServer(targetPos) end)
+                        if okShot then
+                            State.LastCrackGunShotAt = os.clock()
+                            return true, gName
+                        end
                     end
                 end
             end
@@ -1162,11 +1267,72 @@ local function fireDestructibleGunAt(targetPos, targetPart)
     return false, nil
 end
 
+local function commitRockPatch(pending)
+    if not pending or State.PendingRockPatch ~= pending then return false end
+    State.PendingRockPatch = nil
+    State.RockRetryAt[pending.inst] = nil
+    State.RocksPatchedSession += 1
+    State.LastCrackClosedAt = os.clock()
+    State.DidContribute = true
+    State.LastAction = "Volcano crack repaired (server confirmed)"
+    return true
+end
+
+local function reconcilePendingRockPatch()
+    local pending = State.PendingRockPatch
+    if not pending then return false, false end
+    if pending.context and type(pending.context.IsCurrent) == "function" then
+        local okCurrent, isCurrent = pcall(pending.context.IsCurrent, pending.context)
+        if not okCurrent or not isCurrent then
+            State.PendingRockPatch = nil
+            return false, false
+        end
+    end
+
+    local inst = pending.inst
+    local removed = not inst or not inst.Parent
+    if not removed then
+        local okDesc, inWorld = pcall(function() return inst:IsDescendantOf(workspace) end)
+        removed = okDesc and not inWorld
+    end
+
+    local health = nil
+    if not removed then
+        local hpObj = inst:FindFirstChild("Health", true)
+        if hpObj and hpObj:IsA("ValueBase") then
+            health = tonumber(hpObj.Value)
+        end
+    end
+
+    local serverCountDropped = pending.activeRocksBefore > 0
+        and State.RockUpdateSerial > pending.rockUpdateSerial
+        and State.ActiveRocks < pending.activeRocksBefore
+    local serverConfirmedTargetGone = removed or (health ~= nil and health <= 0)
+    if serverCountDropped or serverConfirmedTargetGone then
+        return commitRockPatch(pending), false
+    end
+
+    if (os.clock() - pending.startedAt) >= 5 then
+        State.RockRetryAt[inst] = os.clock() + 1.5
+        State.PendingRockPatch = nil
+        State.LastAction = "Crack attempt unconfirmed; will retry"
+        return false, false
+    end
+
+    State.LastAction = "Waiting for server crack confirmation..."
+    return false, true
+end
+
 function Prehistoric.PatchVolcanoRockOnce(rocks)
     if not automationCurrent() then return false end
+    local confirmed, waiting = reconcilePendingRockPatch()
+    if confirmed then return true end
+    if waiting then return true end
     rocks = rocks or Prehistoric.GetActiveVolcanoRocks()
     if #rocks == 0 then return false end
     local target = rocks[1]
+    local targetIsActive = target and isRockActive(target.inst)
+    if not targetIsActive then return false end
     local _, hrp = getChar()
     if not hrp then return false end
 
@@ -1178,34 +1344,48 @@ function Prehistoric.PatchVolcanoRockOnce(rocks)
 
     State.LastAction = string.format("Volcano Rock (%.0fm safe)", target.dist / 3.57)
     if (hrp.Position - safePos).Magnitude > 14 then
-        safeMoveTo(aimCF)
-        return true
+        -- A failed route must never fall through into an attack or be reported
+        -- as rock progress. The next Forge step re-evaluates the same target.
+        return safeMoveTo(aimCF)
     end
     if not automationCurrent() then return false end
-    pcall(function() hrp.CFrame = aimCF end)
+    local okAim = pcall(function() hrp.CFrame = aimCF end)
+    if not okAim then return false end
+
+    local pending = {
+        inst = target.inst,
+        activeRocksBefore = math.max(0, tonumber(State.ActiveRocks) or 0),
+        rockUpdateSerial = State.RockUpdateSerial,
+        startedAt = os.clock(),
+        context = currentAutomationContext(),
+    }
+    local attempted = false
 
     if target.prompt and target.prompt.Enabled then
-        if firePrompt(target.prompt, 0.25) then
-            if not automationCurrent() then return false end
-            State.RocksPatchedSession += 1
-            State.LastCrackClosedAt = os.clock()
-            State.DidContribute = true
-            return true
-        end
+        attempted = firePrompt(target.prompt, 0.25)
     else
         local fired, gunName = fireDestructibleGunAt(target.pos, target.part)
         if fired then
             State.LastAction = "Crack -> " .. tostring(gunName)
+            attempted = true
         else
             -- Elevated melee fallback (never stands flat in lava!)
-            performAttack(target.inst:IsA("Model") and target.inst or nil, target.pos)
+            local okAttack, attackResult = pcall(
+                performAttack,
+                target.inst:IsA("Model") and target.inst or nil,
+                target.pos
+            )
+            attempted = okAttack and attackResult ~= false
         end
-        State.DidContribute = true
-        State.RocksPatchedSession += 1
-        State.LastCrackClosedAt = os.clock()
-        return true
     end
-    return false
+    if not automationCurrent() then return false end
+    if not attempted then return false end
+
+    State.PendingRockPatch = pending
+    reconcilePendingRockPatch()
+    -- true means the action was handled. Contribution counters only change in
+    -- commitRockPatch(), after the game reports a lower rock count or removes it.
+    return true
 end
 
 local function releasePrehistoricHover()
@@ -1263,8 +1443,10 @@ function Prehistoric.CollectEggOnce(silent)
         return false
     end
     local items = Prehistoric.GetOwnedItems(false)
-    if items.dragonEggs >= MAX_DRAGON_EGGS then
-        if not silent then notify("Dragon Egg", "Inventory at 99/99 cap.", 3) end
+    if enforceMaterialCapacity(
+        items, "dragonEggs", "maxDragonEggs", "AutoEggs", "TgAutoEggs",
+        "Dragon Egg", "DragonEggsCapacityNotified"
+    ) then
         return false
     end
     if not items.hasBlackBelt then
@@ -1280,71 +1462,131 @@ function Prehistoric.CollectEggOnce(silent)
     end
     local target = eggs[1]
     local _, hrp = getChar()
-    if hrp and (hrp.Position - target.pos).Magnitude > 12 then
-        safeMoveTo(CFrame.new(target.pos + Vector3.new(0, 3, 0)))
+    if not hrp then return false end
+    State.LastEggAttemptAt = os.clock()
+    if (hrp.Position - target.pos).Magnitude > 12 then
+        if not safeMoveTo(CFrame.new(target.pos + Vector3.new(0, 3, 0))) then
+            State.LastAction = "Dragon Egg: movement did not complete"
+            return false
+        end
         task.wait(0.2)
+        if not automationCurrent() then return false end
+        _, hrp = getChar()
+        if not hrp or (hrp.Position - target.pos).Magnitude > 20 then
+            State.LastAction = "Dragon Egg: not in pickup range"
+            return false
+        end
     end
     if not automationCurrent() then return false end
     State.LastEggAttemptAt = os.clock()
     State.LastAction = "Collecting Dragon Egg..."
     local before = items.dragonEggs
+    local eventSerialBefore = State.EggConfirmSerial
     local ok = firePrompt(target.prompt, 0.35)
     if not automationCurrent() then return false end
-    task.wait(0.3)
-    if not automationCurrent() then return false end
-    local inv = Polar.Inventory or getgenv().PolarInventory
-    if inv and type(inv.Refresh) == "function" then
-        pcall(inv.Refresh, true)
+    if not ok then
+        State.FailedEggs[target.inst] = os.clock() + 1.5
+        State.LastAction = "Dragon Egg prompt did not fire"
+        return false
     end
-    local after = Prehistoric.GetOwnedItems(false).dragonEggs
-    if after > before then
+    local after, inventoryConfirmed = waitForMaterialIncrease(
+        "Dragon Egg", before, items.dragonEggs, 1.2
+    )
+    if not automationCurrent() then return false end
+    local eventConfirmed = State.EggConfirmSerial > eventSerialBefore
+    if inventoryConfirmed then
         State.EggCollectedThisEvent = true
         State.EggsSession += 1
+        State.FailedEggs[target.inst] = nil
+        State.LastAction = "Dragon Egg collected (server/inventory confirmed)"
         local db = Polar.DB or getgenv().PolarDB
         if db and type(db.AppendLog) == "function" then
             pcall(db.AppendLog, db, "drops", { source = "PrehistoricIsland", reward = "Dragon Egg" }, 100)
         end
-        sendExternalAlert("Dragon Egg Collected!", string.format("Inventory: %d/%d", after, MAX_DRAGON_EGGS), 16750848)
+        sendExternalAlert(
+            "Dragon Egg Collected!",
+            string.format("Inventory: %d/%d", math.max(before, after), items.maxDragonEggs),
+            16750848
+        )
         return true
     end
-    -- Mark failed prompt briefly if player isn't attuned so Fully doesn't spin on it forever
-    if ok and not target.prompt.Parent then
-        State.EggCollectedThisEvent = true
-        return true
+    if eventConfirmed then
+        State.LastAction = "Egg event finished without a local inventory increase"
+        return false
     end
-    if ok then
-        State.FailedEggs[target.inst] = true
-    end
-    return ok
+    -- A local prompt disappearing is not proof of a server grant. Retry the
+    -- same egg after a short delay unless the official event or inventory moves.
+    State.FailedEggs[target.inst] = os.clock() + 1.5
+    State.LastAction = "Dragon Egg pickup unconfirmed; retrying"
+    return false
 end
 
 function Prehistoric.CollectBoneOnce()
     if not automationCurrent() then return false end
     local items = Prehistoric.GetOwnedItems(false)
-    if items.dinoBones >= MAX_DINO_BONES then return false end
+    if enforceMaterialCapacity(
+        items, "dinoBones", "maxDinoBones", "AutoBones", "TgAutoBones",
+        "Dinosaur Bones", "DinoBonesCapacityNotified"
+    ) then
+        return false
+    end
     local bones = Prehistoric.GetDinoBonePickups()
-    if #bones == 0 then return false end
+    if #bones == 0 then
+        State.LastAction = "No collectable Dinosaur Bones nearby"
+        return false
+    end
     local target = bones[1]
-    State.VisitedBones[target.inst] = true
     State.LastBoneAttemptAt = os.clock()
     State.LastAction = string.format("Dino Bone (%.0fm)", target.dist / 3.57)
-    safeMoveTo(CFrame.new(target.pos + Vector3.new(0, 2.5, 0)))
-    task.wait(0.15)
-    if not automationCurrent() then return false end
-    if target.prompt and target.prompt.Enabled then
-        firePrompt(target.prompt, 0.2)
-    elseif target.touch and target.part and type(firetouchinterest) == "function" then
-        local _, hrp = getChar()
-        if hrp then
-            pcall(firetouchinterest, hrp, target.part, 0)
-            pcall(firetouchinterest, hrp, target.part, 1)
+    local _, hrp = getChar()
+    if not hrp then return false end
+    if (hrp.Position - target.pos).Magnitude > 10 then
+        if not safeMoveTo(CFrame.new(target.pos + Vector3.new(0, 2.5, 0))) then
+            State.BoneRetryAt[target.inst] = os.clock() + 0.8
+            State.LastAction = "Dino Bone: movement did not complete"
+            return false
+        end
+        task.wait(0.15)
+        if not automationCurrent() then return false end
+        _, hrp = getChar()
+        if not hrp or (hrp.Position - target.pos).Magnitude > 18 then
+            State.BoneRetryAt[target.inst] = os.clock() + 0.8
+            State.LastAction = "Dino Bone: not in pickup range"
+            return false
         end
     end
-    local inv = Polar.Inventory or getgenv().PolarInventory
-    if inv and type(inv.Refresh) == "function" then
-        pcall(inv.Refresh, true)
+    if not automationCurrent() then return false end
+    local attempted = false
+    if target.prompt and target.prompt.Enabled then
+        attempted = firePrompt(target.prompt, 0.2)
+    elseif target.touch and target.part and type(firetouchinterest) == "function" then
+        if hrp then
+            local okStart = pcall(firetouchinterest, hrp, target.part, 0)
+            local okEnd = pcall(firetouchinterest, hrp, target.part, 1)
+            attempted = okStart and okEnd
+        end
     end
-    return true
+    if not attempted then
+        State.BoneRetryAt[target.inst] = os.clock() + 1.5
+        State.LastAction = "Dino Bone pickup could not be triggered"
+        return false
+    end
+    local after, inventoryConfirmed = waitForMaterialIncrease(
+        "Dinosaur Bones", items.dinoBones, items.dinoBones, 1.2
+    )
+    if not automationCurrent() then return false end
+    if inventoryConfirmed then
+        State.VisitedBones[target.inst] = true
+        State.BoneRetryAt[target.inst] = nil
+        State.DinoBonesSession += 1
+        State.LastAction = string.format("Dinosaur Bone collected (%d/%d)", after, items.maxDinoBones)
+        return true
+    end
+    -- Keep an unconfirmed pickup eligible for retry. Never blacklist it before
+    -- the inventory acknowledges the material.
+    State.BoneRetryAt[target.inst] = os.clock() + 1.5
+    State.LastAction = "Dino Bone pickup unconfirmed; retrying"
+    return false
 end
 
 function Prehistoric.StopAll()
@@ -1356,6 +1598,20 @@ function Prehistoric.StopAll()
     Config.AutoEggs = false
     Config.AutoBones = false
     Config.AutoBlazeEmbers = false
+    Config.AutoStartEvent = false
+    Config.AutoHopIfNoIsland = false
+    setFeatureOption("FullyPrehistoric", false, _ui.TgFullyPrehistoric)
+    setFeatureOption("AutoHuntIsland", false, _ui.TgAutoHuntIsland)
+    setFeatureOption("AutoVolcano", false, _ui.TgAutoVolcano)
+    setFeatureOption("AutoDefend", false, _ui.TgAutoDefend)
+    setFeatureOption("AutoStartEvent", false, _ui.TgAutoStartEvent)
+    setFeatureOption("AutoHopIfNoIsland", false, _ui.TgAutoHopIfNoIsland)
+    setFeatureOption("AutoEggs", false, _ui.TgAutoEggs)
+    setFeatureOption("AutoBones", false, _ui.TgAutoBones)
+    syncFullChildVisibility()
+    State.PendingRockPatch = nil
+    table.clear(State.RockRetryAt)
+    table.clear(State.BoneRetryAt)
     releasePrehistoricHover()
     cancelMove()
     State.LastAction = "Stopped"
@@ -1672,6 +1928,7 @@ local function setupListeners()
             State.LastEventMsgAt = os.clock()
             if cmd == "Rocks" and type(val) == "number" then
                 State.ActiveRocks = val
+                State.RockUpdateSerial += 1
                 State.EventActive = true
             elseif cmd == "Mobs" and type(val) == "number" then
                 State.ActiveMobs = val
@@ -1690,6 +1947,9 @@ local function setupListeners()
                     State.EventStartAt = os.clock()
                     table.clear(State.FailedEggs)
                     table.clear(State.VisitedBones)
+                    table.clear(State.BoneRetryAt)
+                    table.clear(State.RockRetryAt)
+                    State.PendingRockPatch = nil
                 end
                 State.EventActive = true
             elseif cmd == "HideLabels" then
@@ -1698,7 +1958,11 @@ local function setupListeners()
                 State.ActiveRocks = 0
                 State.ActiveMobs = 0
                 State.Pressure = 0
+                State.PendingRockPatch = nil
                 table.clear(State.FailedEggs)
+                table.clear(State.VisitedBones)
+                table.clear(State.BoneRetryAt)
+                table.clear(State.RockRetryAt)
             end
         end))
     end
@@ -1708,14 +1972,10 @@ local function setupListeners()
         table.insert(_conns, ce.OnClientEvent:Connect(function()
             if not isAlive() then return end
             State.EggCollectedThisEvent = true
-            State.EggsSession += 1
+            State.EggConfirmSerial += 1
             local inv = Polar.Inventory or getgenv().PolarInventory
             if inv and type(inv.Refresh) == "function" then
                 pcall(inv.Refresh, true)
-            end
-            local db = Polar.DB or getgenv().PolarDB
-            if db and type(db.AppendLog) == "function" then
-                pcall(db.AppendLog, db, "drops", { source = "PrehistoricIsland", reward = "Dragon Egg" }, 100)
             end
         end))
     end
@@ -1939,7 +2199,8 @@ function Prehistoric.FormatStatusCard()
     return table.concat({
         '<font color="#9CA3AF">Island</font>  ' .. islStr .. '  <font color="#9CA3AF">Part:</font> ' .. partStr,
         string.format('<font color="#9CA3AF">Event</font>   <font color="#FB923C">P:%d%%</font> <font color="#9CA3AF">•</font> <font color="%s">Relic:%d%%</font> <font color="#9CA3AF">• R:%d M:%d</font>%s', math.floor(st.pressure), relCol, math.floor(st.relicPct), st.activeRocks, st.activeMobs, timerStr),
-        string.format('<font color="#9CA3AF">Inv</font>     <font color="#E5E7EB">B:%d/99 • E:%d/99 • </font><font color="%s">Mag:%d</font>', items.dinoBones, items.dragonEggs, magCol, items.volcanicMagnet),
+        string.format('<font color="#9CA3AF">Inv</font>     <font color="#E5E7EB">B:%d/%d • E:%d/%d • </font><font color="%s">Mag:%d</font>',
+            items.dinoBones, items.maxDinoBones, items.dragonEggs, items.maxDragonEggs, magCol, items.volcanicMagnet),
         string.format('<font color="#9CA3AF">Check</font>   Belt:%s <font color="#9CA3AF">•</font> Gun:%s <font color="#9CA3AF">•</font> Contrib:%s <font color="#9CA3AF">•</font> <b><font color="#38BDF8">%s</font></b>', beltStr, sgStr, contribStr, tostring(State.LastPolarRole)),
         '<font color="#9CA3AF">Squad</font>   <font color="#E5E7EB">' .. squadLine .. '</font>',
         '<font color="#9CA3AF">State</font>   <font color="#E5E7EB">' .. tostring(State.LastAction) .. '</font>',
@@ -2002,7 +2263,7 @@ local function isPrehistoricOwned()
     return (Config.FullyPrehistoric or Config.AutoHuntIsland or Config.AutoVolcano or Config.AutoDefend or Config.AutoEggs or Config.AutoBones) == true
 end
 
-local function syncForgeIntent()
+syncForgeIntent = function()
     getgenv()._PolarForgeWantPrehistoric = isPrehistoricOwned()
 end
 
@@ -2026,6 +2287,7 @@ end
 
 local function stepAutomation()
     if not automationCurrent() or not isSea3() then return end
+    reconcilePendingRockPatch()
     local isl = Prehistoric.FindIsland()
     local hasIsl = (isl ~= nil)
 
@@ -2035,15 +2297,36 @@ local function stepAutomation()
     State.LastIslandPresent = hasIsl
 
     local st = Prehistoric.GetEventStatus(isl)
+    local capacityItems = nil
+    local dinoBonesAtCapacity = false
+    local dragonEggsAtCapacity = false
+    if Config.FullyPrehistoric or Config.AutoEggs or Config.AutoBones then
+        capacityItems = Prehistoric.GetOwnedItems(false)
+        dinoBonesAtCapacity = enforceMaterialCapacity(
+            capacityItems, "dinoBones", "maxDinoBones", "AutoBones", "TgAutoBones",
+            "Dinosaur Bones", "DinoBonesCapacityNotified"
+        )
+        dragonEggsAtCapacity = enforceMaterialCapacity(
+            capacityItems, "dragonEggs", "maxDragonEggs", "AutoEggs", "TgAutoEggs",
+            "Dragon Egg", "DragonEggsCapacityNotified"
+        )
+    end
 
     -- ==================== FULLY PREHISTORIC (ALL-IN-ONE AUTOPILOT) ====================
     if Config.FullyPrehistoric then
-        local items = Prehistoric.GetOwnedItems(false)
-        if Config.StopAtCaps and items.dinoBones >= MAX_DINO_BONES and items.dragonEggs >= MAX_DRAGON_EGGS then
-            State.LastAction = "FULLY: Caps reached (99/99)"
-            Config.FullyPrehistoric = false
+        local items = capacityItems or Prehistoric.GetOwnedItems(false)
+        dinoBonesAtCapacity = dinoBonesAtCapacity or items.dinoBones >= items.maxDinoBones
+        dragonEggsAtCapacity = dragonEggsAtCapacity or items.dragonEggs >= items.maxDragonEggs
+        if Config.StopAtCaps and dinoBonesAtCapacity and dragonEggsAtCapacity then
+            State.LastAction = string.format("FULLY: Caps reached (%d/%d bones, %d/%d eggs)",
+                items.dinoBones, items.maxDinoBones, items.dragonEggs, items.maxDragonEggs)
+            setFeatureOption("FullyPrehistoric", false, _ui.TgFullyPrehistoric)
+            syncFullChildVisibility()
             syncForgeIntent()
-            notify("Fully Prehistoric", "Bones & Eggs reached 99/99 cap!", 5)
+            notify("Fully Prehistoric", string.format(
+                "Both material caps are full: Bones %d/%d, Eggs %d/%d.",
+                items.dinoBones, items.maxDinoBones, items.dragonEggs, items.maxDragonEggs
+            ), 5)
             return
         end
 
@@ -2115,14 +2398,16 @@ local function stepAutomation()
         end
 
         -- Phase 2: Post-event loot (Dragon Egg + Dinosaur Bones)
-        if st.isParticipant and not State.EggCollectedThisEvent and items.dragonEggs < MAX_DRAGON_EGGS then
+        if st.isParticipant and not State.EggCollectedThisEvent and not dragonEggsAtCapacity
+            and items.dragonEggs < items.maxDragonEggs then
             local eggs = Prehistoric.GetDragonEggs(isl)
             if #eggs > 0 and (os.clock() - State.LastEggAttemptAt) >= 1.5 then
                 Prehistoric.CollectEggOnce(false)
                 return
             end
         end
-        if items.dinoBones < MAX_DINO_BONES and (os.clock() - State.LastBoneAttemptAt) >= 0.8 then
+        if not dinoBonesAtCapacity and items.dinoBones < items.maxDinoBones
+            and (os.clock() - State.LastBoneAttemptAt) >= 0.8 then
             local bones = Prehistoric.GetDinoBonePickups(isl)
             if #bones > 0 then
                 Prehistoric.CollectBoneOnce()
@@ -2255,7 +2540,10 @@ if Polar.Forge and type(Polar.Forge.Register) == "function" then
             id = "prehistoric_island",
             kind = "EventAutomation",
             module = "polar_prehistoric",
-            providers = { combat = { "ExecuteAttack", "MaintainHover" } },
+            providers = {
+                combat = { "ExecuteAttack", "MaintainHover" },
+                inventory = { "GetCount", "GetMaxStack" },
+            },
             forge = { maxStepSeconds = 180, maxResourceWaitSeconds = 900 },
             ui = { mode = "sync" },
             lifecycle = { disableOnBlock = false },
@@ -2332,20 +2620,33 @@ local function BuildUI()
         Title = "Prehistoric Radar",
         Text = Prehistoric.FormatStatusCard(),
     })
-    Sec:AddToggle({
+    _ui.TgFullyPrehistoric = Sec:AddToggle({
         Name = "Fully Prehistoric",
         Default = Config.FullyPrehistoric,
         Callback = function(v)
             Config.FullyPrehistoric = (v == true)
+            syncFullChildVisibility()
             syncForgeIntent()
             if v then
                 notify("Fully Prehistoric", "Autopilot ON: Hunt -> Event (Ally-Aware) -> Egg/Bones!", 4)
             else
                 cancelMove()
+                releasePrehistoricHover()
                 State.LastAction = "Idle"
             end
         end,
     })
+    _ui.TgAutoStartEvent = Sec:AddToggle({
+        Name = "Fully: Auto Start Event",
+        Default = Config.AutoStartEvent,
+        Callback = function(v) Config.AutoStartEvent = (v == true) end,
+    })
+    _ui.TgAutoHopIfNoIsland = Sec:AddToggle({
+        Name = "Fully: Auto Hop If No Island (Opt In)",
+        Default = Config.AutoHopIfNoIsland,
+        Callback = function(v) Config.AutoHopIfNoIsland = (v == true) end,
+    })
+    syncFullChildVisibility()
     Sec:AddToggle({
         Name = "Alert Spawn / Relic",
         Default = Config.AlertOnSpawn,
@@ -2360,32 +2661,58 @@ local function BuildUI()
         end,
     })
 
-    local taskMap = {
-        ["Auto Hunt Island"] = "AutoHuntIsland",
-        ["Auto Start Event"] = "AutoStartEvent",
-        ["Auto Volcano Holes"] = "AutoVolcano",
-        ["Auto Defend Relic"] = "AutoDefend",
-        ["Auto Dragon Eggs"] = "AutoEggs",
-        ["Auto Dino Bones"] = "AutoBones",
-        ["Auto Hop (No Island)"] = "AutoHopIfNoIsland",
-        ["Stop at 99/99 Cap"] = "StopAtCaps",
-    }
-    local taskDef = {}
-    for lbl, k in pairs(taskMap) do taskDef[lbl] = Config[k] == true end
-    Sec:AddDropdown({
-        Name = "Auto Tasks",
-        Multi = true,
-        Options = {
-            "Auto Hunt Island", "Auto Start Event", "Auto Volcano Holes",
-            "Auto Defend Relic", "Auto Dragon Eggs", "Auto Dino Bones",
-            "Auto Hop (No Island)", "Stop at 99/99 Cap",
-        },
-        Default = taskDef,
-        Callback = function(sel)
-            for lbl, k in pairs(taskMap) do Config[k] = sel[lbl] == true end
-            syncForgeIntent()
-        end,
-    })
+    local function addTaskToggle(name, key, controlKey)
+        _ui[controlKey] = Sec:AddToggle({
+            Name = name,
+            Default = Config[key],
+            Callback = function(v)
+                local enabled = v == true
+                Config[key] = enabled
+                if key ~= "StopAtCaps" and not enabled and not Config.FullyPrehistoric and not Config.AutoEggs
+                    and not Config.AutoBones and not Config.AutoVolcano and not Config.AutoDefend then
+                    cancelMove()
+                    releasePrehistoricHover()
+                end
+                syncForgeIntent()
+            end,
+        })
+    end
+    addTaskToggle("Auto Hunt Island", "AutoHuntIsland", "TgAutoHuntIsland")
+    addTaskToggle("Auto Volcano Holes", "AutoVolcano", "TgAutoVolcano")
+    addTaskToggle("Auto Defend Relic", "AutoDefend", "TgAutoDefend")
+    addTaskToggle("Auto Dragon Eggs", "AutoEggs", "TgAutoEggs")
+    addTaskToggle("Auto Dino Bones", "AutoBones", "TgAutoBones")
+    addTaskToggle("Stop Fully at Both Material Caps", "StopAtCaps", "TgStopAtCaps")
+
+    local contracts = Polar.Contracts or getgenv().PolarContracts
+    if contracts and type(contracts.AddInventoryRule) == "function" then
+        local items = Prehistoric.GetOwnedItems(false)
+        local ruleSpecs = {
+            {
+                item = "Dinosaur Bones",
+                maximum = items.maxDinoBones or MAX_DINO_BONES,
+                enabled = { target = Config, key = "AutoBones" },
+                control = _ui.TgAutoBones,
+                title = "Auto Dinosaur Bones",
+            },
+            {
+                item = "Dragon Egg",
+                maximum = items.maxDragonEggs or MAX_DRAGON_EGGS,
+                enabled = { target = Config, key = "AutoEggs" },
+                control = _ui.TgAutoEggs,
+                title = "Auto Dragon Egg",
+            },
+        }
+        for _, rule in ipairs(ruleSpecs) do
+            rule.provider = "inventory"
+            rule.method = "GetCount"
+            rule.maximumProvider = "inventory"
+            rule.maximumMethod = "GetMaxStack"
+            rule.scope = "feature"
+            rule.notify = false -- enforceMaterialCapacity owns the single user notification
+            pcall(contracts.AddInventoryRule, contracts, "prehistoric_island", rule)
+        end
+    end
 
     Sec:AddDropdown({
         Name = "Magnet Mode",
@@ -2494,6 +2821,19 @@ local function BuildUI()
 
     local forge = Polar.LiveGraph or Polar.Forge or getgenv().PolarForge
     if forge and type(forge.BindUI) == "function" then
+        local fullyPrehistoric = function() return Config.FullyPrehistoric == true end
+        forge:BindUI(_ui.TgAutoStartEvent, {
+            functionId = "prehistoric_island",
+            controlId = "prehistoric.auto_start_event",
+            mode = "sync",
+            visibleWhen = fullyPrehistoric,
+        })
+        forge:BindUI(_ui.TgAutoHopIfNoIsland, {
+            functionId = "prehistoric_island",
+            controlId = "prehistoric.auto_hop",
+            mode = "sync",
+            visibleWhen = fullyPrehistoric,
+        })
         local manualOnly = function() return Config.AllyMode == "Manual" end
         local notSolo = function() return Config.AllyMode ~= "Solo" end
         forge:BindUI(_ui.DdAllies, { functionId = "prehistoric_island", controlId = "prehistoric.allies", mode = "sync", visibleWhen = manualOnly })
@@ -2584,6 +2924,16 @@ task.spawn(function()
         local now = os.clock()
         if (now - lastUI) >= 0.75 then
             lastUI = now
+            reconcilePendingRockPatch()
+            local items = Prehistoric.GetOwnedItems(false)
+            enforceMaterialCapacity(
+                items, "dinoBones", "maxDinoBones", "AutoBones", "TgAutoBones",
+                "Dinosaur Bones", "DinoBonesCapacityNotified"
+            )
+            enforceMaterialCapacity(
+                items, "dragonEggs", "maxDragonEggs", "AutoEggs", "TgAutoEggs",
+                "Dragon Egg", "DragonEggsCapacityNotified"
+            )
             if _ui.ParaStatus then
                 setPara(_ui.ParaStatus, Prehistoric.FormatStatusCard())
             end
