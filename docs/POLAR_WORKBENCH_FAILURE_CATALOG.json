@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "catalogPurpose": "Known Polar failure patterns and regression evidence. A source-level fix is not treated as live-game confirmation.",
-  "baseline": "Polar Hub v1.9.0 source and current architecture guides",
+  "baseline": "Polar Hub v1.9.1 source and current architecture guides",
   "failures": [
     {
       "id": "dojo.stale-belt-progress-prevents-claim",
@@ -60,6 +60,28 @@
       "summary": "A cooldown block should stop the step, disable the relevant option, invalidate its context, and cancel travel owned by the blocked task before another route begins.",
       "regressionScenario": "cooldown-block",
       "evidence": ["polar_dragon_dojo.lua", "docs/POLAR_FUNCTION_CONTRACTS.md#2-tipos-y-reglas-compartidas"],
+      "confidence": "medium"
+    },
+    {
+      "id": "dojo.belt-route-inherits-unrelated-sea-targets",
+      "title": "A Dojo belt route must enforce its own temporary objective allowlist",
+      "category": "scoped-route-policy",
+      "status": "source-fix-present-live-unverified",
+      "severity": "high",
+      "functionIds": ["dragon_dojo", "prehistoric_island", "sea_events"],
+      "summary": "Red temporarily permits only Terrorshark and Sea Beast targets and suspends unrelated Sea Events side automation. Black suspends Sea Events navigation, hunting, repair and collection while Prehistoric owns the objective. The original user settings are restored only when they still match the values Polar applied.",
+      "evidence": ["polar_dragon_dojo.lua", "polar_sea_events.lua"],
+      "confidence": "medium"
+    },
+    {
+      "id": "sea_events.boat-approach-takes-home-shortcut",
+      "title": "Sea Events boat approaches must tween without Home or portal shortcuts",
+      "category": "movement-route-policy",
+      "status": "source-fix-present-live-unverified",
+      "severity": "high",
+      "functionIds": ["sea_events", "dragon_dojo"],
+      "summary": "Boat dealer, helm, passenger seat and deck approaches use the owned Polar Teleport tween with shortcuts disabled. A direct local alignment is allowed only within the final 22 studs, and a failed long approach must stop before seating or repairing.",
+      "evidence": ["polar_sea_events.lua", "polar_teleport.lua"],
       "confidence": "medium"
     },
     {

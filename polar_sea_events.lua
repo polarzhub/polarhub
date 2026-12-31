@@ -890,9 +890,9 @@ local function seaEventsOwns(resource)
     return type(forge.Owns) == "function" and forge:Owns("sea_events", resource) == true
 end
 
-function Util.SafeMoveTo(targetCF)
+function Util.SafeMoveTo(targetCF, moveOpts)
     local _, hrp = Util.GetCharacter()
-    if not hrp or not targetCF then return false end
+    if not hrp or typeof(targetCF) ~= "CFrame" then return false, "invalid_target" end
     local saved = State._ForgeSavedSeaMode
     local seaAutomationRequested = Config.AutoSail == true or Config.AutoHuntEvents == true or Config.AutoCollectGems == true
         or (saved and (saved.AutoSail == true or saved.AutoHuntEvents == true or saved.AutoCollectGems == true))
@@ -900,9 +900,16 @@ function Util.SafeMoveTo(targetCF)
         return false
     end
     local dist = (hrp.Position - targetCF.Position).Magnitude
-    if dist > 22 and Polar.Teleport and type(Polar.Teleport.To) == "function" then
-        local ok, moved = pcall(function() return Polar.Teleport:To(targetCF, { owner = "sea_events" }) end)
-        return ok and moved ~= false
+    if dist > 22 then
+        if not Polar.Teleport or type(Polar.Teleport.To) ~= "function" then
+            return false, "teleport_unavailable"
+        end
+        local opts = type(moveOpts) == "table" and table.clone(moveOpts) or {}
+        opts.owner = opts.owner or "sea_events"
+        local ok, moved, why = pcall(function() return Polar.Teleport:To(targetCF, opts) end)
+        if not ok then return false, tostring(moved) end
+        if moved == false then return false, why or "route_failed" end
+        return true
     else
         pcall(function()
             hrp.CFrame = targetCF
@@ -2043,7 +2050,8 @@ function Boat.AttemptSitOnEntry(model, seatEntry, requireHelm)
     if not seatEntry.isServerSeat then
         local cf = Boat.ComputeSeatTargetCF(seatEntry, char)
         if (hrp.Position - seatPart.Position).Magnitude > 14 then
-            Util.SafeMoveTo(cf)
+            local moved, moveWhy = Util.SafeMoveTo(cf, { noShortcuts = true })
+            if not moved then return false, moveWhy or "approach_failed" end
             if not Util.IsAlive() or not seatPart.Parent then return false, "aborted" end
         end
         cleanAndSnap()
@@ -2096,7 +2104,8 @@ function Boat.AttemptSitOnEntry(model, seatEntry, requireHelm)
 
         local targetCF = Boat.ComputeSeatTargetCF(seatEntry, char)
         if (hrp.Position - seatPart.Position).Magnitude > 16 then
-            Util.SafeMoveTo(targetCF)
+            local moved, moveWhy = Util.SafeMoveTo(targetCF, { noShortcuts = true })
+            if not moved then return false, moveWhy or "approach_failed" end
             if not Util.IsAlive() or not seatPart.Parent then return false, "aborted" end
         end
 
@@ -2270,8 +2279,13 @@ function Boat.StandOnDeck(model)
     Util.CancelMovement()
     Boat.StripBodyMovers(hrp)
     if (hrp.Position - targetCF.Position).Magnitude > 22 then
-        Util.SafeMoveTo(targetCF)
+        local moved, moveWhy = Util.SafeMoveTo(targetCF, { noShortcuts = true })
+        if not moved then return false, moveWhy or "approach_failed" end
         if not Util.IsAlive() or not model.Parent then return false, "aborted" end
+        local _, movedHrp = Util.GetCharacter()
+        if not movedHrp or (movedHrp.Position - targetCF.Position).Magnitude > 28 then
+            return false, "approach_not_confirmed"
+        end
     end
 
     for attempt = 1, 3 do
@@ -3597,7 +3611,8 @@ function Boat.BuyBoat(boatName, opts)
             end
 
             if cand.kind ~= "here" then
-                Util.SafeMoveTo(CFrame.new(cand.pos + Vector3.new(0, 3, 6)))
+                local moved, moveWhy = Util.SafeMoveTo(CFrame.new(cand.pos + Vector3.new(0, 3, 6)), { noShortcuts = true })
+                if not moved then return false, moveWhy or "dealer_approach_failed" end
                 local _, curHrp = Util.GetCharacter()
                 if not curHrp then return false, nil end
                 if opts.fromAutoSail and not Config.AutoSail then return false, "cancelled" end
@@ -3615,7 +3630,8 @@ function Boat.BuyBoat(boatName, opts)
                         _, npcPos = Boat.GetNearestDealerNPC(curHrp.Position, 260)
                     end
                     if npcPos and (curHrp.Position - npcPos).Magnitude > 14 then
-                        Util.SafeMoveTo(CFrame.new(npcPos + Vector3.new(0, 3, 6)))
+                        local moved, moveWhy = Util.SafeMoveTo(CFrame.new(npcPos + Vector3.new(0, 3, 6)), { noShortcuts = true })
+                        if not moved then return false, moveWhy or "dealer_approach_failed" end
                         _, curHrp = Util.GetCharacter()
                     end
                 end
@@ -8633,8 +8649,8 @@ function Support.EnsureOnBoatDeck(boat, hrp, hum, markerWorldPos, waitForModePol
         task.wait(0.25)
     end
 
-    -- Always snap directly onto/across the boat deck for <= 250st (avoids Polar.Teleport BodyVelocity
-    -- which can push player out of boat bounds and trigger RepairHammer Cleanup!)
+    -- Use Polar's tween route for a distant boat approach. Only snap for the
+    -- final local alignment, where a seat/deck needs an exact contact position.
     local function snapTo(targetPos)
         Util.CancelMovement()
         Boat.StripBodyMovers(hrp)
@@ -8652,12 +8668,16 @@ function Support.EnsureOnBoatDeck(boat, hrp, hum, markerWorldPos, waitForModePol
 
     local function moveNear(targetPos, maxSnapDist)
         local d = (hrp.Position - targetPos).Magnitude
-        if d <= (maxSnapDist or 250) then
+        if d <= (maxSnapDist or 22) then
             snapTo(targetPos)
+            return true
         else
-            Util.SafeMoveTo(CFrame.new(targetPos))
-            task.wait(0.25)
+            local moved = Util.SafeMoveTo(CFrame.new(targetPos), { noShortcuts = true })
+            if not moved then return false end
+            local _, liveHrp = Util.GetCharacter()
+            if not liveHrp or (liveHrp.Position - targetPos).Magnitude > 28 then return false end
             Boat.StripBodyMovers(hrp)
+            return true
         end
     end
 
@@ -8692,7 +8712,7 @@ function Support.EnsureOnBoatDeck(boat, hrp, hum, markerWorldPos, waitForModePol
         local moved = false
         if (hrp.Position - markerWorldPos).Magnitude > 3.2 then
             pcall(function() hum.Jump = false end)
-            moveNear(chosen, 250)
+            if not moveNear(chosen, 22) then return false end
             moved = true
         else
             pcall(function()
@@ -8727,12 +8747,12 @@ function Support.EnsureOnBoatDeck(boat, hrp, hum, markerWorldPos, waitForModePol
         return true
     end
 
-    -- Fallback: move onto deck near helm or pivot (snap directly when <= 250st)
+    -- Fallback: tween toward the deck; reserve a direct alignment for the last 22 studs.
     State.RepairStats.status = "Subiendo al barco..."
     local helm = Boat.GetHelm(boat)
     local deckPos = (helm and (helm.Position + Vector3.new(0, 4.0, 0))) or (boat:GetPivot() * CFrame.new(0, 5.5, 0)).Position
     pcall(function() hum.Jump = false end)
-    moveNear(deckPos, 250)
+    if not moveNear(deckPos, 22) then return false end
     -- Give server time to confirm character is inside ship bounds before RequestHammer!
     task.wait(0.35)
     return isInside(hrp.Position)
@@ -12822,7 +12842,7 @@ local function BuildUI()
 
     -- ================= VOYAGE: COMBATE MARINO =================
     local SecFarm = VoyageTab:AddSection("Combate Marino")
-    SecFarm:AddToggle({
+    State.AutoHuntEventsToggle = SecFarm:AddToggle({
         Name = "Auto Hunt Events",
         Default = Config.AutoHuntEvents,
         Callback = function(v)
@@ -12885,7 +12905,7 @@ local function BuildUI()
             Config.AutoDodgeTerrorsharkFull = v == true
         end,
     })
-    SecFarm:AddToggle({
+    State.AutoCollectGemsToggle = SecFarm:AddToggle({
         Name = "Auto Recoger Gemas",
         Default = Config.AutoCollectGems,
         Callback = function(v)

@@ -272,11 +272,16 @@ local function safeMoveTo(cf)
     local ctx = currentAutomationContext()
     if ctx and not ctx:IsCurrent() then return false end
     local moveGeneration = DojoMoveGeneration
+    if ctx and type(ctx.MoveTo) == "function" then
+        -- Use Forge's lease-aware movement entry point in an automation task.
+        -- Polar's shortcuts remain available for ordinary Dojo movement.
+        local ok, moved = pcall(ctx.MoveTo, ctx, cf, {})
+        if moveGeneration ~= DojoMoveGeneration then return false end
+        return ok and moved == true and automationCurrent()
+    end
     local tp = Polar.Teleport or getgenv().PolarTeleport
     if tp and type(tp.To) == "function" then
-        -- Preserve Polar's shortcuts, with task ownership carried into the route.
-        local opts = ctx and { context = ctx, owner = ctx.id } or {}
-        local ok, moved = pcall(tp.To, tp, cf, opts)
+        local ok, moved = pcall(tp.To, tp, cf, {})
         if moveGeneration ~= DojoMoveGeneration then return false end
         return ok and moved == true and automationCurrent()
     end
@@ -805,38 +810,138 @@ end
 -- ==============================================================================
 -- SMART AUTOMATION HELPERS (Sea Events, Elite, Horned Man, Hydra Mobs, Trees)
 -- ==============================================================================
+local SEA_EVENT_HUNT_TARGET_KEYS = {
+    "HuntSeaBeast",
+    "HuntTerrorshark",
+    "HuntSharksPiranhas",
+    "HuntFishCrew",
+    "HuntEnemyShips",
+    "HuntKingGravelhead",
+    "HuntLeviathan",
+}
+
+-- Sea Events owns several independent movement/combat loops. Dojo route profiles
+-- temporarily suspend those side jobs so they cannot steal the route's leases.
+local SEA_EVENT_SIDE_AUTOMATION_KEYS = {
+    "AutoCollectGems",
+    "AutoAzureEmbers",
+    "AutoPrehistoricDefend",
+    "AutoPrehistoricEggs",
+    "AutoDigTreasure",
+    "AutoChefDrops",
+    "AutoRepairBoat",
+    "AutoTurretCannon",
+    "AutoBroadsideVolley",
+    "AutoFish",
+    "AutoSellFish",
+    "AutoEatPlatter",
+    "StopOnIsland",
+}
+
+local function exclusiveSeaEventOptions(allowedTargets)
+    local opts = {}
+    for _, key in ipairs(SEA_EVENT_HUNT_TARGET_KEYS) do
+        opts[key] = allowedTargets and allowedTargets[key] == true or false
+    end
+    for _, key in ipairs(SEA_EVENT_SIDE_AUTOMATION_KEYS) do
+        opts[key] = false
+    end
+    -- Escorts are not a belt objective. The terror route must not widen its
+    -- target set to nearby sharks or Fish Crew while this profile is active.
+    opts.KillEscortsBeforeTerror = false
+    return opts
+end
+
 local function setSeaEventsMode(sail, danger, hunt, opts)
     local se = Polar.SeaEvents or getgenv().PolarSeaEvents
     if not se or not se.Config then return false end
+    local wasSailing = se.Config.AutoSail == true
+    local wasHunting = se.Config.AutoHuntEvents == true
+    local wasCollectingGems = se.Config.AutoCollectGems == true
+    local wasAutoRepairing = se.Config.AutoRepairBoat == true
+    local wasSideEnabled = {}
     State.SavedSeaConfig = State.SavedSeaConfig or {}
     local function remember(key)
         if State.SavedSeaConfig[key] == nil then
             State.SavedSeaConfig[key] = { value = se.Config[key] }
         end
+        return State.SavedSeaConfig[key]
     end
     local function apply(key, value)
-        remember(key)
+        local saved = remember(key)
+        local current = se.Config[key]
+        -- Dojo may call this every Forge tick. If the user changed the setting
+        -- after our last write, record that as their new preference and stop
+        -- enforcing the temporary profile for this key.
+        if saved.managed ~= nil and current ~= saved.managed then
+            saved.value = current
+            saved.managed = current
+            saved.manualOverride = true
+            return
+        end
+        if saved.manualOverride then return end
         se.Config[key] = value
-        State.SavedSeaConfig[key].managed = value
+        saved.managed = value
     end
     remember("AutoSail")
     remember("TargetDanger")
     remember("AutoHuntEvents")
     if type(opts) == "table" then
-        for k in pairs(opts) do remember(k) end
+        for k in pairs(opts) do
+            remember(k)
+            wasSideEnabled[k] = se.Config[k] == true
+        end
     end
     apply("AutoSail", sail)
     if danger then apply("TargetDanger", danger) end
     if hunt ~= nil then apply("AutoHuntEvents", hunt) end
     if type(opts) == "table" then
-        for k, v in pairs(opts) do apply(k, v) end
+        for k, v in pairs(opts) do
+            apply(k, v)
+        end
+    end
+    local nowSailing = se.Config.AutoSail == true
+    local nowHunting = se.Config.AutoHuntEvents == true
+    local nowCollectingGems = se.Config.AutoCollectGems == true
+    local revokeSeaRoute = (wasSailing and not nowSailing)
+        or (wasHunting and not nowHunting)
+        or (wasCollectingGems and not nowCollectingGems)
+    for key, wasEnabled in pairs(wasSideEnabled) do
+        if wasEnabled and se.Config[key] ~= true then revokeSeaRoute = true end
+    end
+    if revokeSeaRoute and se.Util and type(se.Util.CancelMovement) == "function" then
+        pcall(se.Util.CancelMovement)
+    end
+    if wasSailing and not nowSailing and se.Boat and type(se.Boat.StopDrivingNow) == "function" then
+        pcall(se.Boat.StopDrivingNow)
+    end
+    if wasHunting and not nowHunting and type(se.StopHuntEvents) == "function" then
+        pcall(se.StopHuntEvents)
+    end
+    if wasAutoRepairing and se.Config.AutoRepairBoat ~= true
+        and se.State and se.State.ManualRepair ~= true
+        and se.Support and type(se.Support.StopRepair) == "function" then
+        pcall(se.Support.StopRepair, true)
     end
     if se.State and type(se.State._ForgeSavedSeaMode) == "table" then
-        se.State._ForgeSavedSeaMode.AutoSail = se.Config.AutoSail == true
-        se.State._ForgeSavedSeaMode.AutoHuntEvents = se.Config.AutoHuntEvents == true
-        se.State._ForgeSavedSeaMode.AutoCollectGems = se.Config.AutoCollectGems == true
+        se.State._ForgeSavedSeaMode.AutoSail = nowSailing
+        se.State._ForgeSavedSeaMode.AutoHuntEvents = nowHunting
+        se.State._ForgeSavedSeaMode.AutoCollectGems = nowCollectingGems
     end
-    getgenv()._PolarForgeWantSeaEvents = (se.Config.AutoSail == true or se.Config.AutoHuntEvents == true)
+    local controls = se.State and {
+        { se.State.AutoSailToggle, wasSailing, nowSailing },
+        { se.State.AutoHuntEventsToggle, wasHunting, nowHunting },
+        { se.State.AutoCollectGemsToggle, wasCollectingGems, nowCollectingGems },
+    } or {}
+    for _, entry in ipairs(controls) do
+        local control, before, after = entry[1], entry[2], entry[3]
+        if before ~= after and control and type(control.Set) == "function" then
+            pcall(control.Set, control, after, true)
+        end
+    end
+    getgenv()._PolarForgeWantSeaEvents = (
+        nowSailing or nowHunting or nowCollectingGems
+    )
     return true
 end
 
@@ -864,7 +969,22 @@ local function restoreSeaEventsMode()
         se.State._ForgeSavedSeaMode.AutoCollectGems = se.Config.AutoCollectGems == true
     end
     if se and se.Config then
-        getgenv()._PolarForgeWantSeaEvents = (se.Config.AutoSail == true or se.Config.AutoHuntEvents == true)
+        getgenv()._PolarForgeWantSeaEvents = (
+            se.Config.AutoSail == true
+            or se.Config.AutoHuntEvents == true
+            or se.Config.AutoCollectGems == true
+        )
+        local controls = se.State and {
+            { se.State.AutoSailToggle, se.Config.AutoSail == true },
+            { se.State.AutoHuntEventsToggle, se.Config.AutoHuntEvents == true },
+            { se.State.AutoCollectGemsToggle, se.Config.AutoCollectGems == true },
+        } or {}
+        for _, entry in ipairs(controls) do
+            local control, value = entry[1], entry[2]
+            if control and type(control.Set) == "function" then
+                pcall(control.Set, control, value, true)
+            end
+        end
     end
     if stopOwnedSail and se and se.Boat and type(se.Boat.StopDrivingNow) == "function" then
         pcall(se.Boat.StopDrivingNow)
@@ -1518,7 +1638,7 @@ local function stepDojoBeltLoop(snap)
         return stepWhiteBeltNearLevel()
     elseif belt == "Yellow" then
         State.LastAction = "Yellow Belt: 5 Sharks/Piranhas"
-        return setSeaEventsMode(true, 3, true, { HuntSharksPiranhas = true, HuntSeaBeast = false, HuntTerrorshark = false })
+        return setSeaEventsMode(true, 3, true, exclusiveSeaEventOptions({ HuntSharksPiranhas = true }))
     elseif belt == "Green" then
         State.LastAction = "Green Belt: Stay Danger 4-6 (5-10m)"
         return setSeaEventsMode(true, 5, false)
@@ -1529,9 +1649,20 @@ local function stepDojoBeltLoop(snap)
         return true
     elseif belt == "Red" then
         State.LastAction = "Red Belt: Terrorshark / Rumbling"
-        return setSeaEventsMode(true, 6, true, { HuntTerrorshark = true, HuntSeaBeast = true })
+        return setSeaEventsMode(true, 6, true, exclusiveSeaEventOptions({
+            HuntTerrorshark = true,
+            HuntSeaBeast = true,
+        }))
     elseif belt == "Black" then
         State.LastAction = "Black Belt: Prehistoric + 3 Bones"
+        -- Black's objective belongs to Prehistoric. Hold the Sea Events routes
+        -- off for this belt and restore their exact prior values on release.
+        local sea = Polar.SeaEvents or getgenv().PolarSeaEvents
+        if sea and sea.Config then
+            local opts = exclusiveSeaEventOptions({})
+            opts.AutoReboard = false
+            setSeaEventsMode(false, nil, false, opts)
+        end
         local pre = Polar.Prehistoric or getgenv().PolarPrehistoric
         if pre and pre.Config and not pre.Config.FullyPrehistoric then
             enablePrehistoricForDojo()
@@ -1740,7 +1871,7 @@ local function stepDracoLoop(snap)
         elseif stage == "V3InProgress" then
             State.Blocker = nil
             State.LastAction = "Draco V3: Hunting Terrorshark"
-            return setSeaEventsMode(true, 6, true, { HuntTerrorshark = true })
+            return setSeaEventsMode(true, 6, true, exclusiveSeaEventOptions({ HuntTerrorshark = true }))
         elseif stage == "V3TurnInReady" then
             restoreSeaEventsMode()
             State.Blocker = nil

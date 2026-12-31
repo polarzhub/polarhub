@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 9,
-    Patch = 0,
-    Current = "1.9.0",
-    Tag = "v1.9.0",
+    Patch = 1,
+    Current = "1.9.1",
+    Tag = "v1.9.1",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 190,
+    BuildNumber = 191,
     ReleaseDate = "2026-12-31",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.9.1",
+            date = "2026-12-31",
+            highlights = {
+                "Dojo aplica perfiles temporales por cinturon y mantiene separados los objetivos de Rojo, Amarillo y Negro",
+                "Sea Events usa tween sin Home/portales al acercarse a timon, deck o dealer; solo alinea directamente en el tramo final",
+                "Las rutas canceladas dejan de conducir, cazar o reparar y restauran la configuracion previa de Sea Events",
+            },
+        },
         {
             version = "1.9.0",
             date = "2026-12-31",

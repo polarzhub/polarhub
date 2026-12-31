@@ -4,7 +4,7 @@
 
 Esta introducción está escrita para una IA que recibe estos archivos sin historial de conversación. Explica qué versión y arquitectura está documentando el repo, qué materiales leer, cómo usar el Workbench y qué afirmaciones requieren verificar el código o investigar el juego.
 
-Este paquete describe Polar Hub desde la arquitectura introducida en 1.6.0 hasta el estado de fuente registrado como 1.9.0 en polar_version.lua. El repo de trabajo puede incluir cambios locales todavía no publicados; no infieras que el remoto ya contiene todo lo que ves aquí.
+Este paquete describe Polar Hub desde la arquitectura introducida en 1.6.0 hasta el estado de fuente registrado como 1.9.1 en polar_version.lua. El repo de trabajo puede incluir cambios locales todavía no publicados; no infieras que el remoto ya contiene todo lo que ves aquí.
 
 ## Resumen rápido
 
@@ -20,7 +20,7 @@ El modelo correcto es: una función conserva su lógica específica; Contracts d
 
 ## Evolución desde 1.6.0
 
-La versión actual declarada en polar_version.lua es 1.9.0, Build 190. Para entender el repo evita leerlo como si todo empezara en la versión actual:
+La versión actual declarada en polar_version.lua es 1.9.1, Build 191. Para entender el repo evita leerlo como si todo empezara en la versión actual:
 
 - **1.6.0:** Polar Live Graph puso movimiento y automatización bajo recursos y contextos revocables; SyncUI añadió visibilidad condicional; Combat y Teleport recibieron rutas con owner y cancelación.
 - **1.7.0:** Polar Function Contracts formalizó tipos, capacidades/providers, dependencias, condiciones, recursos y lifecycle. Forge incorporó límites de espera y validaciones. Las funciones nuevas debían declarar sus capacidades.
@@ -28,6 +28,7 @@ La versión actual declarada en polar_version.lua es 1.9.0, Build 190. Para ente
 - **1.8.1:** Polar Combat centralizó ClusterMobs y restauración de NPCs por owner; Mastery conserva una fachada compatible.
 - **1.8.2:** Prehistoric pasó a confirmar reparación y recolección mediante señales de evento o inventario. Auto Start Event y Auto Hop quedaron como opciones hijas de Fully Prehistoric; Auto Hop sigue siendo opt-in.
 - **1.9.0:** Auto Pirate Raid y clustering para Castle; el Dojo reconcilia progreso vivo de todos los cinturones; el Workbench compara contratos con snapshots de Forge y ofrece un mapa de impacto más preciso.
+- **1.9.1:** Dojo aplica perfiles temporales de objetivos por cinturón; los acercamientos de Sea Events al barco usan tween sin atajos de Home/portal y cancelan acciones cuando falla la ruta.
 
 Estos son resúmenes del registro de versiones del repo. Para afirmar comportamiento actual, confirma los archivos fuente y ejecuta el Workbench; para una mecánica del juego, consulta evidencia de Real.
 
