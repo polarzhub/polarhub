@@ -16,19 +16,30 @@ getgenv().Polar = Polar
 
 local Version = {
     Major = 1,
-    Minor = 8,
-    Patch = 2,
-    Current = "1.8.2",
-    Tag = "v1.8.2",
+    Minor = 9,
+    Patch = 0,
+    Current = "1.9.0",
+    Tag = "v1.9.0",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 182,
+    BuildNumber = 190,
     ReleaseDate = "2026-12-31",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.9.0",
+            date = "2026-12-31",
+            highlights = {
+                "Auto Pirate Raid para Castle on the Sea con agrupacion de NPC y prioridad al enemigo final",
+                "Dojo sincroniza el progreso vivo de todos los cinturones y reclama Red tras Terrorshark/Rumbling",
+                "Marine/Pirate valida SetTeam2 y confirma el equipo que aplico el servidor",
+                "Forge/Contracts publican metadatos opcionales y snapshot de registro de solo lectura para Workbench",
+                "Polar Function Workbench incorpora mapa de impacto Luau, MCP y guia de integracion actualizada",
+            },
+        },
         {
             version = "1.8.2",
             date = "2026-12-31",

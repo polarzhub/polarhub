@@ -1,0 +1,6 @@
+.polar-workbench/
+__pycache__/
+*.py[cod]
+polar-workbench-vscode/node_modules/
+polar-workbench-vscode/dist/
+polar-workbench-vscode/*.vsix

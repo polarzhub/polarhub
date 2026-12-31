@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 1,
+  "catalogPurpose": "Known Polar failure patterns and regression evidence. A source-level fix is not treated as live-game confirmation.",
+  "baseline": "Polar Hub v1.9.0 source and current architecture guides",
+  "failures": [
+    {
+      "id": "dojo.stale-belt-progress-prevents-claim",
+      "title": "A completed Dojo belt must use live progress before leaving its Sea Event route",
+      "category": "stale-quest-progress",
+      "status": "source-fix-present-live-unverified",
+      "severity": "high",
+      "functionIds": ["dragon_dojo"],
+      "summary": "The cached RequestQuest result can retain its initial progress. Reconcile it with GetCraftPlayerData for every belt, claim when the server progress reaches the goal, and discard the cached quest after the belt is recorded as unlocked.",
+      "evidence": ["polar_dragon_dojo.lua"],
+      "confidence": "medium"
+    },
+    {
+      "id": "prehistoric.rock-success-before-confirmation",
+      "title": "Prehistoric rock attempt counted before the event confirms it",
+      "category": "success-signal",
+      "status": "source-fix-present-live-unverified",
+      "severity": "high",
+      "functionIds": ["prehistoric_island"],
+      "summary": "An interaction attempt must not count as a repaired rock until an authoritative event signal, health change, or target removal confirms it.",
+      "regressionScenario": "provider-failure",
+      "evidence": ["docs/REAL_PREHISTORIC_AUDIT.md#corrección-local-posterior-v182"],
+      "confidence": "medium"
+    },
+    {
+      "id": "prehistoric.pickup-marked-before-inventory-change",
+      "title": "A failed bone or egg pickup must remain eligible for retry",
+      "category": "inventory-confirmation",
+      "status": "source-fix-present-live-unverified",
+      "severity": "high",
+      "functionIds": ["prehistoric_island"],
+      "summary": "Do not mark a pickup as collected until inventory increases or an equivalent authoritative event confirms the collection; respect inventory caps.",
+      "regressionScenario": "inventory-cap",
+      "evidence": ["docs/REAL_PREHISTORIC_AUDIT.md#corrección-local-posterior-v182"],
+      "confidence": "medium"
+    },
+    {
+      "id": "prehistoric.child-options-outlive-parent-mode",
+      "title": "Prehistoric child options and toggles must follow Fully Prehistoric ownership",
+      "category": "sync-ui-lifecycle",
+      "status": "source-fix-present-live-unverified",
+      "severity": "medium",
+      "functionIds": ["prehistoric_island"],
+      "summary": "Auto Start Event and Auto Hop are children of Fully Prehistoric, default hop remains opt-in, and Stop All clears the owned settings.",
+      "regressionScenario": "stale-context",
+      "evidence": ["docs/REAL_PREHISTORIC_AUDIT.md#corrección-local-posterior-v182"],
+      "confidence": "medium"
+    },
+    {
+      "id": "dojo.cooldown-does-not-stop-owned-route",
+      "title": "A terminal Dojo cooldown must disable its control and revoke owned work",
+      "category": "cooldown-cancellation",
+      "status": "contract-present-live-unverified",
+      "severity": "high",
+      "functionIds": ["dragon_dojo.draco_unlock", "dragon_dojo"],
+      "summary": "A cooldown block should stop the step, disable the relevant option, invalidate its context, and cancel travel owned by the blocked task before another route begins.",
+      "regressionScenario": "cooldown-block",
+      "evidence": ["polar_dragon_dojo.lua", "docs/POLAR_FUNCTION_CONTRACTS.md#2-tipos-y-reglas-compartidas"],
+      "confidence": "medium"
+    },
+    {
+      "id": "forge.revoked-context-external-operation",
+      "title": "A revoked Forge context cannot stop a non-cooperative external operation by itself",
+      "category": "cancellation-boundary",
+      "status": "residual-design-risk",
+      "severity": "high",
+      "functionIds": ["dragon_dojo", "prehistoric_island", "sea_events"],
+      "summary": "Context generations protect Polar-owned cooperative calls. A remote, callback, or external action already in progress still needs an owner-aware cancellation or a post-call validity check.",
+      "regressionScenario": "stale-context",
+      "evidence": ["docs/ARQUITECTURA_POLAR_LIVE_GRAPH.md#reglas-de-transición", "docs/POLAR_FUNCTION_CONTRACTS.md#1-contrato-de-una-función"],
+      "confidence": "high"
+    },
+    {
+      "id": "forge.legacy-work-bypasses-owner-context",
+      "title": "A legacy module can act outside Forge when integration is voluntary",
+      "category": "ownership-bypass",
+      "status": "coverage-gap",
+      "severity": "high",
+      "functionIds": ["dragon_dojo", "prehistoric_island", "sea_events"],
+      "summary": "Contracts and ctx:Use enforce declared ownership at integrated call sites. Legacy loops or listeners that call movement, combat, or remotes directly remain outside that enforcement.",
+      "regressionScenario": "exclusive-resource",
+      "evidence": ["docs/ARQUITECTURA_POLAR_LIVE_GRAPH.md#reglas-de-transición", "docs/POLAR_FUNCTION_CONTRACTS.md#3-crear-un-módulo-proveedor"],
+      "confidence": "high"
+    },
+    {
+      "id": "forge.resource-wait-cycle-or-stale-owner",
+      "title": "Resource leases need bounded waits and owner cleanup",
+      "category": "scheduler-liveness",
+      "status": "partially-covered",
+      "severity": "medium",
+      "functionIds": ["dragon_dojo", "prehistoric_island", "sea_events"],
+      "summary": "Forge has task and resource wait limits; circular task dependencies and uncooperative owners still need explicit diagnosis and cleanup.",
+      "regressionScenario": "exclusive-resource",
+      "evidence": ["docs/POLAR_FUNCTION_CONTRACTS.md#campos-del-contrato", "docs/ARQUITECTURA_POLAR_LIVE_GRAPH.md#reglas-de-transición"],
+      "confidence": "medium"
+    }
+  ]
+}

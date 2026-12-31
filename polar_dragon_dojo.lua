@@ -1212,6 +1212,20 @@ local function stepWhiteBeltNearLevel()
     return stepHydraMobFarm(pick.names, pick.cf, "White Belt")
 end
 
+local function readBeltProgress(snap, belt)
+    if type(snap) ~= "table" or type(snap.progress) ~= "table" or type(belt) ~= "string" then
+        return nil, nil
+    end
+    local raw = snap.progress[belt]
+    if raw == nil then raw = snap.progress[belt .. " Belt"] end
+    if type(raw) == "table" then
+        local progress = tonumber(raw.Progress or raw.Current or raw.Value or raw.Count)
+        local goal = tonumber(raw.Goal or raw.Required)
+        return progress, goal
+    end
+    return tonumber(raw), nil
+end
+
 local function haltWithBlocker(msg, stopOptions)
     State.Blocker = msg
     State.LastAction = "BLOCKED: " .. msg
@@ -1442,14 +1456,22 @@ local function stepDojoBeltLoop(snap)
     end
 
     local q = State.ActiveBeltQuest
+    -- GetCraftPlayerData is the live server-backed progress source. A cached
+    -- RequestQuest response can keep its initial Progress forever, which used
+    -- to strand completed Red belts after a Terrorshark/Rumbling objective.
+    -- Also discard the cached quest once Forge's snapshot says that belt was
+    -- already claimed, so Draco can immediately move on to the next belt.
+    if q and type(q.BeltName) == "string" and snap.belts[q.BeltName] then
+        State.ActiveBeltQuest = nil
+        q = nil
+    end
     local belt = (q and q.BeltName) or snap.nextBelt
+    local serverProgress, serverGoal = readBeltProgress(snap, belt)
+    if q and serverProgress ~= nil then q.Progress = serverProgress end
+    if q and tonumber(q.Goal) == nil and serverGoal ~= nil then q.Goal = serverGoal end
     if State.DelegatedAutomation == "Elite" and belt == "Purple" then
-        local rawProgress = snap.progress and (snap.progress[belt] or snap.progress[belt .. " Belt"])
-        if type(rawProgress) == "table" then
-            rawProgress = rawProgress.Progress or rawProgress.Current or rawProgress.Value
-        end
-        local progress = tonumber(rawProgress) or tonumber(q and q.Progress)
-        local goal = tonumber(q and q.Goal) or 3
+        local progress = serverProgress or tonumber(q and q.Progress)
+        local goal = tonumber(q and q.Goal) or serverGoal or 3
         if q and progress then q.Progress = progress end
         if not progress or progress < goal then
             State.LastAction = "Purple Belt: Elite Hunter " .. tostring(progress or (q and q.Progress) or 0) .. "/" .. tostring(goal)

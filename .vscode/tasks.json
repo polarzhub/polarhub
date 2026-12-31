@@ -1,0 +1,40 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Polar Workbench: Setup Luau parser",
+      "type": "process",
+      "command": "py",
+      "args": ["${workspaceFolder}/tools/polar_workbench.py", "setup", "--root", "${workspaceFolder}"],
+      "problemMatcher": []
+    },
+    {
+      "label": "Polar Workbench: Refresh function index",
+      "type": "process",
+      "command": "py",
+      "args": ["${workspaceFolder}/tools/polar_workbench.py", "scan", "--root", "${workspaceFolder}"],
+      "problemMatcher": []
+    },
+    {
+      "label": "Polar Workbench: Watch and index functions",
+      "type": "process",
+      "command": "py",
+      "args": ["${workspaceFolder}/tools/polar_workbench.py", "watch", "--root", "${workspaceFolder}"],
+      "isBackground": true,
+      "dependsOn": "Polar Workbench: Setup Luau parser",
+      "runOptions": { "runOn": "folderOpen" },
+      "problemMatcher": [
+        {
+          "owner": "polar-workbench",
+          "pattern": [{ "regexp": "^$" }],
+          "background": {
+            "activeOnStart": true,
+            "beginsPattern": "Polar Workbench watching",
+            "endsPattern": "Polar Workbench watching saved Lua/Luau files"
+          }
+        }
+      ],
+      "presentation": { "reveal": "never", "panel": "dedicated", "focus": false }
+    }
+  ]
+}

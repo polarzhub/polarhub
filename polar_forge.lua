@@ -1977,6 +1977,156 @@ end
 -- ==============================================================================
 -- 6. STATUS FORMATTERS FOR INFO TAB
 -- ==============================================================================
+local function snapshotArray(value)
+    local out = {}
+    if type(value) == "table" then
+        for _, item in ipairs(value) do
+            if type(item) == "string" then table.insert(out, item) end
+        end
+    end
+    return out
+end
+
+local function snapshotResourceFlags(value)
+    local out = {}
+    if type(value) ~= "table" then return out end
+    for key, wanted in pairs(value) do
+        if type(key) == "string" and (wanted == true or type(wanted) == "string" or type(wanted) == "number") then
+            out[key] = wanted
+        end
+    end
+    return out
+end
+
+local function snapshotProviders(value)
+    local out = {}
+    if type(value) ~= "table" then return out end
+    for key, rawMethods in pairs(value) do
+        local providerId = type(key) == "number" and rawMethods or key
+        if type(providerId) == "string" then
+            local methods = {}
+            if type(key) ~= "number" then
+                if type(rawMethods) == "string" then
+                    table.insert(methods, rawMethods)
+                elseif type(rawMethods) == "table" then
+                    for methodKey, methodValue in pairs(rawMethods) do
+                        local methodName
+                        if type(methodKey) == "number" then
+                            methodName = methodValue
+                        elseif type(methodKey) == "string" and methodValue ~= false
+                            and (methodValue == true or type(methodValue) == "string" or type(methodValue) == "table") then
+                            methodName = methodKey
+                        end
+                        if type(methodName) == "string" then table.insert(methods, methodName) end
+                    end
+                end
+            end
+            table.sort(methods)
+            table.insert(out, { id = providerId, methods = methods })
+        end
+    end
+    table.sort(out, function(a, b) return a.id < b.id end)
+    return out
+end
+
+local function snapshotAnalysis(value)
+    if type(value) ~= "table" then return nil end
+    local out = { version = tonumber(value.version) or 1 }
+    if type(value.providerImplementations) == "table" then
+        out.providerImplementations = {}
+        for key, target in pairs(value.providerImplementations) do
+            if type(key) == "string" and type(target) == "table" and type(target.symbol) == "string" then
+                out.providerImplementations[key] = { symbol = target.symbol, source = target.source }
+            end
+        end
+    end
+    if type(value.dynamicResources) == "table" then
+        out.dynamicResources = {
+            resolver = value.dynamicResources.resolver,
+            possible = snapshotArray(value.dynamicResources.possible),
+        }
+    end
+    return out
+end
+
+-- Returns plain copied data only. It never evaluates task callbacks, dynamic
+-- resource resolvers, or Provider methods, and it exposes no mutable task refs.
+function Forge:DescribeRegistry()
+    local snapshot = {
+        schemaVersion = 1,
+        source = "Polar.Forge:DescribeRegistry",
+        generatedAt = os.time(),
+        sessionId = mySession,
+        placeId = tonumber(game.PlaceId) or 0,
+        placeVersion = tonumber(game.PlaceVersion) or 0,
+        currentSea = getSea(),
+        contractRevision = Contracts and tonumber(Contracts.ContractRevision) or 0,
+        providerRevision = Contracts and tonumber(Contracts.ProviderRevision) or 0,
+        taskCount = 0,
+        leases = {},
+        tasks = {},
+    }
+    for resource, owner in pairs(self.Leases or {}) do
+        if type(resource) == "string" and type(owner) == "string" then snapshot.leases[resource] = owner end
+    end
+
+    for id, taskObj in pairs(self.Tasks or {}) do
+        if type(id) == "string" and type(taskObj) == "table" then
+            local contract = type(taskObj.contract) == "table" and taskObj.contract or {}
+            local forgeSpec = type(contract.forge) == "table" and contract.forge or {}
+            local resourceSpec = forgeSpec.resources or forgeSpec.needs
+            if resourceSpec == nil then resourceSpec = taskObj.needs end
+            local dynamicResources = type(resourceSpec) == "function" or type(taskObj.needs) == "function"
+            local declaredResources = type(resourceSpec) == "table" and snapshotResourceFlags(resourceSpec) or {}
+            local effectiveResources = snapshotResourceFlags(taskObj._effectiveNeeds)
+            local lifecycleHooks = {}
+            local lifecycle = type(contract.lifecycle) == "table" and contract.lifecycle or {}
+            for _, hook in ipairs({ "stop", "onYield", "onSuspend", "onResume" }) do
+                if type(lifecycle[hook]) == "function" or type(taskObj[hook]) == "function" then
+                    table.insert(lifecycleHooks, hook)
+                end
+            end
+            local ui = type(contract.ui) == "table" and contract.ui or {}
+            local taskSnapshot = {
+                id = id,
+                name = tostring(taskObj.name or contract.name or id),
+                kind = tostring(contract.kind or taskObj.category or "unknown"),
+                module = type(contract.module) == "string" and contract.module or nil,
+                contractVersion = tostring(contract.version or "unknown"),
+                state = tostring(taskObj.state or "UNKNOWN"),
+                priority = tonumber(taskObj.priority) or 0,
+                defaultPriority = tonumber(taskObj.defaultPriority) or 0,
+                generation = tonumber(taskObj._generation) or 0,
+                runCount = tonumber(taskObj.runCount) or 0,
+                errorCount = tonumber(taskObj.errorCount) or 0,
+                blockedBy = type(taskObj._blockedBy) == "string" and taskObj._blockedBy or nil,
+                resourceWaitSeconds = type(taskObj._resourceWaitStartedAt) == "number"
+                    and math.max(0, os.clock() - taskObj._resourceWaitStartedAt) or 0,
+                dependsOn = snapshotArray(contract.dependsOn),
+                providers = snapshotProviders(contract.providers),
+                resources = {
+                    dynamic = dynamicResources,
+                    declared = declaredResources,
+                    lastEffective = effectiveResources,
+                },
+                lifecycleHooks = lifecycleHooks,
+                ui = {
+                    mode = type(ui.mode) == "string" and ui.mode or nil,
+                    controlId = type(ui.controlId) == "string" and ui.controlId or nil,
+                },
+                analysis = snapshotAnalysis(contract.analysis),
+            }
+            if dynamicResources and type(contract.analysis) == "table"
+                and type(contract.analysis.dynamicResources) == "table" then
+                taskSnapshot.resources.resolver = contract.analysis.dynamicResources.resolver
+            end
+            snapshot.tasks[id] = taskSnapshot
+            snapshot.taskCount += 1
+        end
+    end
+    return snapshot
+end
+
 function Forge:FormatTasksSummary()
     local lines = {
         string.format("Sea %d | Body: %s | Boat: %s", getSea(), tostring(self.Leases.body or "Free"), tostring(self.Leases.boat or "Free")),

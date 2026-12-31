@@ -1,0 +1,72 @@
+{
+  "name": "polar-function-workbench",
+  "displayName": "Polar Function Workbench",
+  "description": "Architecture-aware function catalog and diagnostics for Polar Hub",
+  "version": "0.1.0",
+  "publisher": "polarzhub",
+  "license": "UNLICENSED",
+  "engines": { "vscode": "^1.136.0" },
+  "categories": ["Other", "Visualization"],
+  "activationEvents": ["workspaceContains:polar_contracts.lua"],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      { "command": "polarWorkbench.refresh", "title": "Polar Workbench: Refresh index" },
+      { "command": "polarWorkbench.openCatalog", "title": "Polar Workbench: Open function catalog" },
+      { "command": "polarWorkbench.inspectFunction", "title": "Polar Workbench: Inspect function impact" },
+      { "command": "polarWorkbench.simulate", "title": "Polar Workbench: Run mock contract scenario" },
+      { "command": "polarWorkbench.checkEvidence", "title": "Polar Workbench: Check Real evidence freshness" },
+      { "command": "polarWorkbench.importRealSnapshot", "title": "Polar Workbench: Import Real game snapshot" },
+      { "command": "polarWorkbench.check", "title": "Polar Workbench: Check Polar links" },
+      { "command": "polarWorkbench.openSource", "title": "Polar Workbench: Open source declaration" }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        { "id": "polarWorkbench", "title": "Polar", "icon": "media/polar.svg" }
+      ]
+    },
+    "views": {
+      "polarWorkbench": [
+        { "id": "polarWorkbench.functions", "name": "Functions", "contextualTitle": "Polar Functions" },
+        { "id": "polarWorkbench.providers", "name": "Providers" },
+        { "id": "polarWorkbench.findings", "name": "Changes & Findings" }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        { "command": "polarWorkbench.refresh", "when": "view == polarWorkbench.functions || view == polarWorkbench.providers || view == polarWorkbench.findings", "group": "navigation" },
+        { "command": "polarWorkbench.openCatalog", "when": "view == polarWorkbench.functions", "group": "navigation" }
+      ],
+      "view/item/context": [
+        { "command": "polarWorkbench.inspectFunction", "when": "view == polarWorkbench.functions && viewItem == polarFunction", "group": "inline" },
+        { "command": "polarWorkbench.simulate", "when": "view == polarWorkbench.functions && viewItem == polarFunction", "group": "inline@2" }
+      ]
+    },
+    "configuration": {
+      "title": "Polar Function Workbench",
+      "properties": {
+        "polarWorkbench.pythonCommand": {
+          "type": "string",
+          "default": "py",
+          "description": "Python launcher used to run the local Polar Workbench analyzer."
+        },
+        "polarWorkbench.refreshOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Refresh the function index whenever a Lua or Luau file is saved."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -watch -p .",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/vscode": "^1.136.0",
+    "@vscode/vsce": "^3.6.0",
+    "typescript": "^5.9.0"
+  }
+}

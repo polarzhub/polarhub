@@ -7,6 +7,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 local VirtualUser = game:GetService("VirtualUser")
 local RunService = game:GetService("RunService")
+local TextChatService = game:GetService("TextChatService")
+local StarterGui = game:GetService("StarterGui")
 
 local CommF = ReplicatedStorage:WaitForChild("Remotes", 5) and ReplicatedStorage.Remotes:WaitForChild("CommF_", 5)
 
@@ -82,6 +84,7 @@ local Window = Polar.Window or getgenv().PolarWindow
 local TabFarm = Polar.TabFarm or getgenv().PolarTabFarm
 local TabStatus = Polar.TabStatus or getgenv().PolarTabStatus
 local TabQuest = Polar.TabQuest or getgenv().PolarTabQuest
+local AutoPirateRaidToggle = nil
 
 -- Variables Globales de Estado Sea 3
 getgenv().PolarEliteKillsCount = getgenv().PolarEliteKillsCount or 0
@@ -2119,6 +2122,19 @@ if TabQuest then
         end
     })
 
+    AutoPirateRaidToggle = TabQuest:AddToggle({
+        Name = "Auto Pirate Raid",
+        Default = getgenv()._PolarForgeWantPirateRaid == true,
+        Callback = function(Value)
+            local enabled = Value == true
+            getgenv()._PolarForgeWantPirateRaid = enabled
+            getgenv().PolarAutoPirateRaidEnabled = enabled
+            if not enabled and Polar.Forge and type(Polar.Forge.CancelTask) == "function" then
+                Polar.Forge:CancelTask("castle_pirate_raid", "user_disabled")
+            end
+        end
+    })
+
     TabQuest:AddToggle({
         Name = "Auto rip_indra",
         Default = false,
@@ -2570,6 +2586,306 @@ if Polar.Forge and type(Polar.Forge.Register) == "function" then
             if PolarMastery then PolarMastery.AutoBones = false end
         end,
     })
+
+    -- Castle Pirate Raid detector. The live client exposes no stable raid flag
+    -- in the inspected scripts, so this task uses a bounded Castle spawn-group
+    -- signature and keeps the event alive through short gaps between waves.
+    if type(Polar.Forge.RegisterFunction) == "function" then
+        local CASTLE_RAID_CENTER = Vector3.new(-5116.3, 315.7, -3133.6)
+        local CASTLE_RAID_RADIUS = 520
+        local CASTLE_RAID_MAX_Y_OFFSET = 300
+        local CASTLE_RAID_QUIET_SECONDS = 35
+        local raidState = {
+            active = false,
+            lastEnemyAt = 0,
+            priorityTarget = nil,
+        }
+
+        local function emitRaidChat(message)
+            local line = "[Polar Hub] " .. tostring(message)
+            local channels = TextChatService and TextChatService:FindFirstChild("TextChannels")
+            local general = channels and (channels:FindFirstChild("RBXGeneral") or channels:FindFirstChild("RBXSystem"))
+            if general and type(general.DisplaySystemMessage) == "function" then
+                local ok = pcall(general.DisplaySystemMessage, general, line)
+                if ok then return end
+            end
+            pcall(function()
+                StarterGui:SetCore("ChatMakeSystemMessage", {
+                    Text = line,
+                    Color = Color3.fromRGB(255, 90, 105),
+                    Font = Enum.Font.SourceSansBold,
+                    TextSize = 18,
+                })
+            end)
+        end
+
+        local function notifyPirateRaid(message, duration)
+            notifySea3(message, duration or 4)
+            emitRaidChat(message)
+        end
+
+        local function isUnrelatedCastleBoss(name)
+            local lower = string.lower(tostring(name or ""))
+            for _, excluded in ipairs({ "rip_indra", "soul reaper", "tyrant of the skies", "cake prince", "dough king" }) do
+                if string.find(lower, excluded, 1, true) then return true end
+            end
+            return false
+        end
+
+        local function readCastleRaidCandidates()
+            local result = {}
+            local enemies = workspace:FindFirstChild("Enemies")
+            if not enemies then return result end
+            for _, mob in ipairs(enemies:GetChildren()) do
+                if mob:IsA("Model") and not isUnrelatedCastleBoss(mob.Name) then
+                    local humanoid = mob:FindFirstChildOfClass("Humanoid")
+                    local root = mob:FindFirstChild("HumanoidRootPart")
+                    if humanoid and humanoid.Health > 0 and root and root:IsA("BasePart") then
+                        local offset = root.Position - CASTLE_RAID_CENTER
+                        if offset.Magnitude <= CASTLE_RAID_RADIUS and math.abs(offset.Y) <= CASTLE_RAID_MAX_Y_OFFSET then
+                            local lowerName = string.lower(mob.Name)
+                            local likelyFinal = string.find(lowerName, "tank", 1, true) ~= nil
+                                or string.find(lowerName, "thank", 1, true) ~= nil
+                            result[#result + 1] = {
+                                model = mob,
+                                root = root,
+                                humanoid = humanoid,
+                                name = mob.Name,
+                                maxHealth = math.max(0, tonumber(humanoid.MaxHealth) or 0),
+                                likelyFinal = likelyFinal,
+                            }
+                        end
+                    end
+                end
+            end
+            return result
+        end
+
+        local function hasRaidStartSignature(candidates)
+            if #candidates >= 2 then return true end
+            if #candidates ~= 1 then return false end
+            local only = candidates[1]
+            -- The final enemy may be the only streamed NPC when joining late.
+            return only.likelyFinal or only.maxHealth >= 80000
+        end
+
+        local function observeCastleRaid()
+            local candidates = readCastleRaidCandidates()
+            local now = os.clock()
+            local startSignal = hasRaidStartSignature(candidates)
+            if startSignal then
+                raidState.lastEnemyAt = now
+                if not raidState.active then
+                    raidState.active = true
+                    raidState.priorityTarget = nil
+                    notifyPirateRaid("Pirate Raid detectada en Castle on the Sea; iniciando limpieza de enemigos.", 5)
+                end
+            elseif raidState.active and #candidates > 0 then
+                -- A last non-boss enemy after a large wave still belongs to the
+                -- currently observed encounter.
+                raidState.lastEnemyAt = now
+            elseif raidState.active and (now - raidState.lastEnemyAt) >= CASTLE_RAID_QUIET_SECONDS then
+                raidState.active = false
+                raidState.priorityTarget = nil
+                notifyPirateRaid("No se detectan enemigos de la raid en Castle desde hace 35 s; quedo esperando otra oleada.", 5)
+            end
+            return candidates, raidState.active
+        end
+
+        local function chooseCastleRaidTarget(candidates)
+            if #candidates == 0 then return nil, false end
+            local namedFinal = nil
+            for _, candidate in ipairs(candidates) do
+                if candidate.likelyFinal and (not namedFinal or candidate.maxHealth > namedFinal.maxHealth) then
+                    namedFinal = candidate
+                end
+            end
+            if namedFinal then return namedFinal, true end
+
+            local byHealth = table.clone(candidates)
+            table.sort(byHealth, function(a, b) return a.maxHealth > b.maxHealth end)
+            local strongest = byHealth[1]
+            local medianHealth = byHealth[math.ceil(#byHealth / 2)].maxHealth
+            local isHealthOutlier = strongest.maxHealth >= 50000
+                and ((#byHealth == 1 and strongest.maxHealth >= 80000)
+                    or (#byHealth > 1 and strongest.maxHealth >= medianHealth * 1.6))
+            if isHealthOutlier then return strongest, true end
+
+            local character = LocalPlayer.Character
+            local playerRoot = character and character:FindFirstChild("HumanoidRootPart")
+            table.sort(candidates, function(a, b)
+                if not playerRoot then return a.name < b.name end
+                return (a.root.Position - playerRoot.Position).Magnitude < (b.root.Position - playerRoot.Position).Magnitude
+            end)
+            return candidates[1], false
+        end
+
+        local function releaseCastleRaidCluster()
+            if Polar.Combat and type(Polar.Combat.ReleaseMobCluster) == "function" then
+                pcall(Polar.Combat.ReleaseMobCluster, Polar.Combat, "castle_pirate_raid")
+            end
+        end
+
+        local function castleRaidNeeds()
+            if getgenv()._PolarForgeWantPirateRaid ~= true then return {} end
+            local candidates, active = observeCastleRaid()
+            local needs = { body = true, travel = true }
+            if active and #candidates > 0 then
+                needs.combat = true
+                needs.haki = true
+            end
+            return needs
+        end
+
+        Polar.Forge:RegisterFunction({
+            id = "castle_pirate_raid",
+            name = "Auto Pirate Raid",
+            version = "1.9.0",
+            kind = "CastleAreaEventFarm",
+            module = "sea3",
+            description = "Detects Pirate Raid enemy groups around Castle on the Sea, handles wave gaps, prioritizes the final high-health target, and farms with owner-aware Polar Providers.",
+            providers = {
+                inventory = { "EquipTool" },
+                combat = {
+                    "ClusterMobs",
+                    "ReleaseMobCluster",
+                    "GetValidHitPart",
+                    "ExecuteAttack",
+                },
+                teleport = { "To" },
+            },
+            forge = {
+                priority = 76,
+                resources = castleRaidNeeds,
+                seas = { 3 },
+                interval = 0.2,
+                maxStepSeconds = 180,
+                maxResourceWaitSeconds = 900,
+                maxDependencyWaitSeconds = 60,
+            },
+            availability = {
+                enabled = function()
+                    return isSea3SessionAlive() and getgenv()._PolarForgeWantPirateRaid == true
+                end,
+                when = function() return isSea3SessionAlive() end,
+            },
+            config = {
+                enabled = { target = getgenv(), key = "_PolarForgeWantPirateRaid" },
+            },
+            -- Optional Workbench hints only. Contracts stores a sanitized copy;
+            -- Forge never uses these values to schedule or execute the task.
+            analysis = {
+                version = 1,
+                providerImplementations = {
+                    ["inventory.EquipTool"] = {
+                        symbol = "Inventory.EquipTool",
+                        source = "polar_inventory.lua",
+                    },
+                    ["teleport.To"] = {
+                        symbol = "Polar.Teleport:To",
+                        source = "polar_teleport.lua",
+                    },
+                },
+                dynamicResources = {
+                    resolver = "castleRaidNeeds",
+                    possible = { "body", "travel", "combat", "haki" },
+                },
+            },
+            ui = { mode = "sync", control = AutoPirateRaidToggle },
+            lifecycle = {
+                onYield = releaseCastleRaidCluster,
+                onSuspend = releaseCastleRaidCluster,
+                onResume = function() end,
+                stop = function(reason)
+                    releaseCastleRaidCluster()
+                    raidState.active = false
+                    raidState.priorityTarget = nil
+                    if reason ~= "replaced" then
+                        getgenv()._PolarForgeWantPirateRaid = false
+                        getgenv().PolarAutoPirateRaidEnabled = false
+                        if AutoPirateRaidToggle and type(AutoPirateRaidToggle.Set) == "function" then
+                            pcall(AutoPirateRaidToggle.Set, AutoPirateRaidToggle, false, true)
+                        end
+                    end
+                end,
+            },
+            run = function(ctx)
+                if not ctx:IsCurrent() or getgenv()._PolarForgeWantPirateRaid ~= true then return end
+                local character = LocalPlayer.Character
+                local playerRoot = character and character:FindFirstChild("HumanoidRootPart")
+                local playerHumanoid = character and character:FindFirstChildOfClass("Humanoid")
+                if not playerRoot or not playerHumanoid or playerHumanoid.Health <= 0 then return end
+
+                local candidates, active = observeCastleRaid()
+                local castleDistance = (playerRoot.Position - CASTLE_RAID_CENTER).Magnitude
+                if castleDistance > 420 then
+                    ctx:MoveTo(CFrame.new(CASTLE_RAID_CENTER + Vector3.new(0, 18, 0)), {
+                        speed = 230,
+                        snapDist = 14,
+                    })
+                    return
+                end
+                if not active or #candidates == 0 then
+                    releaseCastleRaidCluster()
+                    return
+                end
+
+                local target, isFinalPriority = chooseCastleRaidTarget(candidates)
+                if not target or not target.model.Parent or target.humanoid.Health <= 0 then return end
+                if isFinalPriority and raidState.priorityTarget ~= target.model then
+                    raidState.priorityTarget = target.model
+                    notifyPirateRaid("Prioridad de raid: " .. target.name .. " (" .. tostring(math.floor(target.humanoid.Health)) .. "/" .. tostring(math.floor(target.maxHealth)) .. " HP).", 4)
+                elseif not isFinalPriority then
+                    raidState.priorityTarget = nil
+                end
+
+                if (playerRoot.Position - target.root.Position).Magnitude > 62 then
+                    ctx:MoveTo(CFrame.new(target.root.Position + Vector3.new(0, 16, 0)), {
+                        speed = 230,
+                        snapDist = 14,
+                    })
+                    return
+                end
+
+                ctx:Use("inventory", "EquipTool",
+                    { types = { "Melee", "Sword", "Blox Fruit" }, checkCombatChild = true },
+                    { skipIfAnyEquipped = false, waitSec = 0.1 })
+
+                local acceptedNames = {}
+                for _, candidate in ipairs(candidates) do
+                    acceptedNames[#acceptedNames + 1] = candidate.name
+                end
+                local cluster = {}
+                local clustered, clusterResult = ctx:Use("combat", "ClusterMobs", target.root.Position, acceptedNames, {
+                    primaryTarget = target.model,
+                    maxTotal = 8,
+                    radius = 150,
+                    yTolerance = 80,
+                    offsetRadius = 0.7,
+                    idleTimeout = 0.8,
+                })
+                if clustered and type(clusterResult) == "table" then cluster = clusterResult end
+
+                local hitOk, hitPart = ctx:Use("combat", "GetValidHitPart", target.model)
+                if not hitOk or not hitPart then return end
+                ctx:Use("combat", "ExecuteAttack", target.model, hitPart, {
+                    range = 62,
+                    maxAoE = 8,
+                    extraMobs = cluster,
+                    requireTargetInRange = true,
+                    minCooldown = 0.12,
+                })
+            end,
+        })
+
+        if AutoPirateRaidToggle then
+            Polar.Forge:BindUI(AutoPirateRaidToggle, {
+                functionId = "castle_pirate_raid",
+                controlId = "sea3.auto_pirate_raid",
+                mode = "sync",
+            })
+        end
+    end
 end
 
 local TyrantWasRunning = false

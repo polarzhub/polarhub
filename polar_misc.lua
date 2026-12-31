@@ -13,7 +13,7 @@
                             (preserves Lighting MoonPhase / TrueClockTime attrs!),
                             Black AFK Screen with live telemetry, 3D Render toggle,
                             FPS Cap
-      3. Account & Codes  : SetTeam ("Pirates"/"Marines"), Anti-AFK toggle,
+      3. Account & Codes  : SetTeam2 ("Pirates"/"Marines"), Anti-AFK toggle,
                             Auto Rejoin on Kick, Rejoin Server, and Redeem remote
                             with safe Stat-Reset exclusion gate
     ==============================================================================
@@ -73,6 +73,7 @@ local Misc = {
     -- Account / Codes
     AntiAFK = (getgenv().PolarAntiAfkEnabled ~= false),
     AutoRejoin = (getgenv().PolarAutoRejoinEnabled == true),
+    TeamSwitchInFlight = false,
     IncludeResetCodes = false,
     CustomCode = "",
 }
@@ -574,22 +575,56 @@ local RESET_CODES = {
 }
 
 function Misc.SetTeam(teamName)
-    teamName = (teamName == "Marines") and "Marines" or "Pirates"
+    if teamName ~= "Marines" and teamName ~= "Pirates" then
+        notify("Team", "Equipo no valido.", 3)
+        return false, "InvalidTeam"
+    end
+    if Misc.TeamSwitchInFlight then
+        notify("Team", "Ya hay un cambio de equipo en curso.", 2.5)
+        return false, "InFlight"
+    end
+    local currentTeam = LocalPlayer.Team and LocalPlayer.Team.Name or nil
+    if currentTeam == teamName then
+        notify("Team", "Ya estas en " .. teamName .. ".", 2.5)
+        return true, "AlreadyOnTeam"
+    end
+
     local remotes = ReplicatedStorage:FindFirstChild("Remotes")
     local CommF = remotes and remotes:FindFirstChild("CommF_")
-    if not CommF then
+    if not CommF or not CommF:IsA("RemoteFunction") then
         notify("Team", "CommF_ unavailable.", 3)
-        return false
+        return false, "RemoteUnavailable"
     end
+
+    Misc.TeamSwitchInFlight = true
     local ok, res = pcall(function()
-        return CommF:InvokeServer("SetTeam", teamName)
+        return CommF:InvokeServer("SetTeam2", teamName)
     end)
-    if ok then
-        notify("Team", "Switched to " .. teamName .. ".", 2.5)
-        return true, res
+    Misc.TeamSwitchInFlight = false
+    if not ok then
+        notify("Team", "El servidor rechazo el cambio: " .. tostring(res):sub(1, 80), 4)
+        return false, res
     end
-    notify("Team", "Switch failed.", 3)
-    return false
+    if res ~= 0 then
+        notify("Team", "El servidor no acepto el cambio de equipo.", 3.5)
+        return false, res
+    end
+
+    local deadline = os.clock() + 3
+    while isAlive() and os.clock() < deadline do
+        local updatedTeam = LocalPlayer.Team and LocalPlayer.Team.Name or nil
+        if updatedTeam == teamName then
+            notify("Team", "Ahora estas en " .. teamName .. ".", 2.5)
+            return true, res
+        end
+        task.wait(0.1)
+    end
+
+    local updatedTeam = LocalPlayer.Team and LocalPlayer.Team.Name or "None"
+    notify("Team", updatedTeam == currentTeam
+        and "Solicitud aceptada, pero el juego aun no cambio tu equipo. Prueba desde la seleccion de equipo."
+        or ("Equipo actual: " .. updatedTeam .. "."), 5)
+    return updatedTeam == teamName, res
 end
 
 function Misc.RedeemCode(code)

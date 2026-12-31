@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "game": "Blox Fruits",
+  "placeId": 7449423635,
+  "placeVersion": 479,
+  "capture": {
+    "source": "Real MCP / RealIndexer findings recorded in docs/REAL_PREHISTORIC_AUDIT.md",
+    "observedAt": null,
+    "liveStatus": "historical-record; current client not checked",
+    "index": {
+      "scripts": 4690,
+      "bytes": 41671763,
+      "decompileFailures": 0,
+      "focusedScripts": 14,
+      "focusedBytes": 77831,
+      "focusedStrings": 884
+    }
+  },
+  "claims": [
+    {
+      "id": "prehistoric-client-event-signals",
+      "functionIds": ["prehistoric_island"],
+      "claim": "Client RaidStatus listens to RE/PrehistoricEvent and updates Rocks, Mobs, pressure, relic health and labels.",
+      "source": "docs/REAL_PREHISTORIC_AUDIT.md#qué-confirma-el-cliente-del-juego",
+      "evidenceType": "indexed-client-source",
+      "confidence": "high"
+    },
+    {
+      "id": "prehistoric-participant-gated-eggs",
+      "functionIds": ["prehistoric_island"],
+      "claim": "The client removes egg prompts for a player without PrehistoricIslandParticipant.",
+      "source": "docs/REAL_PREHISTORIC_AUDIT.md#qué-confirma-el-cliente-del-juego",
+      "evidenceType": "indexed-client-source",
+      "confidence": "high"
+    },
+    {
+      "id": "bone-and-egg-stack-cap",
+      "functionIds": ["prehistoric_island"],
+      "claim": "Existing audit records Dinosaur Bones and Dragon Egg material maximum stacks as 99; Polar reads current values through Inventory.GetMaxStack.",
+      "source": "docs/REAL_PREHISTORIC_AUDIT.md#corrección-local-posterior-v182",
+      "evidenceType": "prior-real-audit-and-local-integration",
+      "confidence": "medium"
+    }
+  ]
+}

@@ -71,6 +71,57 @@ local function normalizeMethods(methods)
     return out
 end
 
+-- Optional static-analysis hints. These values describe code; they never
+-- participate in task scheduling, resource arbitration, or Provider calls.
+local function copyFunctionAnalysis(value)
+    if type(value) ~= "table" then return nil end
+    local out = { version = tonumber(value.version) or 1 }
+
+    if type(value.providerImplementations) == "table" then
+        out.providerImplementations = {}
+        for capability, target in pairs(value.providerImplementations) do
+            if type(capability) == "string" and capability ~= "" then
+                local symbol, source
+                if type(target) == "string" then
+                    symbol = target
+                elseif type(target) == "table" then
+                    symbol = target.symbol
+                    source = target.source
+                end
+                if type(symbol) == "string" and symbol ~= "" then
+                    out.providerImplementations[capability] = {
+                        symbol = symbol,
+                        source = type(source) == "string" and source or nil,
+                    }
+                end
+            end
+        end
+        if next(out.providerImplementations) == nil then out.providerImplementations = nil end
+    end
+
+    if type(value.dynamicResources) == "table" then
+        local resources = {}
+        if type(value.dynamicResources.resolver) == "string" and value.dynamicResources.resolver ~= "" then
+            resources.resolver = value.dynamicResources.resolver
+        end
+        if type(value.dynamicResources.possible) == "table" then
+            resources.possible = {}
+            local seen = {}
+            for _, resource in ipairs(value.dynamicResources.possible) do
+                if type(resource) == "string" and resource ~= "" and not seen[resource] then
+                    seen[resource] = true
+                    table.insert(resources.possible, resource)
+                end
+            end
+            if #resources.possible == 0 then resources.possible = nil end
+        end
+        if resources.resolver or resources.possible then out.dynamicResources = resources end
+    end
+
+    if not out.providerImplementations and not out.dynamicResources then return nil end
+    return out
+end
+
 local function getDB()
     return Polar.DB or env.PolarDB
 end
@@ -310,6 +361,7 @@ function Contracts:RegisterFunction(spec)
         config = spec.config or {},
         lifecycle = spec.lifecycle or {},
         telemetry = spec.telemetry or {},
+        analysis = copyFunctionAnalysis(spec.analysis),
         run = spec.run or spec.step,
         registration = spec.registration or "explicit",
         status = "REGISTERED",
@@ -600,6 +652,7 @@ function Contracts:EnsureForgeTask(spec)
             onResume = type(spec.onResume) == "function",
         },
         telemetry = {},
+        analysis = copyFunctionAnalysis(spec.analysis),
         registration = "legacy_adapter",
         status = "LEGACY_ADAPTED",
         errors = {},
