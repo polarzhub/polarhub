@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "catalogPurpose": "Known Polar failure patterns and regression evidence. A source-level fix is not treated as live-game confirmation.",
-  "baseline": "Polar Hub v1.9.1 source and current architecture guides",
+  "baseline": "Polar Hub v1.9.2 source and current architecture guides",
   "failures": [
     {
       "id": "dojo.stale-belt-progress-prevents-claim",
@@ -82,6 +82,17 @@
       "functionIds": ["sea_events", "dragon_dojo"],
       "summary": "Boat dealer, helm, passenger seat and deck approaches use the owned Polar Teleport tween with shortcuts disabled. A direct local alignment is allowed only within the final 22 studs, and a failed long approach must stop before seating or repairing.",
       "evidence": ["polar_sea_events.lua", "polar_teleport.lua"],
+      "confidence": "medium"
+    },
+    {
+      "id": "prehistoric.black-route-stalls-before-boat-approach",
+      "title": "Black Belt must delegate sail state and approach before retrying a blocked seat",
+      "category": "delegated-navigation-and-seat-lock",
+      "status": "source-fix-present-live-unverified",
+      "severity": "high",
+      "functionIds": ["dragon_dojo", "prehistoric_island", "sea_events"],
+      "summary": "Live state showed Black Belt enabling Fully Prehistoric while the island was absent, AutoSail enabled, a distant owned boat selected, and SeatUtil temporarily reporting BlockSit. Black now leaves AutoSail to Prehistoric's hunt/arrival phase. Sea Events begins the owned Polar tween before retrying the game-controlled seat permission, then confirms it again before issuing Sit.",
+      "evidence": ["polar_dragon_dojo.lua", "polar_prehistoric.lua", "polar_sea_events.lua", "polar_teleport.lua"],
       "confidence": "medium"
     },
     {

@@ -2270,12 +2270,27 @@ end
 local function setSeaAutoSail(seaEvents, enabled)
     if not seaEvents or type(seaEvents.Config) ~= "table" then return false end
     seaEvents.Config.AutoSail = enabled == true
+    local dojo = Polar.DragonDojo or getgenv().PolarDragonDojo
+    local savedDojoSea = dojo and dojo.State and dojo.State.SavedSeaConfig
+    if type(savedDojoSea) == "table" and type(savedDojoSea.AutoSail) == "table" then
+        -- This is the delegated Prehistoric navigation policy, not a user edit.
+        -- Keep Dojo's compare-and-restore baseline while tracking the value the
+        -- Prehistoric task currently owns.
+        savedDojoSea.AutoSail.managed = seaEvents.Config.AutoSail
+    end
     if seaEvents.State and type(seaEvents.State._ForgeSavedSeaMode) == "table" then
         seaEvents.State._ForgeSavedSeaMode.AutoSail = seaEvents.Config.AutoSail == true
         seaEvents.State._ForgeSavedSeaMode.AutoHuntEvents = seaEvents.Config.AutoHuntEvents == true
         seaEvents.State._ForgeSavedSeaMode.AutoCollectGems = seaEvents.Config.AutoCollectGems == true
     end
-    getgenv()._PolarForgeWantSeaEvents = (seaEvents.Config.AutoSail == true or seaEvents.Config.AutoHuntEvents == true)
+    if seaEvents.State and seaEvents.State.AutoSailToggle and type(seaEvents.State.AutoSailToggle.Set) == "function" then
+        pcall(seaEvents.State.AutoSailToggle.Set, seaEvents.State.AutoSailToggle, seaEvents.Config.AutoSail == true, true)
+    end
+    getgenv()._PolarForgeWantSeaEvents = (
+        seaEvents.Config.AutoSail == true
+        or seaEvents.Config.AutoHuntEvents == true
+        or seaEvents.Config.AutoCollectGems == true
+    )
     return true
 end
 

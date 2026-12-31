@@ -17,18 +17,27 @@ getgenv().Polar = Polar
 local Version = {
     Major = 1,
     Minor = 9,
-    Patch = 1,
-    Current = "1.9.1",
-    Tag = "v1.9.1",
+    Patch = 2,
+    Current = "1.9.2",
+    Tag = "v1.9.2",
     Codename = "Powerhouse",
     Channel = "Official",
-    BuildNumber = 191,
+    BuildNumber = 192,
     ReleaseDate = "2026-12-31",
     GameTarget = "Blox Fruits Update 31",
     RepoOwner = "polarzhub",
     RepoName = "polarhub",
     Branch = "main",
     Changelog = {
+        {
+            version = "1.9.2",
+            date = "2026-12-31",
+            highlights = {
+                "Black Belt delega Auto Sail a Prehistoric para buscar la isla y detenerse al llegar",
+                "Sea Events inicia el tween al barco aun con el asiento bloqueado temporalmente y vuelve a validar antes de sentarse",
+                "Los acercamientos largos a barco/dealer usan el tween directo de Polar sin Home ni portales",
+            },
+        },
         {
             version = "1.9.1",
             date = "2026-12-31",

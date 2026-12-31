@@ -906,6 +906,11 @@ function Util.SafeMoveTo(targetCF, moveOpts)
         end
         local opts = type(moveOpts) == "table" and table.clone(moveOpts) or {}
         opts.owner = opts.owner or "sea_events"
+        if opts.noShortcuts and type(Polar.Teleport.MoveDirectly) == "function" then
+            -- Keep Polar Teleport's route ownership/cancellation, but ask its
+            -- router to tween directly instead of routing through Home/portals.
+            opts.forceDirect = true
+        end
         local ok, moved, why = pcall(function() return Polar.Teleport:To(targetCF, opts) end)
         if not ok then return false, tostring(moved) end
         if moved == false then return false, why or "route_failed" end
@@ -2007,7 +2012,8 @@ function Boat.AttemptSitOnEntry(model, seatEntry, requireHelm)
     local ssu = Boat.GetServerSeatUtil()
     refreshSeatLiveState(seatEntry, ssu)
     local canSit, blockReason = Boat.CanAttemptSeat(seatEntry)
-    if not canSit then
+    local temporarilyBlocked = blockReason == "sit_blocked" or blockReason == "seated_disabled"
+    if not canSit and not temporarilyBlocked then
         State.LastSeatResult = { ok = false, boat = model, seat = seatEntry.part, role = seatEntry.role, reason = blockReason, at = os.clock(), attempts = 0 }
         return false, blockReason
     end
@@ -2054,6 +2060,11 @@ function Boat.AttemptSitOnEntry(model, seatEntry, requireHelm)
             if not moved then return false, moveWhy or "approach_failed" end
             if not Util.IsAlive() or not seatPart.Parent then return false, "aborted" end
         end
+        local canSitNow, sitWhy = Boat.CanAttemptSeat(seatEntry)
+        if not canSitNow then
+            State.LastSeatResult = { ok = false, boat = model, seat = seatPart, role = seatEntry.role, reason = sitWhy, at = os.clock(), attempts = 0 }
+            return false, sitWhy
+        end
         cleanAndSnap()
         for attempt = 1, 3 do
             if not Util.IsAlive() or not seatPart.Parent then return false, "aborted" end
@@ -2097,7 +2108,8 @@ function Boat.AttemptSitOnEntry(model, seatEntry, requireHelm)
 
         refreshSeatLiveState(seatEntry, ssu)
         local okCan, whyNot = Boat.CanAttemptSeat(seatEntry)
-        if not okCan then
+        local temporarilyBlockedNow = whyNot == "sit_blocked" or whyNot == "seated_disabled"
+        if not okCan and not temporarilyBlockedNow then
             lastReason = whyNot
             break
         end
@@ -2107,6 +2119,11 @@ function Boat.AttemptSitOnEntry(model, seatEntry, requireHelm)
             local moved, moveWhy = Util.SafeMoveTo(targetCF, { noShortcuts = true })
             if not moved then return false, moveWhy or "approach_failed" end
             if not Util.IsAlive() or not seatPart.Parent then return false, "aborted" end
+        end
+        local canSitNow, sitWhy = Boat.CanAttemptSeat(seatEntry)
+        if not canSitNow then
+            State.LastSeatResult = { ok = false, boat = model, seat = seatPart, role = seatEntry.role, reason = sitWhy, at = os.clock(), attempts = attempt }
+            return false, sitWhy
         end
 
         cleanAndSnap()

@@ -2023,6 +2023,13 @@ function Polar.Teleport:To(targetCFrame, opts)
  local hrp = char and char:FindFirstChild("HumanoidRootPart")
  if not hrp then return end
 
+ -- Boat/dealer approaches that opt into forceDirect still pass through this
+ -- router so owner leases, cancellation tokens and route cleanup stay intact.
+ if opts.forceDirect == true then
+  if not movementContextIsCurrent(ctx) then return false end
+  return MoveDirectly(targetCFrame, opts)
+ end
+
  local targetPos = targetCFrame.Position
 
  -- Volcano Cave interior (opcional, activado por modulos que lo requieren)

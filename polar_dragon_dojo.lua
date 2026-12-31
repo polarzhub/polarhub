@@ -892,7 +892,10 @@ local function setSeaEventsMode(sail, danger, hunt, opts)
             wasSideEnabled[k] = se.Config[k] == true
         end
     end
-    apply("AutoSail", sail)
+    -- Black Belt delegates sailing to Fully Prehistoric: it needs AutoSail
+    -- while searching for the island and turns it off once the island is found.
+    -- A nil value leaves that one setting under the delegated function's control.
+    if sail ~= nil then apply("AutoSail", sail) end
     if danger then apply("TargetDanger", danger) end
     if hunt ~= nil then apply("AutoHuntEvents", hunt) end
     if type(opts) == "table" then
@@ -1655,17 +1658,18 @@ local function stepDojoBeltLoop(snap)
         }))
     elseif belt == "Black" then
         State.LastAction = "Black Belt: Prehistoric + 3 Bones"
-        -- Black's objective belongs to Prehistoric. Hold the Sea Events routes
-        -- off for this belt and restore their exact prior values on release.
+        local pre = Polar.Prehistoric or getgenv().PolarPrehistoric
+        if pre and pre.Config and not pre.Config.FullyPrehistoric then
+            enablePrehistoricForDojo()
+        end
+        -- Prehistoric owns the sail phase: it needs Sea Events to navigate
+        -- toward a spawn, then stops sailing once the island is present. Dojo
+        -- only suppresses unrelated event targets and side jobs here.
         local sea = Polar.SeaEvents or getgenv().PolarSeaEvents
         if sea and sea.Config then
             local opts = exclusiveSeaEventOptions({})
             opts.AutoReboard = false
-            setSeaEventsMode(false, nil, false, opts)
-        end
-        local pre = Polar.Prehistoric or getgenv().PolarPrehistoric
-        if pre and pre.Config and not pre.Config.FullyPrehistoric then
-            enablePrehistoricForDojo()
+            setSeaEventsMode(nil, 6, false, opts)
         end
         return true
     end
